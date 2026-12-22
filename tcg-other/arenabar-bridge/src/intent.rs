@@ -643,20 +643,38 @@ fn chain_target<'a>(
     let item = p["targetIds"][0].as_str()?;
     let chain = frame["resume"]["chainId"].as_str()?;
     let card = frame["resume"]["sourceCardId"].as_str()?;
-    let open = &before
+    let opening = before
         .iter()
-        .rev()
-        .find(|e| e["type"] == "resolutionChainOpened" && e["payload"]["chainId"] == chain)?["payload"];
+        .rposition(|e| e["type"] == "resolutionChainOpened" && e["payload"]["chainId"] == chain)?;
+    // CR 426.3。反制可以选中后加入的项。只在本链内定位尚未结算且已确认的唯一法术。
+    let active = &before[opening..];
+    let mut matches = active.iter().enumerate().filter(|(_, e)| {
+        matches!(
+            e["type"].as_str(),
+            Some("resolutionChainOpened" | "resolutionItemAdded")
+        ) && e["payload"]["chainId"] == chain
+            && e["payload"]["itemId"] == item
+    });
+    let (at, event) = matches.next()?;
+    let open = &event["payload"];
     let spell = &open["sourceAbilityRef"]["cardInstanceId"];
-    if open["itemKind"] != "spell"
-        || open["itemId"] != item
+    if matches.next().is_some()
+        || open["itemKind"] != "spell"
+        || spell == card
         || !spell.is_string()
+        || list(&p["targetIds"]).len() != 1
         || !list(&frame["candidateSet"]).contains(&p["targetIds"][0])
         || frame["operatingPlayerId"] != c["issuedBy"]
-        || before
-            .iter()
-            .any(|e| e["type"] == "resolutionItemSettled" && e["payload"]["itemId"] == item)
-        || !before.iter().any(|e| {
+        || active.iter().any(|e| {
+            let d = &e["payload"];
+            (e["type"] == "resolutionChainClosed" && d["chainId"] == chain)
+                || (matches!(
+                    e["type"].as_str(),
+                    Some("resolutionItemSettled" | "resolutionItemResolving")
+                ) && d["itemId"] == item
+                    && (d["chainId"].is_null() || d["chainId"] == chain))
+        })
+        || !active[at + 1..].iter().any(|e| {
             e["type"] == "resolutionItemConfirmed"
                 && e["payload"]["itemId"] == item
                 && e["payload"]["chainId"] == chain
@@ -712,6 +730,44 @@ fn trigger_source<'a>(trigger: &'a Value, before: &[Value]) -> Option<&'a Value>
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn rb_bridge_022_counter_of_added_spell_requires_a_unique_live_item() {
+        let c = json!({"commandId":"cmd","issuedBy":"a","payload":{"frameId":"f","targetIds":["second"]}});
+        let frame = json!({"candidateSet":["first","second"],"operatingPlayerId":"a","resume":{"chainId":"k","sourceCardId":"counter"}});
+        let before = vec![
+            json!({"type":"resolutionChainOpened","payload":{"chainId":"k","itemKind":"spell","itemId":"first","sourceAbilityRef":{"cardInstanceId":"other"}}}),
+            json!({"type":"resolutionItemAdded","payload":{"chainId":"k","itemKind":"spell","itemId":"second","sourceAbilityRef":{"cardInstanceId":"spell"}}}),
+            json!({"type":"resolutionItemConfirmed","payload":{"chainId":"k","itemId":"second"}}),
+        ];
+        let span = [
+            json!({"type":"targetsChosen","commandId":"cmd","payload":{"frameId":"f","by":"a","targetIds":["second"]}}),
+            json!({"type":"effectResolved","commandId":"cmd","payload":{"chainId":"k","sourceAbilityRef":{"cardInstanceId":"counter"},"targetIds":["spell"]}}),
+        ];
+        assert_eq!(
+            chain_target(&c, &frame, &before, &span),
+            Some(&json!("spell"))
+        );
+        for kind in [
+            "resolutionItemAdded",
+            "resolutionItemResolving",
+            "resolutionItemSettled",
+            "resolutionChainClosed",
+        ] {
+            let mut bad = before.clone();
+            bad.push(json!({"type":kind,"payload":{"chainId":"k","itemId":"second"}}));
+            assert!(chain_target(&c, &frame, &bad, &span).is_none());
+        }
+        for (i, key, value) in [
+            (1, "chainId", "other"),
+            (2, "itemId", "first"),
+            (1, "itemKind", "skill"),
+        ] {
+            let mut bad = before.clone();
+            bad[i]["payload"][key] = json!(value);
+            assert!(chain_target(&c, &frame, &bad, &span).is_none());
+        }
+    }
 
     #[test]
     fn rb_bridge_007_granted_trigger_uses_the_attached_source() {

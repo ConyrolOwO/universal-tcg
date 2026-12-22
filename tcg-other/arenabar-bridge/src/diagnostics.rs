@@ -57,7 +57,7 @@ struct Blocker {
     sample_slot: String,
 }
 
-#[derive(Serialize, Eq, PartialEq, Ord, PartialOrd)]
+#[derive(Clone, Serialize, Eq, PartialEq, Ord, PartialOrd)]
 struct BucketKey {
     status: String,
     command_type: Option<String>,
@@ -112,6 +112,9 @@ pub struct Diagnostics {
     presence: BTreeMap<CardDefId, Presence>,
     blockers: BTreeMap<String, Blocker>,
     buckets: BTreeMap<BucketKey, Bucket>,
+    external: BTreeMap<String, usize>,
+    unresolved: BTreeMap<BucketKey, Bucket>,
+    external_setup: usize,
 }
 
 impl Diagnostics {
@@ -161,6 +164,11 @@ impl Diagnostics {
         let status = entry["status"].as_str().unwrap_or_default();
         self.games_with_unmapped += usize::from(status == "failed_unmapped_card");
         self.failed_setup += usize::from(status == "failed_setup");
+        let violation = entry["diagnostic"]["external_violation"].as_str();
+        if status == "failed_setup" && violation == Some("RB-THEIRS-006") {
+            self.external_setup += 1;
+            *self.external.entry("RB-THEIRS-006".into()).or_default() += 1;
+        }
         if !matches!(status, "failed_action_mismatch" | "failed_state_divergence") {
             return;
         }
@@ -205,6 +213,11 @@ impl Diagnostics {
             state_diff_fields: fields,
             subject_card_id: subject.map(str::to_owned),
         };
+        if let Some(code) = violation {
+            *self.external.entry(code.to_owned()).or_default() += 1;
+        } else {
+            self.unresolved.entry(key.clone()).or_default().add(entry);
+        }
         self.buckets.entry(key).or_default().add(entry);
     }
 
@@ -245,9 +258,9 @@ impl Diagnostics {
         })
     }
 
-    pub fn divergence_summary(&self) -> Value {
-        let games: usize = self.buckets.values().map(|b| b.games).sum();
-        let mut buckets: Vec<_> = self.buckets.iter().collect();
+    fn ranked(all: &BTreeMap<BucketKey, Bucket>) -> (usize, Vec<Value>) {
+        let games: usize = all.values().map(|b| b.games).sum();
+        let mut buckets: Vec<_> = all.iter().collect();
         // BTreeMap 的键序也是同频桶的稳定次序，先计算全部分母再截取前三十。
         buckets.sort_by_key(|(_, bucket)| Reverse(bucket.games));
         let top: Vec<_> = buckets
@@ -261,12 +274,23 @@ impl Diagnostics {
                 item
             })
             .collect();
+        (games, top)
+    }
+
+    pub fn divergence_summary(&self) -> Value {
+        let (games, top) = Self::ranked(&self.buckets);
+        let (remaining, unresolved) = Self::ranked(&self.unresolved);
         json!({
             "schema_version":1, "pack_sha256":self.pack_sha256, "selected_games":self.selected_games,
             "failed_setup":self.failed_setup, "excluded_all_unimplemented":self.blocked_games(),
             "divergence_games":games, "missing_subject_games":self.missing_subject_games,
             "partial_subject_games":self.partial_subject_games,
             "bucket_count":self.buckets.len(), "top_30":top,
+            "known_external_violations":self.external,
+            "known_external_setup_games":self.external_setup,
+            "known_external_divergence_games":games-remaining,
+            "remaining_divergence_games":remaining,
+            "remaining_top_30":unresolved,
         })
     }
 }
@@ -433,6 +457,33 @@ mod tests {
             ["M8", "M3", "M5", "M6", "M4"]
         );
         assert!(!summary.to_string().contains("must-not-copy"));
+    }
+
+    #[test]
+    fn external_tags_preserve_failures_and_do_not_subtract_setup_or_missing_twice() {
+        let mut stats = Diagnostics::default();
+        for (status, code, missing) in [
+            ("failed_setup", Some("RB-THEIRS-006"), false),
+            ("failed_action_mismatch", Some("RB-THEIRS-002"), false),
+            ("failed_action_mismatch", None, false),
+            ("failed_state_divergence", Some("RB-THEIRS-002"), true),
+            ("converted_played_exact", Some("RB-THEIRS-003"), false),
+        ] {
+            stats.observe(&json!({"status":status,"series":"m","slot":"g","diagnostic":{
+                "subject_card_id":"x","external_violation":code,"card_slots":{"all_unimplemented":missing}}}),&[]);
+        }
+        let s = stats.divergence_summary();
+        assert_eq!(
+            s["known_external_violations"],
+            json!({"RB-THEIRS-006":1,"RB-THEIRS-002":1})
+        );
+        assert_eq!(s["divergence_games"], 2);
+        assert_eq!(s["failed_setup"], 1);
+        assert_eq!(s["top_30"][0]["games"], 2);
+        assert_eq!(s["remaining_top_30"][0]["games"], 1);
+        assert_eq!(s["remaining_top_30"][0]["share"], 1.0);
+        assert_eq!(s["known_external_divergence_games"], 1);
+        assert_eq!(s["remaining_divergence_games"], 1);
     }
 
     #[test]

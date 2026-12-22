@@ -54,6 +54,7 @@ $env:ARENABAR_PACK_SHA256 = 'e0c68a1d63a4d1262b54bf38b156037392967efa8746250c9f7
 - 原生 Standard 快照保留 v1 字节。含禁卡的 v2 在版本号后追加一个值为 1 的豁免字节，纳入校验和，恢复时按规则包复查实际禁卡与构筑。工作台只为无禁卡且通过原有种子和动作核验的局生成可导入牌表。含禁卡的 UI 文件为只读历史，`importable=false`，原因为 `banlist_waived`。
 - `unimplemented_cards.json` 对筛选后所有局按 initialSnapshot 计入双方牌表（含备牌和开局失败），副本逐张计数，同局双方使用只记一局。仅有未实现槽的卡进入出场榜。首阻断榜只计动作或状态首处失败且命令主体的槽数大于零、全部未实现的局。另列全包统计、无牌表局和未映射局。
 - `divergence_summary.json` 从动作或状态失败中排除上述首阻断，按状态、命令类型、窗口类型、完整选票 schema、差异字段集合和主体卡聚合。前 30 桶的 share 以所有保留局为分母，样例按已通过的决策前缀长度、系列、局号取前 5。`command_index` 从 0 开始。无主体或部分未实现的局仍进入统计，分桶不判定缺陷归属。
+- 仅在转换已经拒绝且对应链项、费用、目标或构筑复验凭据齐全时，逐局诊断附加 `external_violation`。`known_external_violations` 按台账编号汇总，开局部分单列 `known_external_setup_games`，不从分歧分母重复扣除。`known_external_divergence_games` 加 `remaining_divergence_games` 等于原 `divergence_games`。原 `top_30` 和失败状态保留，`remaining_top_30` 按未标记分歧重新排序并计算占比。未命中只表示证据尚不足，不能直接推断可修复。
 
 ## 文件契约 v2
 
@@ -64,7 +65,7 @@ $env:ARENABAR_PACK_SHA256 = 'e0c68a1d63a4d1262b54bf38b156037392967efa8746250c9f7
 | verification 与 concession | verified_steps、checkpoints、reached_terminal、source_score_matches、final_scores、source_scores、checkpoint_sha256 和可选快照索引摘要。bridge_terminal_decline_steps 列出终局补步编号，独立重放复核该列表、胜线、分数、胜者及选票。folded_commands 额外保留已核对的检视子命令、衍生物基地选址及无效果拒绝的命令指纹。认输时保留投降席及命令凭据，内核停在最后一个合法局面。终止检查以投降席对侧为胜者，并核对源端胜负事件与分数。 |
 | snapshots/系列_局号.json 及 *_步号.rbck | 每个回合首次主行动和终止边界的 step、turn、seat、文件名和 SHA-256。二进制使用 tcg_riftbound::duel::checkpoint::save 和 restore，含完整开局、原生请求日志、世界和两席投影证明。恢复会重放前缀，耗时与步数有关。分支若需要未记录的随机数会耗尽磁带。 |
 | ui/系列_局号.json、ui/decks/ | ui.rs 在有限种子内反排洗牌前牌序，核对所有区域槽位、两席投影、请求和动作。仅当 ui_compatibility.importable 为 true 时，把 required_deck_files 的两份牌表按原字节放入隔离工作台 RIFTBOUND_WORKBENCH_DIR/custom_decks/，再导入 UI 文件。否则仅有历史与原生回放引用，seed 为空。认输记录到达认输点，UI 不会凭空增加认输动作。 |
-| manifest.json、report.jsonl | 分别提供总量、分类、耗时、吞吐、前十原因及每条状态、核验步数、来源摘要。bridge_terminal_declines 计本次成功写出的终局补步数，逐局报告及 UI 文件的 bridge_terminal_decline_steps 给出步号。失败诊断可含席位、回合、请求、意图、差异、实体到 card_id 的字典及最多 48 个候选。card_slots.count 及 unimplemented 标明当前命令主体在指定包中的牌效槽总数和未实现数量，只反映规则包状态。命令和回放摘要用于授权持有者离线定位。 |
+| manifest.json、report.jsonl | 分别提供总量、分类、前十原因及每条状态、核验步数、来源摘要。耗时 elapsed_seconds 与吞吐 games_per_second 只随 convert 标准输出返回，便于整批逐文件复核。bridge_terminal_declines 计本次成功写出的终局补步数，逐局报告及 UI 文件的 bridge_terminal_decline_steps 给出步号。失败诊断可含席位、回合、请求、意图、差异、实体到 card_id 的字典及最多 48 个候选。card_slots.count 及 unimplemented 标明当前命令主体在指定包中的牌效槽总数和未实现数量，只反映规则包状态。命令和回放摘要用于授权持有者离线定位。 |
 
 转换遇到单局分歧仍继续，进程退出码 0 仅表示批处理顺利完成。当前覆盖不完整，包括部分传奇激活、替代费用、复杂触发与选择、衍生物和连锁时序。核对失败原因及分桶后再决定用途。不得直接把已转换子集视作原始人类对局的代表性样本。
 
@@ -78,3 +79,5 @@ cargo test --workspace --locked
 ~~~
 
 单元测试只用合成夹具。tests/real.rs 在未设置 ARENABAR_ARCHIVE_DIR 时跳过真实数据分支。设置后需提供 ARENABAR_PACK，额外设置 ARENABAR_SMOKE_SERIES 可指定一组应当存在成功记录的索引，强制检查独立重放、快照和断点续转。ARENABAR_WAIVED_SERIES 可指定一组含禁卡的成功局，检查 UI 隔离、篡改拒绝及跨策略续转拒绝。真实冒烟结果写系统临时目录并在测试后清理。
+
+显式设置 `ARENABAR_WAVE1=1`、`ARENABAR_WAVE2=1` 时分别执行两轮真实回归。两组同时启用时提供已核验的 Wave 2 包、SHA-256、简中目录和归档路径。第一组按修正后的证据检查历史样例，第二组按指令下标检查推进、原生拒绝及归因统计。重新转换会拒绝旧版漏检的百炼有色费用、定案前响应和提前横置。独立 inspect 仍核验原包与原始投票日志。

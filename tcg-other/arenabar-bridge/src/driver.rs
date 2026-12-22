@@ -16,11 +16,14 @@ use tcg_riftbound::duel::{
 };
 use tcg_riftbound::priority::Window;
 
+mod cards;
 mod payments;
 mod prompts;
 mod receipts;
+mod reveal;
 mod singles;
 mod triggers;
+mod violations;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Decision {
@@ -368,6 +371,10 @@ pub fn inspect_replay(
                 .or_else(|_| {
                     verify_projection(pack, sha, replay, stop, Projection::Legacy)
                         .map(|v| (v, Projection::Legacy))
+                })
+                .or_else(|_| {
+                    verify_projection(pack, sha, replay, stop, Projection::PriorScoring)
+                        .map(|v| (v, Projection::PriorScoring))
                 })
                 .map_err(|_| err)
         })
@@ -787,7 +794,9 @@ pub fn run(
     let mut session = match kernel_setup::start(pack, &plan, policy) {
         Ok(s) => s,
         Err(e) => {
-            if let Some(tcg_riftbound::setup::OpeningError::IllegalDeck { .. }) = e.downcast_ref() {
+            if let Some(tcg_riftbound::setup::OpeningError::IllegalDeck { seat, violations }) =
+                e.downcast_ref()
+            {
                 diag.reason = if banned.is_empty() || banlist_waived {
                     "illegal_deck"
                 } else {
@@ -795,6 +804,19 @@ pub fn run(
                 }
                 .into();
                 diag.detail = json!({"banned":banned});
+                // 诊断副本去掉备牌后必须能通过同一构筑策略。绝不以该副本开局。
+                if diag.reason == "illegal_deck"
+                    && !violations.is_empty()
+                    && violations.iter().all(|v| matches!(v,
+                        tcg_core::deck_validator::DeckViolation::ConstraintViolation{code,..} if code == "domains"))
+                    && let Ok(origin) = plan.origin()
+                    && let Some(mut deck) = origin.decks.get(seat.index() as usize).cloned()
+                    && deck.sections.remove("sideboard").is_some_and(|v| !v.is_empty())
+                    && tcg_riftbound::deck::validate_constructed_with_policy(pack, &deck, policy).is_ok()
+                    && r["events"].as_array().is_some_and(|events| events.iter().any(|e| e["type"] == "turnAdvanced"))
+                {
+                    diag.detail["external_violation"] = json!("RB-THEIRS-006");
+                }
             }
             return Err(e);
         }
@@ -809,6 +831,7 @@ pub fn run(
     let mut bound = std::collections::HashSet::new();
     let mut spawns = trace.spawned;
     let steps = &mut trace.steps;
+    cards::bind_resources(&session, steps, r, t);
     // 仅为有完整副本序列的多牌回收追加磁带。消费时再次核对实际牌库尾部。
     for step in steps.iter().filter(|c| c.reclaimed.len() > 1) {
         let base = if let Some(prefix) = &step.inspection {
@@ -912,9 +935,34 @@ pub fn run(
                 .additional_battlefield(session.duel().world())
                 .map(|z| u16::from(z.0));
         }
+        if let Some(o) = &offer {
+            cards::reserve(&session, o, &mut steps[cursor.pos..], r, t);
+        }
         let prev = &steps[cursor.pos - 1];
         let cmd = steps.get(cursor.pos);
         let diff = state.diff(prev.i(), &session);
+        // 计分、单位数一致也可能掩盖未付的贴附或定案前已经发生的反应。
+        if prev.pass() {
+            let past = &steps[..cursor.pos];
+            let violation = if violations::unpaid_attachment(&session, past, r, t).is_some() {
+                Some(("RB-THEIRS-004", "unpaid equipment attachment"))
+            } else if cmd.is_some_and(|c| c.kind() == "concede")
+                && offer
+                    .as_ref()
+                    .is_some_and(|o| matches!(o.phase, SessionPhase::Effect))
+                && violations::tag_pending_at_concession(&session, past, r, t).is_some()
+            {
+                Some(("RB-THEIRS-008", "tag selection after reaction"))
+            } else {
+                None
+            };
+            if let Some((code, reason)) = violation {
+                diag.detail = evidence(&session, offer.as_ref(), prev, diff);
+                diag.detail["external_violation"] = json!(code);
+                diag.reason = reason.into();
+                bail!("invalid source resolution");
+            }
+        }
         if extra_cost == Some(cursor.pos) {
             extra_cost = None;
             cursor.next();
@@ -931,7 +979,9 @@ pub fn run(
             cursor.next();
             continue;
         }
-        if diff.is_some()
+        if (diff.is_some()
+            || prev.revealed.is_some()
+            || cmd.is_some_and(|c| c.kind() == "assignDamage"))
             && let Some(n) = state.receipts(r, t, steps, cursor.pos, &session)
         {
             for step in &steps[cursor.pos..cursor.pos + n] {
@@ -1000,9 +1050,20 @@ pub fn run(
             }
         }
         if let (Some(o), Some(c)) = (offer.as_ref(), cmd) {
+            if singles::folded(&session, o, prev, c, r, t)
+                && diff
+                    .as_ref()
+                    .is_none_or(|d| singles::conquest(prev, c, r, t, d))
+                && state.diff(c.i(), &session).is_none()
+            {
+                folded_commands.push(c.source.clone());
+                cursor.next();
+                continue;
+            }
             if diff.is_none()
-                && (prompts::folded(&session, o, c, r, t)
-                    || singles::folded(&session, o, prev, c, r, t)
+                && (triggers::optional::folded(&session, o, c, steps.get(cursor.pos + 1), r, t)
+                    || prompts::folded(&session, o, c, r, t)
+                    || main && reveal::empty_choice(&session, prev, c, r, t).is_some()
                     || main && receipts::legend(&session, prev, c, r, t)
                     || main && receipts::settled(&session, prev, c, r, t))
                 && state.diff(c.i(), &session).is_none()
@@ -1165,6 +1226,17 @@ pub fn run(
                 cursor.next();
             })
         } else if let Some(c) = cmd
+            && cards::handles(&session, offer, c)
+        {
+            cards::choose(&session, offer, steps, from, r, t).map(|(choice, n)| {
+                cursor.next();
+                if n == 2 {
+                    folded_commands.push(steps[from + 1].source.clone());
+                    cursor.next();
+                }
+                choice
+            })
+        } else if let Some(c) = cmd
             && let Some(choice) = receipts::show_off(offer, prev, c, r, t)
         {
             cursor.next();
@@ -1174,9 +1246,51 @@ pub fn run(
         {
             cursor.next();
             Some(choice)
+        } else if let Some(c) = cmd
+            && c.seat == offer.actor
+            && let Some(id) = c.card
+            && match q.phase {
+                SessionPhase::Priority(PriorityPrompt::TokenProducer { paying: false, .. }) => {
+                    prompts::card_is(&session, id, "riftbound:reckless-innovator")
+                        && triggers::early_draw_cost(c, r, t)
+                }
+                SessionPhase::Priority(PriorityPrompt::TriggerFee { .. }) => {
+                    c.kind() == "confirmOptional"
+                        && prompts::card_is(&session, id, "riftbound:curator-of-the-sands")
+                        && triggers::early_cost(c, r, t)
+                }
+                _ => false,
+            }
+            && session
+                .public_prompt_context(q.actor)
+                .and_then(|ctx| ctx.source_handle)
+                .and_then(|h| session.duel().visible_choice_entity(q.actor, h))
+                .is_some_and(|entity| entity.entity.0 == id)
+        {
+            None
+        } else if matches!(q.phase, SessionPhase::TriggerOrder)
+            && !order.pending()
+            && let (Some(c), Some(next)) = (cmd, steps.get(from + 1))
+            && let Some((choice, combined)) =
+                triggers::placement::modal(&session, offer, c, next, r, t)
+        {
+            cursor.next();
+            if combined {
+                folded_commands.push(c.source.clone());
+                order_source = Some(cursor.pos);
+                cursor.next();
+            }
+            Some(choice)
+        } else if matches!(q.phase, SessionPhase::TriggerOrder)
+            && !order.pending()
+            && diff.is_none()
+            && let Some(c) = cmd
+            && c.kind() == "chooseTargets"
+        {
+            triggers::placement::unavailable(&session, q, offer, prev, c, r, t)
         } else if matches!(q.phase, SessionPhase::TriggerOrder) {
             order
-                .choose(offer, &mut cursor, steps, r, t)
+                .choose(&session, offer, &mut cursor, steps, r, t)
                 .map(|(choice, i)| {
                     order_source = Some(i);
                     choice
@@ -1203,6 +1317,17 @@ pub fn run(
                 cmd.unwrap_or(prev)
             };
             diag.detail = evidence(&session, Some(offer), c, diff);
+            if let Some(code) = violations::classify(
+                &assets.cards,
+                &diag.detail,
+                offer,
+                c,
+                steps.get(from + 1),
+                r,
+                t,
+            ) {
+                diag.detail["external_violation"] = json!(code);
+            }
             diag.reason = if cmd.is_none() {
                 format!("pending_at_terminal / {}", phase_name(q.phase))
             } else if auto_combat {

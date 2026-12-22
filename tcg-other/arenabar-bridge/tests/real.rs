@@ -299,10 +299,7 @@ fn check_wave(root: &Path) -> Result<()> {
     for (series, status) in [
         ("M14778", "converted_played_exact"),
         ("M06558", "converted_conceded_exact"),
-        ("M02111", "converted_conceded_exact"),
-        ("M12553", "converted_conceded_exact"),
         ("M02904", "converted_conceded_exact"),
-        ("M14062", "converted_conceded_exact"),
         ("M11893", "converted_conceded_exact"),
     ] {
         let rows = wave_case(root, series)?;
@@ -324,7 +321,11 @@ fn check_wave(root: &Path) -> Result<()> {
         ("M00728", 17, "chooseTargets / TriggerObjectFee"),
         ("M00486", 13, "confirmPromptChoice / TriggerOpponent"),
         ("M01192", 13, "confirmPromptChoice / TriggerOpponent"),
-        ("M13860", 22, "passReactionFocus: scores+units"),
+        // 旧批次仍按原摘要 inspect。重新导入时，漏付、定案前响应与提前横置都要拒绝。
+        ("M13860", 17, "unpaid equipment attachment"),
+        ("M12553", 16, "unpaid equipment attachment"),
+        ("M02111", 54, "tag selection after reaction"),
+        ("M14062", 124, "confirmOptional / TriggerFee"),
         ("M10382", 18, "chooseTargets / SpellRepeat"),
     ] {
         let rows = wave_case(root, series)?;
@@ -368,4 +369,94 @@ fn wave_one_real_regressions() -> Result<()> {
     );
     fs::remove_dir_all(root)?;
     result
+}
+
+#[path = "real/cards.rs"]
+mod cards;
+#[path = "real/states.rs"]
+mod states;
+#[path = "real/triggers.rs"]
+mod triggers;
+
+fn passed(root: &Path, series: &str, command: u64) -> Result<()> {
+    let rows = wave_case(root, series)?;
+    let row = &rows[0];
+    let at = row["diagnostic"]["source_intent"]["end_index"].as_u64();
+    ensure!(
+        row["status"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("converted_"))
+            || at.is_some_and(|i| i > command),
+        "{series} did not pass command {command}: {at:?}"
+    );
+    eprintln!("{series}/G01 passed command {command}");
+    Ok(())
+}
+
+#[test]
+fn wave_two_real_regressions() -> Result<()> {
+    if env::var_os("ARENABAR_WAVE2").as_deref() != Some(std::ffi::OsStr::new("1")) {
+        return Ok(());
+    }
+    let parent = env::temp_dir().canonicalize()?;
+    let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    let root = parent.join(format!("arenabar-wave2-{}-{nonce}", process::id()));
+    fs::create_dir(&root)?;
+    let result = (|| -> Result<()> {
+        for (name, check) in [
+            ("cards", cards::check as fn(&Path) -> Result<()>),
+            ("states", states::check),
+            ("triggers", triggers::check),
+            ("diagnostics", check_diagnostics),
+        ] {
+            let folder = root.join(name);
+            fs::create_dir(&folder)?;
+            check(&folder)?;
+        }
+        Ok(())
+    })();
+    ensure!(root.canonicalize()? == root && root.parent() == Some(parent.as_path()));
+    fs::remove_dir_all(root)?;
+    result
+}
+
+fn check_diagnostics(root: &Path) -> Result<()> {
+    for (series, command) in [
+        ("M00081", 22),
+        ("M00007", 77),
+        ("M12284", 12),
+        ("M00721", 27),
+        ("M00654", 15),
+        ("M02944", 121),
+        ("M13268", 62),
+    ] {
+        passed(root, series, command)?;
+    }
+    for (series, code, count) in [
+        ("M07870", "RB-THEIRS-005", 1),
+        ("M12553", "RB-THEIRS-004", 1),
+        ("M02111", "RB-THEIRS-008", 1),
+        ("M00533", "RB-THEIRS-009", 1),
+        ("M01911", "RB-THEIRS-008", 1),
+        ("M12115", "RB-THEIRS-009", 1),
+        ("M00486", "RB-THEIRS-003", 1),
+        ("M02884", "RB-THEIRS-002", 1),
+        ("M02747", "RB-THEIRS-001", 1),
+        ("M03052", "RB-THEIRS-006", 2),
+        ("M11494", "RB-THEIRS-006", 1),
+    ] {
+        let rows = wave_case(root, series)?;
+        let summary: Value = serde_json::from_slice(&fs::read(
+            root.join(series).join("divergence_summary.json"),
+        )?)?;
+        ensure!(
+            rows[0]["status"]
+                .as_str()
+                .is_some_and(|s| s.starts_with("failed_"))
+                && rows[0]["diagnostic"]["external_violation"] == code
+                && summary["known_external_violations"][code] == count,
+            "{series} {code}"
+        );
+    }
+    Ok(())
 }

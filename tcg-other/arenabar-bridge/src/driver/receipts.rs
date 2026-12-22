@@ -71,6 +71,11 @@ fn fizzle(open: &Value, ev: &Evidence<'_>) -> Option<()> {
     .then_some(())
 }
 
+// CR 403.4 与条目 42198。敌方部署的装备不满足单位目标，除非它确实获得了单位类型。
+fn lacks_enemy<I: Iterator<Item = Option<(bool, bool)>>>(mut members: I) -> bool {
+    members.all(|pair| matches!(pair, Some((true, _)) | Some((false, false))))
+}
+
 pub(super) fn settled(
     s: &RiftboundSession<'_, TapeRng>,
     prev: &Intent,
@@ -100,11 +105,16 @@ pub(super) fn settled(
         && st.controller.index() == c.seat
         && duel.zones().active_battlefields(duel.world()).all(|z| {
             duel.world().members(z).is_some_and(|ids| {
-                ids.iter().all(|id| {
-                    duel.world()
-                        .entity(*id)
-                        .is_some_and(|x| x.controller == st.controller)
-                })
+                lacks_enemy(ids.iter().map(|&entity| {
+                    let x = duel.world().entity(entity)?;
+                    Some((
+                        x.controller == st.controller,
+                        duel.is_unit(tcg_core::EntityRef {
+                            entity,
+                            incarnation: x.incarnation,
+                        }),
+                    ))
+                }))
             })
         })
         && !parent.events.iter().any(|e| {
@@ -312,6 +322,15 @@ fn legend_receipt(ev: &Evidence<'_>) -> Option<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rb_bridge_031_enemy_gear_is_not_a_unit_but_unknown_and_enemy_units_block_folding() {
+        assert!(lacks_enemy(
+            [Some((false, false)), Some((true, true))].into_iter()
+        ));
+        assert!(!lacks_enemy([Some((false, true))].into_iter()));
+        assert!(!lacks_enemy([None].into_iter()));
+    }
 
     fn ballot(kind: u16) -> Offer {
         Offer {

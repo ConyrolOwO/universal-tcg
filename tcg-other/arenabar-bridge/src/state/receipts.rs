@@ -61,6 +61,107 @@ impl<'a> Record<'a> {
         .then_some(pushed)
     }
 
+    // CR 467.2.c。对方已自动分配到唯一目标，当前席位只确认零点空分配。
+    fn empty_assignment(&self, previous: &Self) -> Option<()> {
+        let pass = previous.event("spellDuelFocusPassed")?;
+        let other = previous.event("damageAssigned")?;
+        let damage = self.event("unitDamaged")?;
+        let actor = self.command["issuedBy"].as_str()?;
+        let own = self.event("damageAssigned")?;
+        let [hit] = other["assignments"].as_array()?.as_slice() else {
+            return None;
+        };
+        let next = self
+            .events
+            .iter()
+            .find(|e| e["type"] == "combatPhaseAdvanced")?;
+        (self.command["type"] == "assignDamage"
+            && pass["passCount"] == 2
+            && pass["by"] == previous.command["issuedBy"]
+            && other["by"].as_str()? != actor
+            && matches!(
+                (other["role"].as_str()?, own["role"].as_str()?),
+                ("defender", "attacker") | ("attacker", "defender")
+            )
+            && other["totalDamage"].as_u64()? > 0
+            && hit["amount"] == other["totalDamage"]
+            && damage["cardInstanceId"] == hit["targetCardId"].as_str()?
+            && damage["sourcePlayerId"] == other["by"]
+            && damage["damage"] == hit["amount"]
+            && own["by"] == actor
+            && own["totalDamage"] == 0
+            && own["assignments"].as_array()?.is_empty()
+            && own["assignments"] == self.command["payload"]["assignments"]
+            && next["payload"]["from"] == "damageAssignment"
+            && next["payload"]["to"] == "damageResolution"
+            && self.event("combatDamageDealt").is_some()
+            && !self.events.iter().any(|e| e["type"] == "costPaid"))
+        .then_some(())
+    }
+
+    // CR 425.1.a.2、437.1。未抽取的牌留在牌库，按对应指令验证顶或底的同一副本。
+    fn kept_in_deck(&self, previous: &Self) -> Option<bool> {
+        let prompt = self.prompt(previous)?;
+        let actor = self.command["issuedBy"].as_str()?;
+        let shown = &previous.event("cardsRevealed")?["cardInstanceIds"];
+        let resume = &prompt["resume"];
+        let finished = self.event("resolutionItemSettled")?;
+        if self.frame != previous.frame
+            || prompt["purpose"] != "effect"
+            || prompt["displayVisibility"] != "reveal"
+            || prompt["displaySet"] != *shown
+            || prompt["candidateSet"] != *shown
+            || shown.as_array()?.len() != 1
+            || !shown[0].is_string()
+            || previous.event("cardsRevealed")?["playerId"] != actor
+            || prompt["minSelections"] != 0
+            || prompt["maxSelections"] != 0
+            || !self.command["payload"]["targetIds"].as_array()?.is_empty()
+            || !self.command["payload"]["targetLocation"].is_null()
+            || resume["sourcePlayer"] != actor
+            || finished["sourcePlayer"] != actor
+            || finished["sourceCardId"] != resume["sourceCardId"].as_str()?
+            || finished["chainId"] != resume["chainId"].as_str()?
+            || finished["itemId"]
+                != resume["resolutionScope"]["lifecycle"]["item"]["itemId"].as_str()?
+            || finished["outcome"] != "resolved"
+            || self.events.iter().any(|e| {
+                matches!(
+                    e["type"].as_str(),
+                    Some(
+                        "costPaid"
+                            | "cardsDrawn"
+                            | "cardMoved"
+                            | "cardsRevealed"
+                            | "cardsDiscarded"
+                            | "cardExiled"
+                    )
+                )
+            })
+        {
+            return None;
+        }
+        match (
+            previous.command["type"].as_str()?,
+            resume["sourceCard"]["templateId"].as_str()?,
+        ) {
+            ("chooseTargets", "UNL-079/219")
+                if previous.command["issuedBy"] == actor
+                    && !self.events.iter().any(|e| e["type"] == "cardsReclaimed") =>
+            {
+                Some(false)
+            }
+            ("passReactionFocus", "SFD·041/221") => {
+                let reclaimed = self.event("cardsReclaimed")?;
+                (reclaimed["playerId"] == actor
+                    && reclaimed["fromZone"] == "mainDeck"
+                    && reclaimed["cardInstanceIds"] == *shown)
+                    .then_some(true)
+            }
+            _ => None,
+        }
+    }
+
     /// CR 185.2.a、355.2。两次独立落位，共用同一效果及结算项。
     fn base_token(
         &self,
@@ -213,7 +314,7 @@ impl State {
         session: &RiftboundSession<'_, R>,
     ) -> Option<usize> {
         let current = steps.get(pos)?;
-        if current.kind() != "chooseTargets" {
+        if !matches!(current.kind(), "chooseTargets" | "assignDamage") {
             return None;
         }
         let record = |idx: usize| {
@@ -238,6 +339,40 @@ impl State {
         let seat = current.seat;
         if current.i() != prev.i() + 1 {
             return None;
+        }
+        if current.kind() == "assignDamage" {
+            return (prev.kind() == "passSpellDuelFocus"
+                && current.damage.is_empty()
+                && ack.empty_assignment(&before).is_some()
+                && self.diff(current.i(), session).is_none())
+            .then_some(1);
+        }
+        if current.targets.is_empty()
+            && current.tap == 0
+            && current.gains.is_empty()
+            && current.dest.is_none()
+            && current.recycle.is_empty()
+            && let Some(shown) = prev.revealed
+            && let Some(recycle) = ack.kept_in_deck(&before)
+            && self.diff(current.i(), session).is_none()
+        {
+            use tcg_riftbound::duel::InformationEvent;
+            let actor = SeatId::new(seat)?;
+            let duel = session.duel();
+            let pile = duel
+                .world()
+                .members(duel.zones().owned(actor, SeatZone::Deck)?)?;
+            let exposed = if recycle { pile.last()? } else { pile.first()? };
+            let def = duel.world().entity(*exposed)?.definition;
+            let view = session.observe(actor)?;
+            let revealed = match (recycle, view.information_events().last()?) {
+                (false, InformationEvent::DeckTopRevealed { player, card, .. })
+                | (true, InformationEvent::InspectedDeckCardRevealed { player, card, .. }) => {
+                    *player == actor && *card == def
+                }
+                _ => false,
+            };
+            return (revealed && exposed.0 == shown).then_some(1);
         }
         if prev.kind() == "passReactionFocus" && current.base_spawn {
             let next = steps.get(pos + 1)?;
@@ -432,5 +567,87 @@ mod tests {
                 .played_after_showing(&prompt, &prev, &opening, 0)
                 .is_none()
         );
+    }
+
+    #[test]
+    fn rb_bridge_030_empty_assignment_requires_both_sides_and_no_omitted_damage() {
+        let pass = json!({"type":"passSpellDuelFocus","issuedBy":"a"});
+        let source = json!([
+            {"type":"spellDuelFocusPassed","payload":{"by":"a","passCount":2}},
+            {"type":"damageAssigned","payload":{"role":"defender","by":"a","totalDamage":3,"assignments":[{"targetCardId":"x","amount":3}]}}
+        ]);
+        let command = json!({"type":"assignDamage","issuedBy":"b","payload":{"assignments":[]}});
+        let events = json!([
+            {"type":"damageAssigned","payload":{"role":"attacker","by":"b","totalDamage":0,"assignments":[]}},
+            {"type":"combatPhaseAdvanced","payload":{"from":"damageAssignment","to":"damageResolution"}},
+            {"type":"unitDamaged","payload":{"sourcePlayerId":"a","damage":3,"cardInstanceId":"x"}},
+            {"type":"combatDamageDealt","payload":{}}
+        ]);
+        let frame = Frame::default();
+        let valid = |src: &Value, es: &Value| {
+            let before = Record {
+                command: &pass,
+                events: src.as_array().unwrap(),
+                frame: &frame,
+            };
+            let ack = Record {
+                command: &command,
+                events: es.as_array().unwrap(),
+                frame: &frame,
+            };
+            ack.empty_assignment(&before).is_some()
+        };
+        assert!(valid(&source, &events));
+        let mut bad = events.clone();
+        bad[0]["payload"]["totalDamage"] = json!(1);
+        assert!(!valid(&source, &bad));
+        let mut bad = source.clone();
+        bad[1]["payload"]["by"] = json!("b");
+        assert!(!valid(&bad, &events));
+        bad = source.clone();
+        bad[1]["payload"]["assignments"][0]["amount"] = json!(1);
+        assert!(!valid(&bad, &events));
+    }
+
+    #[test]
+    fn rb_bridge_028_029_no_draw_reveal_distinguishes_recycle_and_stay() {
+        let ack =
+            json!({"type":"chooseTargets","issuedBy":"a","payload":{"frameId":"p","targetIds":[]}});
+        let mut before = json!([
+            {"type":"cardsRevealed","payload":{"playerId":"a","cardInstanceIds":["shown"]}},
+            {"type":"pausedFramePushed","payload":{"frame":{
+                "kind":"targeting","purpose":"effect","operatingPlayerId":"a","frameId":"p",
+                "maxSelections":0,"minSelections":0,"displayVisibility":"reveal","displaySet":["shown"],"candidateSet":["shown"],
+                "resume":{"sourcePlayer":"a","sourceCardId":"x","sourceCard":{"templateId":"UNL-079/219"},
+                "chainId":"chain","resolutionScope":{"lifecycle":{"item":{"itemId":"item"}}}}
+            }}}
+        ]);
+        let mut done = json!([
+            {"type":"targetsChosen","payload":{"frameId":"p","by":"a","targetIds":[]}},
+            {"type":"pausedFramePopped","payload":{"frameId":"p"}},
+            {"type":"resolutionItemSettled","payload":{"sourceCardId":"x","sourcePlayer":"a","chainId":"chain","itemId":"item","outcome":"resolved"}}
+        ]);
+        let frame = Frame::default();
+        let mode = |kind: &str, start: &Value, end: &Value| {
+            let command = json!({"type":kind,"issuedBy":"a"});
+            let prior = Record {
+                command: &command,
+                events: start.as_array().unwrap(),
+                frame: &frame,
+            };
+            let current = Record {
+                command: &ack,
+                events: end.as_array().unwrap(),
+                frame: &frame,
+            };
+            current.kept_in_deck(&prior)
+        };
+        assert_eq!(mode("chooseTargets", &before, &done), Some(false));
+        done.as_array_mut().unwrap().insert(2,json!({"type":"cardsReclaimed","payload":{"fromZone":"mainDeck","playerId":"a","cardInstanceIds":["shown"]}}));
+        assert!(mode("chooseTargets", &before, &done).is_none());
+        before[1]["payload"]["frame"]["resume"]["sourceCard"]["templateId"] = json!("SFD·041/221");
+        assert_eq!(mode("passReactionFocus", &before, &done), Some(true));
+        done[2]["payload"]["cardInstanceIds"][0] = json!("another");
+        assert!(mode("passReactionFocus", &before, &done).is_none());
     }
 }
