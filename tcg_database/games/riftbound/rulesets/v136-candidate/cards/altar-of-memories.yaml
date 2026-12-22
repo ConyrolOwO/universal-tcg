@@ -1,0 +1,40 @@
+card: riftbound:altar-of-memories
+effects:
+  - kind: triggered
+    id: rules-death
+    active_zones: [base, battlefield]
+    event:
+      event: unit_dies
+      subject: {kind: controlled_by, player: &me {kind: actor}}
+    optional: true
+    finalization_cost:
+      stages:
+        - payments:
+            - {kind: object, action: {kind: exhaust}, candidates: {kind: entity, entity: {kind: self}}, count: [1, 1]}
+    body:
+      - op: emit_intent
+        intent: {kind: draw, player: *me, count: {kind: constant, value: 1}}
+      - op: branch
+        condition:
+          kind: compare
+          comparison: {kind: greater}
+          left: {kind: count, entities: {kind: zone_members, zone: &hand {kind: owned, zone: hand, owner: *me}, filter: {kind: any}}}
+          right: {kind: constant, value: 0}
+        then:
+          - op: select_cards
+            player: *me
+            filter: {kind: in_zone, zone: *hand}
+            count: [1, 1]
+            visibility: private_search
+            bind: chosen
+          - op: choose_mode
+            player: *me
+            modes:
+              - id: top
+                body:
+                  - op: emit_intent
+                    intent: {kind: move, cards: &chosen {kind: register, name: chosen}, to: &deck {kind: owned, zone: deck, owner: *me}, position: top, reason: effect, preserve_orientation: true}
+              - id: bottom
+                body:
+                  - op: emit_intent
+                    intent: {kind: move, cards: *chosen, to: *deck, position: bottom, reason: effect, preserve_orientation: true}

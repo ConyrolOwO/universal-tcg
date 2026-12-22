@@ -1,0 +1,8 @@
+card: riftbound:heimerdinger-academy-instructor
+static_abilities:
+  - id: rules-unit-token-replacement
+    active_zones: [battlefield]
+    layer: entry_rules
+    filter: {kind: controlled_by, player: {kind: actor}}
+    modifiers:
+      - {kind: add_trait, trait_id: replace_unit_token}

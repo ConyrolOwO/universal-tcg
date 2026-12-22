@@ -1,0 +1,50 @@
+card: riftbound:heedless-resurrection
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: named, timing: reaction}
+  targets:
+    - bind: revived
+      count: [1, 1]
+      item_filter:
+        kind: all
+        filters:
+          - &unit {kind: card_type, card_type: unit}
+          - {kind: in_zone, zone: {kind: owned, owner: &actor {kind: actor}, zone: trash}}
+  additional_cost:
+    stages:
+      - payments:
+          - kind: object
+            action: {kind: destroy}
+            count: [1, 1]
+            candidates:
+              kind: all
+              filters:
+                - *unit
+                - {kind: controlled_by, player: *actor}
+                - {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+                - kind: compare
+                  comparison: &enough {kind: greater_or_equal}
+                  left: {kind: printed_stat, entity: &donor {kind: current_target}, stat: energy}
+                  right: {kind: printed_stat, entity: &target {kind: target, bind: revived}, stat: energy}
+                - kind: compare
+                  comparison: *enough
+                  left: {kind: printed_stat, entity: *donor, stat: power}
+                  right: {kind: printed_stat, entity: *target, stat: power}
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: for_each
+        entities: {kind: target, bind: revived}
+        bind: chosen
+        body:
+          - op: offer_play
+            player: *actor
+            optional: false
+            grant:
+              origin_zones: [trash]
+              target_filter: {kind: entity, entity: {kind: register, name: chosen}}
+              timing: {kind: immediate}
+              cost_override: {kind: free}
+              duration: {kind: static}

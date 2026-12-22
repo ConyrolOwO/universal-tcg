@@ -1,0 +1,10 @@
+card: riftbound:void-hatchling
+effects:
+  - kind: triggered
+    id: rules-before-reveal
+    active_zones: [base, battlefield]
+    event: {event: before_deck_reveal, player: &actor {kind: actor}}
+    capture: event_origin
+    body:
+      - op: emit_intent
+        intent: {kind: inspect_top, player: *actor, zone: {kind: input, name: event_origin}}

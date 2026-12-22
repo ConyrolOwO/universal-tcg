@@ -1,0 +1,15 @@
+card: riftbound:vaults-of-helia
+effects:
+  - kind: triggered
+    id: rules-unit-tax
+    active_zones: [battlefields]
+    event: {event: battlefield_hold, subject: {kind: entity, entity: {kind: self}}}
+    capture: event_actor
+    body:
+      - op: emit_intent
+        intent:
+          kind: add_modifier
+          target: {kind: self}
+          layer: unit_cost
+          modifier: {kind: play_cost_increase, resource: energy, amount: {kind: constant, value: 1}}
+          duration: {kind: until_end_of_turn}

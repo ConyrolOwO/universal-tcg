@@ -1,0 +1,10 @@
+card: riftbound:sneaky-zeebles
+effects:
+  - kind: triggered
+    id: rules-conquer
+    active_zones: [battlefield]
+    event: {event: conquer, subject: {kind: entity, entity: {kind: self}}}
+    keyword: Add
+    body:
+      - op: emit_intent
+        intent: {kind: add_resource, player: {kind: actor}, resource: power_wild, count: {kind: constant, value: 1}}

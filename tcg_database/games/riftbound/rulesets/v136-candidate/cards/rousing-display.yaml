@@ -1,0 +1,28 @@
+card: riftbound:rousing-display
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: inherit}
+  object_disclosure:
+    non_token: true
+    filter:
+      kind: compare
+      comparison: {kind: greater_or_equal}
+      left: {kind: printed_stat, entity: {kind: current_target}, stat: energy}
+      right: {kind: constant, value: 7}
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: branch
+        condition:
+          kind: compare
+          comparison: {kind: greater}
+          left: {kind: counter, entity: {kind: self}, counter: object_disclosed}
+          right: {kind: constant, value: 0}
+        then:
+          - op: emit_intent
+            intent: {kind: play_unit_tokens, player: &actor {kind: actor}, token_card: riftbound:recruit, count: {kind: constant, value: 4}, destination: {kind: fixed, zone: {kind: owned, zone: base, owner: *actor}}}
+        else:
+          - op: emit_intent
+            intent: {kind: play_unit_tokens, player: *actor, token_card: riftbound:recruit, count: {kind: constant, value: 2}, destination: {kind: fixed, zone: {kind: owned, zone: base, owner: *actor}}}

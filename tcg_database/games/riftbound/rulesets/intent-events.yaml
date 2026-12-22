@@ -3,7 +3,7 @@
 game_id: riftbound
 schema_version: 1
 
-# 63 个符文战场方言事件 -> 14 个跨游戏通用 EventClass + 规则级主体牌种不变量
+# 69 个符文战场方言事件 -> 14 个跨游戏通用 EventClass + 规则级主体牌种不变量
 events:
   # 1. Play（出牌 / 启动 / 宣告目标 / 暗置）
   play_card:
@@ -44,6 +44,9 @@ events:
   gear_dies:
     event_class: leave
     required_card_types: [gear]
+  card_discarded:
+    event_class: leave
+    required_card_types: []
   unit_killed_by_spell:
     event_class: leave
     required_card_types: [unit]
@@ -76,6 +79,9 @@ events:
   attack:
     event_class: attack
     required_card_types: [unit]
+  local_attack_group:
+    event_class: attack
+    required_card_types: [battlefield]
   combat_role_alone:
     event_class: attack
     required_card_types: [unit]
@@ -119,6 +125,9 @@ events:
     required_card_types: [battlefield]
   local_battlefield_conquer:
     event_class: control_zone
+  attacker_conquer:
+    event_class: control_zone
+    required_card_types: [battlefield]
   attacking_combat_conquer:
     event_class: control_zone
     required_card_types: [unit]
@@ -143,6 +152,12 @@ events:
 
   # 10. Draw（抽牌 / 牌顶揭示）
   second_card_drawn:
+    event_class: draw
+  inspected_card_drawn:
+    event_class: draw
+  immediate_deck_inspection:
+    event_class: draw
+  before_deck_reveal:
     event_class: draw
   immediate_deck_reveal:
     event_class: draw
@@ -219,16 +234,16 @@ intents:
     events: [board_departure, unit_returned_to_hand, owned_card_banished, rune_recycled]
     derived_events: [unit_dies, gear_dies, unit_deaths, might_threshold_up, might_ten_threshold_up, might_reduced]
   move:
-    events: [move, immediate_move, battlefield_unit_departed, board_departure, unit_returned_to_hand, owned_card_banished]
-    derived_events: [unit_dies, gear_dies, unit_deaths, might_threshold_up, might_ten_threshold_up, might_reduced, showdown_began_here, combat_started_here, attack, defend, combat_role_alone, battlefield_defend]
+    events: [card_discarded, move, immediate_move, battlefield_unit_departed, board_departure, unit_returned_to_hand, owned_card_banished]
+    derived_events: [unit_dies, gear_dies, unit_deaths, might_threshold_up, might_ten_threshold_up, might_reduced, showdown_began_here, combat_started_here, attack, local_attack_group, defend, combat_role_alone, battlefield_defend]
   move_along_routes:
     events: [move, immediate_move, battlefield_unit_departed, board_departure, unit_returned_to_hand, owned_card_banished]
-    derived_events: [unit_dies, gear_dies, unit_deaths, might_threshold_up, might_ten_threshold_up, might_reduced, showdown_began_here, combat_started_here, attack, defend, combat_role_alone, battlefield_defend]
+    derived_events: [unit_dies, gear_dies, unit_deaths, might_threshold_up, might_ten_threshold_up, might_reduced, showdown_began_here, combat_started_here, attack, local_attack_group, defend, combat_role_alone, battlefield_defend]
   move_prefix:
     events: []
     derived_events: []
   counter_chain_item:
-    events: [owned_card_banished]
+    events: [owned_card_banished, rune_recycled, target_declared]
     derived_events: []
   draw:
     events: [second_card_drawn]
@@ -237,16 +252,16 @@ intents:
     events: []
     derived_events: []
   inspect_top:
-    events: [immediate_deck_reveal]
+    events: [immediate_deck_inspection]
     derived_events: [second_card_drawn]
   inspect_reorder:
-    events: [immediate_deck_reveal]
+    events: [immediate_deck_inspection]
     derived_events: []
   inspect_prefix:
-    events: [immediate_deck_reveal, second_card_drawn, owned_card_banished]
+    events: [immediate_deck_inspection, before_deck_reveal, immediate_deck_reveal, second_card_drawn, owned_card_banished, inspected_card_drawn]
     derived_events: []
   reveal:
-    events: [immediate_deck_reveal]
+    events: [immediate_deck_inspection, before_deck_reveal, immediate_deck_reveal]
     derived_events: []
   reveal_zone_for_resolution:
     events: []
@@ -297,7 +312,7 @@ intents:
     events: []
     derived_events: []
   pay_cost:
-    events: [orientation_changed, exhaust_three_allies, rune_recycled, buff_spent, unit_dies, gear_dies, unit_deaths, board_departure, owned_card_banished]
+    events: [card_discarded, orientation_changed, exhaust_three_allies, rune_recycled, buff_spent, unit_dies, gear_dies, unit_deaths, board_departure, owned_card_banished]
     derived_events: []
   award_points:
     events: []

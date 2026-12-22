@@ -1,0 +1,32 @@
+card: riftbound:crimson-pigeons
+static_abilities:
+  - id: rules-attack-with-another
+    active_zones: [battlefield]
+    filter:
+      kind: all
+      filters:
+        - {kind: entity, entity: {kind: self}}
+        - kind: compare
+          comparison: {kind: equal}
+          left: {kind: counter, entity: {kind: self}, counter: attacking}
+          right: {kind: constant, value: 1}
+    condition:
+      kind: compare
+      comparison: {kind: greater_or_equal}
+      left:
+        kind: count
+        entities:
+          kind: zone_members
+          zone: {kind: entity_zone, entity: {kind: self}}
+          filter:
+            kind: all
+            filters:
+              - {kind: card_type, card_type: unit}
+              - {kind: controlled_by, player: {kind: actor}}
+      right: {kind: constant, value: 2}
+    layer: combat_stats
+    modifiers:
+      - kind: stat
+        stat: might
+        operation: {kind: add}
+        amount: {kind: constant, value: 2}

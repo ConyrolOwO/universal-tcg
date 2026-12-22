@@ -1,0 +1,40 @@
+card: riftbound:arcane-shift
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: named, timing: action}
+    exit_replacement: {kind: owned, zone: banish, owner: {kind: owner, entity: {kind: self}}}
+  targets:
+    - bind: strike_1
+      count: [1, 1]
+      item_filter:
+        kind: all
+        filters:
+          - &unit {kind: card_type, card_type: unit}
+          - {kind: controlled_by, player: {kind: actor}}
+          - {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+    - bind: strike_2
+      count: [1, 1]
+      item_filter:
+        kind: all
+        filters:
+          - *unit
+          - {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+          - {kind: zone_kind, zone: battlefield}
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: dialect_op
+        op_id: banish_and_replay_declared_unit
+        imm_args: [{kind: text, value: strike_1}, {kind: text, value: normal}]
+      - op: for_each
+        entities: {kind: target, bind: strike_2}
+        bind: victim
+        body:
+          - op: emit_intent
+            intent:
+              kind: deal_damage
+              source: {kind: self}
+              target: {kind: entity, entity: {kind: register, name: victim}}
+              amount: {kind: constant, value: 3}

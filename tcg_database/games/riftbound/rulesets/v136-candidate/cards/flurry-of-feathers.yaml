@@ -1,0 +1,21 @@
+card: riftbound:flurry-of-feathers
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: named, timing: reaction}
+  modes:
+    count: [1, 1]
+    distinct: true
+    options:
+      - id: counter
+        chain_target: {bind: counter_item, valid: still_valid, kinds: [card], card_type: spell, opponent_only: false, printed_limits: []}
+        body:
+          - op: branch
+            condition: {kind: input, name: still_valid}
+            then:
+              - op: emit_intent
+                intent: {kind: counter_chain_item, item: {kind: input, name: counter_item}, owner_zone: trash}
+      - id: birds
+        body:
+          - op: emit_intent
+            intent: {kind: play_unit_tokens, player: {kind: actor}, token_card: riftbound:bird, count: {kind: constant, value: 4}}

@@ -1,0 +1,74 @@
+card: riftbound:bone-skewer
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: inherit}
+  concealed:
+    origin_zones: [hand]
+    locked_zone: battlefield
+    private_zone: concealed
+    cover_timing: {kind: named, timing: own_main_priority}
+    cover_cost:
+      stages:
+        - payments:
+            - kind: any_resource
+              resources: [power_body, power_calm, power_chaos, power_fury, power_mind, power_order]
+              amount: {kind: constant, value: 1}
+    reveal_timing: {kind: named, timing: reaction}
+    reveal_base_cost: {kind: free}
+    target_scope: locked_zone
+  targets:
+    - bind: site
+      count: [1, 1]
+      item_filter: {kind: all, filters: [{kind: card_type, card_type: battlefield}, {kind: zone_kind, zone: battlefields}]}
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: emit_intent
+        intent: {kind: reveal_zone_for_resolution, zone: {kind: owned, zone: hand, owner: &opponent {kind: opponent, player: {kind: actor}}}, audience: {kind: all}}
+      - op: bind
+        bind: before
+        value: {kind: entity_set, value: {kind: zone_members, zone: &chain {kind: owned, zone: chain, owner: *opponent}, filter: {kind: any}}}
+      - op: offer_play
+        player: *opponent
+        optional: true
+        grant:
+          id: declared_site_ignore_all
+          origin_zones: [hand]
+          target_filter: {kind: card_type, card_type: unit}
+          timing: {kind: immediate}
+          cost_override: {kind: free}
+          duration: {kind: static}
+      - op: bind
+        bind: placed
+        value: {kind: entity_set, value: {kind: zone_members, zone: *chain, filter: {kind: not, filter: {kind: in_set, entities: {kind: register, name: before}}}}}
+      - op: branch
+        condition:
+          kind: compare
+          comparison: {kind: greater}
+          left: {kind: count, entities: &new {kind: register, name: placed}}
+          right: {kind: constant, value: 0}
+        then:
+          - op: emit_reflexive_trigger
+            body_ref: stun
+            capture_regs: [{kind: entity_set, value: *new}]
+subroutines:
+  - id: stun
+    parameters: [{name: played, register_type: entity_set}]
+    body:
+      - op: emit_intent
+        intent:
+          kind: grant_keywords
+          targets: &stunned {kind: filtered, entities: {kind: input, name: played}, filter: {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}}
+          grants: [{keyword: Stun}]
+          active_zones: [base, battlefield]
+          card_type: unit
+          duration: {kind: until_end_of_turn}
+      - op: emit_intent
+        intent:
+          kind: add_group_modifier
+          targets: *stunned
+          layer: restrictions
+          modifier: {kind: restrict, restriction: {kind: action, action: assign_combat_damage}}
+          duration: {kind: until_end_of_turn}

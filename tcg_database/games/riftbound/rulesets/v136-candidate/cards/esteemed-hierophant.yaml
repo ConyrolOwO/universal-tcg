@@ -1,0 +1,18 @@
+card: riftbound:esteemed-hierophant
+static_abilities:
+  - id: rules-prevent-enemy-effects
+    active_zones: [base, battlefield]
+    layer: damage_policy
+    filter: {kind: entity, entity: {kind: self}}
+    condition:
+      kind: compare
+      comparison: {kind: greater_or_equal}
+      left:
+        kind: count
+        entities:
+          kind: zone_members
+          zone: {kind: owned, zone: runes, owner: {kind: actor}}
+          filter: {kind: card_type, card_type: rune}
+      right: {kind: constant, value: 7}
+    modifiers:
+      - {kind: add_trait, trait_id: prevent_enemy_effect_damage}

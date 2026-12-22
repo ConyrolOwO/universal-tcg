@@ -1,0 +1,46 @@
+card: riftbound:command-attack
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: inherit}
+  modes:
+    count: [1, 1]
+    distinct: true
+    options:
+      - id: relocate-gear
+        targets:
+          - bind: gear
+            count: [1, 1]
+            item_filter:
+              kind: all
+              filters:
+                - {kind: card_type, card_type: gear}
+                - {kind: controlled_by, player: {kind: actor}}
+                - {kind: keyword, keyword: Deploy}
+                - {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+        declared_zone:
+          target: gear
+          bind: destination
+          public_zones: [battlefield]
+          target_controller_zones: []
+          exclude_current: true
+        body:
+          - op: emit_intent
+            intent:
+              kind: move
+              cards: {kind: target, bind: gear}
+              to: {kind: input, name: destination}
+              reason: relocate
+              preserve_orientation: true
+      - id: search-gear
+        body:
+          - op: emit_intent
+            intent:
+              kind: inspect_prefix
+              player: &actor {kind: actor}
+              zone: {kind: owned, zone: deck, owner: *actor}
+              max_count: 5
+              selection: {kind: look_then_optional_reveal_one}
+              filter: {card_types: [gear]}
+              selected_to: {kind: owned, zone: hand, owner: *actor}
+              remainder: {kind: randomized_bottom}

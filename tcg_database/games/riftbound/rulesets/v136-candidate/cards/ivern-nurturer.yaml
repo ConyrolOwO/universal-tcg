@@ -1,0 +1,51 @@
+card: riftbound:ivern-nurturer
+effects:
+  - kind: triggered
+    id: rules-play
+    active_zones: &board [base, battlefield]
+    event: {event: completed_play, subject: &self {kind: entity, entity: {kind: self}}, completed_play: {card_type: unit}}
+    body: &inspect
+      - op: emit_intent
+        intent:
+          kind: inspect_prefix
+          player: &actor {kind: actor}
+          zone: {kind: owned, zone: deck, owner: *actor}
+          max_count: 3
+          selection: {kind: look_then_optional_reveal_one}
+          filter: {card_types: [unit]}
+          selected_to: {kind: owned, zone: hand, owner: *actor}
+          remainder: {kind: randomized_bottom}
+  - kind: triggered
+    id: rules-hold
+    active_zones: [battlefield]
+    event: {event: hold, subject: *self}
+    body: *inspect
+  - kind: triggered
+    id: rules-buff
+    active_zones: *board
+    event:
+      event: inspected_card_drawn
+      player: *actor
+      subject:
+        kind: any_of
+        filters:
+          - {kind: trait, trait_name: Bird}
+          - {kind: trait, trait_name: Cat}
+          - {kind: trait, trait_name: Dog}
+          - {kind: trait, trait_name: Poro}
+    targets:
+      - bind: ally
+        count: [1, 1]
+        item_filter:
+          kind: all
+          filters:
+            - {kind: card_type, card_type: unit}
+            - {kind: controlled_by, player: *actor}
+            - {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+    body:
+      - op: emit_intent
+        intent:
+          kind: add_counters
+          targets: {kind: target, bind: ally}
+          counter: buff
+          amount: {kind: constant, value: 1}

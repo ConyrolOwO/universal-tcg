@@ -1,0 +1,29 @@
+card: riftbound:nocturne-horrifying
+effects:
+  - kind: triggered
+    id: rules-inspection
+    active_zones: [deck]
+    event:
+      event: immediate_deck_inspection
+      subject: {kind: entity, entity: &self {kind: self}}
+      player: &actor {kind: actor}
+    optional: true
+    body:
+      - op: emit_intent
+        intent: {kind: move_to_owner, cards: {kind: entities, entities: [*self]}, zone: banish}
+      - op: offer_play
+        player: *actor
+        optional: true
+        grant:
+          origin_zones: [banish]
+          target_filter: {kind: same_allocation, entity: *self}
+          timing: {kind: immediate}
+          cost_override:
+            kind: alternative
+            cost:
+              stages:
+                - payments:
+                    - kind: any_resource
+                      resources: [power_body, power_calm, power_chaos, power_fury, power_mind, power_order]
+                      amount: {kind: constant, value: 1}
+          duration: {kind: one_shot_immediate}

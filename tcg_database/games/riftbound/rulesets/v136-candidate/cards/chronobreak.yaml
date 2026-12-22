@@ -1,0 +1,27 @@
+card: riftbound:chronobreak
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: inherit}
+  targets:
+    - bind: allies
+      count: [0, 65535]
+      item_filter:
+        kind: all
+        filters:
+          - {kind: card_type, card_type: unit}
+          - {kind: controlled_by, player: {kind: actor}}
+          - {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+  additional_cost:
+    stages:
+      - payments:
+          - kind: any_resource
+            resources: [power_body, power_calm, power_chaos, power_fury, power_mind, power_order]
+            amount: {kind: count, entities: {kind: target, bind: allies}}
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: dialect_op
+        op_id: banish_and_replay_declared_unit
+        imm_args: [{kind: text, value: allies}, {kind: text, value: original_or_base}]

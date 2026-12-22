@@ -1,0 +1,40 @@
+card: riftbound:demacian-standard
+effects:
+  - kind: triggered
+    id: rules-opponent-hold
+    active_zones: [battlefield]
+    event:
+      event: local_battlefield_hold
+      player: {kind: opponent, player: {kind: actor}}
+      to: &here {kind: entity_zone, entity: {kind: self}}
+    body:
+      - op: emit_intent
+        intent: {kind: destroy, cards: {kind: entities, entities: [{kind: self}]}}
+  - kind: triggered
+    id: rules-attack
+    active_zones: [battlefield]
+    event: {event: local_attack_group, player: {kind: actor}, to: *here}
+    targets:
+      - bind: ally
+        count: [1, 1]
+        item_filter:
+          kind: all
+          filters:
+            - {kind: card_type, card_type: unit}
+            - {kind: controlled_by, player: {kind: actor}}
+    body:
+      - op: emit_intent
+        intent:
+          kind: add_group_modifier
+          targets: {kind: target, bind: ally}
+          layer: add_might
+          modifier: {kind: stat, stat: might, operation: {kind: add}, amount: {kind: constant, value: 2}}
+          duration: {kind: until_end_of_turn}
+  - kind: triggered
+    id: rules-hold
+    active_zones: [battlefield]
+    event: {event: local_battlefield_hold, player: {kind: actor}, to: *here}
+    optional: true
+    body:
+      - op: emit_intent
+        intent: {kind: return_to_owner, cards: {kind: entities, entities: [{kind: self}]}, zone: hand}

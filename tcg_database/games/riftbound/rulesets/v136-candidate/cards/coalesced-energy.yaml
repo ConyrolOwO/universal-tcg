@@ -1,0 +1,23 @@
+card: riftbound:coalesced-energy
+effects:
+  - kind: triggered
+    id: rules-ending
+    active_zones: [base, battlefield]
+    event: {event: ending_step, player: {kind: actor}}
+    body:
+      - op: emit_intent
+        intent:
+          kind: move_to_owner
+          cards:
+            kind: zone_members
+            zone: &runes {kind: owned, zone: runes, owner: {kind: actor}}
+            filter: {kind: card_type, card_type: rune}
+          zone: rune_deck
+      - op: emit_intent
+        intent:
+          kind: move_prefix
+          player: {kind: actor}
+          from: {kind: owned, zone: rune_deck, owner: {kind: actor}}
+          to: *runes
+          count: {kind: constant, value: 4}
+          orientation: exhausted

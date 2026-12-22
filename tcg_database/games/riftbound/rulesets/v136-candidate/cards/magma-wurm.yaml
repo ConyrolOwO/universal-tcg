@@ -1,0 +1,8 @@
+card: riftbound:magma-wurm
+static_abilities:
+  - id: rules-ready
+    active_zones: [base, battlefield]
+    layer: entry_rules
+    filter: {kind: controlled_by, player: {kind: actor}}
+    modifiers:
+      - {kind: restrict, restriction: {kind: action, action: enter_exhausted}}

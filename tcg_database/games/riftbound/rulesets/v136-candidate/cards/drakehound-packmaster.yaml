@@ -1,0 +1,27 @@
+card: riftbound:drakehound-packmaster
+effects:
+  - kind: triggered
+    id: rules-play
+    active_zones: [base, battlefield]
+    event: {event: completed_play, subject: {kind: entity, entity: {kind: self}}, completed_play: {card_type: unit}}
+    body:
+      - op: bind
+        bind: looked
+        value: {kind: entity_set, value: {kind: zone_prefix, zone: {kind: owned, zone: deck, owner: {kind: opponent, player: {kind: actor}}}, count: 1}}
+      - op: emit_intent
+        intent: {kind: reveal, revealer: {kind: actor}, cards: &looked {kind: register, name: looked}, audience: {kind: all}}
+      - op: for_each
+        entities: *looked
+        bind: hit
+        body:
+          - op: emit_intent
+            intent: {kind: move_to_owner, cards: {kind: entities, entities: [&hit {kind: register, name: hit}]}, zone: banish}
+          - op: offer_play
+            player: {kind: actor}
+            optional: false
+            grant:
+              origin_zones: [banish]
+              target_filter: {kind: same_allocation, entity: *hit}
+              timing: {kind: immediate}
+              cost_override: {kind: free}
+              duration: {kind: one_shot_immediate}

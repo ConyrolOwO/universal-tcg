@@ -1,0 +1,23 @@
+card: riftbound:black-rose-sanctum
+effects:
+  - kind: triggered
+    id: rules-first-death-here
+    active_zones: [battlefields]
+    event:
+      event: unit_dies
+      from: {kind: associated, entity: {kind: self}, relation: site}
+      subject: {kind: not, filter: {kind: is_token}}
+    capture: event_actor
+    usage_limit:
+      kind: per_entity_per_player_on_capture
+      count: 1
+      reset: {kind: per_turn}
+    body:
+      - op: emit_intent
+        intent:
+          kind: queue_token_plays
+          player: {kind: actor}
+          token_card: riftbound:recruit
+          destination: {kind: owned, zone: base, owner: {kind: actor}}
+          count: {kind: constant, value: 1}
+          ready: false

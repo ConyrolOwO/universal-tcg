@@ -1,0 +1,48 @@
+card: riftbound:ntofo-strikes
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: named, timing: action}
+  targets:
+    - bind: strike_1
+      count: [1, 1]
+      item_filter:
+        kind: all
+        filters:
+          - &unit {kind: card_type, card_type: unit}
+          - &board {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+          - {kind: controlled_by, player: {kind: actor}}
+    - bind: strike_2
+      count: [1, 1]
+      item_filter:
+        kind: all
+        filters:
+          - *unit
+          - *board
+          - {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: for_each
+        entities: &ally {kind: target, bind: strike_1}
+        bind: ally
+        body:
+          - op: emit_intent
+            intent:
+              kind: grant_keywords
+              targets: *ally
+              grants: [{keyword: Shield, argument: {kind: constant, value: 2}}]
+              active_zones: [base, battlefield]
+              card_type: unit
+              duration: {kind: until_end_of_turn}
+          - op: for_each
+            entities: {kind: target, bind: strike_2}
+            bind: enemy
+            body:
+              - op: emit_intent
+                intent:
+                  kind: deal_damage
+                  source: {kind: self}
+                  target: {kind: entity, entity: {kind: register, name: enemy}}
+                  amount: {kind: counter, entity: {kind: register, name: ally}, counter: shield_value}

@@ -1,0 +1,8 @@
+card: riftbound:galio-indefatigable
+static_abilities:
+  - id: rules-no-combat-damage
+    active_zones: [battlefield]
+    filter: {kind: entity, entity: {kind: self}}
+    layer: combat_restrictions
+    modifiers:
+      - {kind: restrict, restriction: {kind: action, action: assign_combat_damage}}

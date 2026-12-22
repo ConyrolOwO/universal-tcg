@@ -1,0 +1,25 @@
+card: riftbound:hand-of-noxus
+effects:
+  - kind: activated
+    id: rules-0
+    active_zones: [legend]
+    timing: {kind: immediate_named, timing: resource_ability}
+    condition:
+      kind: has_player_history
+      history: turn_finalized_physical_plays
+      player: {kind: actor}
+      excluding: {kind: self}
+    cost:
+      stages:
+        - payments:
+            - kind: object
+              action: {kind: exhaust}
+              candidates:
+                kind: all
+                filters:
+                  - {kind: entity, entity: {kind: self}}
+                  - {kind: controlled_by, player: {kind: actor}}
+                  - {kind: orientation, orientation: ready}
+              count: [1, 1]
+            - {kind: credit, player: {kind: actor}, resource: energy, amount: {kind: constant, value: 1}}
+    body: []

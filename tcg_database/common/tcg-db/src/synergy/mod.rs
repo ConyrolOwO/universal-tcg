@@ -109,7 +109,7 @@ mod tests {
         let mut behaviors =
             load_card_behaviors_dir(&root.join("games/riftbound/rulesets/v136-candidate/cards"))
                 .unwrap();
-        assert_eq!(behaviors.len(), 952);
+        assert_eq!(behaviors.len(), 993);
 
         let mut dict_with_cards = dict;
         dict_with_cards.cards.extend(behaviors.keys().cloned());

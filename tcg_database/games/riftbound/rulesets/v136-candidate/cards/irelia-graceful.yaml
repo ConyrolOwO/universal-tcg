@@ -1,0 +1,19 @@
+card: riftbound:irelia-graceful
+static_abilities:
+  - id: rules-chosen-spell-cost
+    active_zones: [base, battlefield]
+    layer: chosen_spell_cost
+    filter: {kind: card_type, card_type: spell}
+    condition:
+      kind: matches
+      entity: {kind: self}
+      filter: {kind: controlled_by, player: {kind: actor}}
+    modifiers:
+      - kind: play_cost_discount
+        adjustment: {resource: energy, amount: {kind: constant, value: 1}, floor: 0}
+        active_turn_only: false
+        first_matching_play_each_turn: false
+      - kind: play_cost_discount
+        adjustment: {resource: power_wild, amount: {kind: constant, value: 1}, floor: 0}
+        active_turn_only: false
+        first_matching_play_each_turn: false

@@ -1,0 +1,82 @@
+card: riftbound:relentless-pursuit
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: named, timing: action}
+  targets:
+    - bind: mover
+      count: [1, 1]
+      item_filter: &mover
+        kind: all
+        filters:
+          - {kind: card_type, card_type: unit}
+          - &mine {kind: controlled_by, player: {kind: actor}}
+          - &in_play {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+    - bind: equipment
+      count: [0, 1]
+      item_filter: &equipment
+        kind: all
+        filters:
+          - {kind: card_type, card_type: gear}
+          - {kind: printed_list_contains, field: tags, item_field: name, value: Equipment}
+          - *mine
+          - *in_play
+  declared_zone:
+    target: mover
+    bind: destination
+    public_zones: [battlefield]
+    target_controller_zones: [base]
+    exclude_current: true
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: emit_intent
+        intent:
+          kind: move
+          cards: {kind: target, bind: mover}
+          to: {kind: input, name: destination}
+          reason: relocate
+          preserve_orientation: true
+      - op: for_each
+        entities: {kind: filtered, entities: {kind: target, bind: mover}, filter: *mover}
+        bind: unit
+        body:
+          - op: for_each
+            entities: {kind: target, bind: equipment}
+            bind: gear
+            body:
+              - op: emit_intent
+                intent:
+                  kind: attach
+                  relation: attached
+                  attachment: {kind: register, name: gear}
+                  host: &unit {kind: register, name: unit}
+                  attachment_filter: *equipment
+                  host_filter: *mover
+          - op: register_delayed_trigger
+            event: {event: conquer, subject: {kind: entity, entity: *unit}}
+            duration: {kind: until_end_of_turn}
+            body_ref: optional-retreat
+            capture_regs: [{kind: entity, value: *unit}]
+subroutines:
+  - id: optional-retreat
+    parameters: [{name: unit, register_type: entity}]
+    body:
+      - op: branch
+        condition: {kind: matches, entity: &watched {kind: input, name: unit}, filter: {kind: zone_kind, zone: battlefield}}
+        then:
+          - op: choose_mode
+            player: &controller {kind: controller, entity: *watched}
+            modes:
+              - id: retreat
+                body:
+                  - op: emit_intent
+                    intent:
+                      kind: move
+                      cards: {kind: entities, entities: [*watched]}
+                      to: {kind: owned, zone: base, owner: *controller}
+                      reason: relocate
+                      preserve_orientation: true
+              - id: stay
+                body: []

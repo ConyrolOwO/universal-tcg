@@ -1,0 +1,46 @@
+card: riftbound:whirlwind
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: inherit}
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: call_subroutine
+        name: return-unit
+        args: [{kind: player, value: {kind: opponent, player: {kind: actor}}}]
+      - op: call_subroutine
+        name: return-unit
+        args: [{kind: player, value: {kind: actor}}]
+subroutines:
+  - id: return-unit
+    parameters: [{name: chooser, register_type: player}]
+    body:
+      - op: branch
+        condition:
+          kind: compare
+          comparison: {kind: greater}
+          left:
+            kind: count
+            entities:
+              kind: matching
+              filter: &unit
+                kind: all
+                filters:
+                  - {kind: card_type, card_type: unit}
+                  - {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+          right: {kind: constant, value: 0}
+        then:
+          - op: select_cards
+            player: {kind: input, name: chooser}
+            filter: *unit
+            count: [0, 1]
+            visibility: public
+            bind: chosen
+          - op: for_each
+            entities: &chosen {kind: register, name: chosen}
+            bind: unit
+            body:
+              - op: emit_intent
+                intent: {kind: return_to_owner, cards: *chosen, zone: hand}

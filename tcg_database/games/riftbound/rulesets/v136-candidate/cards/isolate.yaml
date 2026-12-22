@@ -1,0 +1,46 @@
+card: riftbound:isolate
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: inherit}
+  targets:
+    - bind: enemy
+      count: [1, 1]
+      item_filter:
+        kind: all
+        filters:
+          - &unit {kind: card_type, card_type: unit}
+          - {kind: zone_kind, zone: battlefield}
+          - &enemy {kind: controlled_by, player: &opponent {kind: opponent, player: {kind: actor}}}
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: for_each
+        entities: &chosen {kind: target, bind: enemy}
+        bind: mover
+        body:
+          - op: bind
+            bind: prior
+            value: {kind: zone, value: {kind: entity_zone, entity: {kind: register, name: mover}}}
+          - op: emit_intent
+            intent:
+              kind: move
+              cards: *chosen
+              to: {kind: owned, zone: base, owner: *opponent}
+              reason: relocate
+              preserve_orientation: true
+          - op: branch
+            condition:
+              kind: compare
+              comparison: {kind: equal}
+              left:
+                kind: count
+                entities:
+                  kind: zone_members
+                  zone: {kind: register, name: prior}
+                  filter: {kind: all, filters: [*unit, *enemy]}
+              right: &one {kind: constant, value: 1}
+            then:
+              - op: emit_intent
+                intent: {kind: draw, player: {kind: actor}, count: *one}

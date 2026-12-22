@@ -277,7 +277,7 @@ dialect_ops:
   optional_enemy_move_to_zone:
     summary: 可选将已声明的敌方单位强制移动至目标战场
     produces:
-      - events: [move, immediate_move, battlefield_unit_departed, showdown_began_here, combat_started_here, attack, defend, combat_role_alone, battlefield_defend, might_threshold_up, might_ten_threshold_up]
+      - events: [move, immediate_move, battlefield_unit_departed, showdown_began_here, combat_started_here, attack, local_attack_group, defend, combat_role_alone, battlefield_defend, might_threshold_up, might_ten_threshold_up]
         use_first_play_target: true
         card_types: [unit]
         controller: opp
@@ -317,7 +317,7 @@ dialect_ops:
   predict_deck_prefix:
     summary: 预知查看牌库顶若干张牌，可弃置或调整顺序
     produces:
-      - events: [immediate_deck_reveal]
+      - events: [immediate_deck_inspection]
         controller: own
     fetches:
       - card_types: [unit, gear, spell]
@@ -325,9 +325,9 @@ dialect_ops:
         zone_to: [deck, trash]
 
   predict_disclosed_power:
-    summary: 按展示牌的符文需求执行公开预知检视
+    summary: 按亮出牌的符能费用执行私有预知检视
     produces:
-      - events: [immediate_deck_reveal]
+      - events: [immediate_deck_inspection]
         controller: own
 
   prevent_effect_damage_for_turn:
@@ -477,7 +477,7 @@ dialect_ops:
   reveal_top_and_draw_spell:
     summary: 检视并展示牌库顶牌，若为法术则抽上手
     produces:
-      - events: [immediate_deck_reveal, second_card_drawn]
+      - events: [immediate_deck_inspection, before_deck_reveal, immediate_deck_reveal, second_card_drawn]
         card_types: [spell]
         controller: own
     fetches:
