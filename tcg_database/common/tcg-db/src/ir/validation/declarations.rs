@@ -454,6 +454,7 @@ fn check_grant_price(
 fn check_cost_override(ctx: &Context<'_>, scope: &mut Scope, cost: &CostOverride) -> Check {
     match cost {
         CostOverride::Base {} | CostOverride::Free {} => Ok(()),
+        CostOverride::WaiveBase { resource } => ctx.require("resource", resource),
         CostOverride::Alternative { cost } => check_cost(ctx, scope, cost),
         CostOverride::Discount { adjustments } => {
             for adjustment in adjustments {

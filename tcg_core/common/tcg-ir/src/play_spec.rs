@@ -573,6 +573,7 @@ pub enum CostOverrideRef<'a> {
     Base,
     Alternative(CostBundleRef<'a>),
     Free,
+    WaiveBase(SymbolRef<'a>),
     Discount(Vec<ResourceDiscountRef<'a>>),
 }
 
@@ -588,6 +589,9 @@ impl CostOverrideRef<'_> {
         let discounts = match self {
             Self::Base => return Ok(Some(printed)),
             Self::Discount(discounts) => discounts,
+            Self::WaiveBase(waived) => {
+                return Ok(Some(if waived.id == resource { 0 } else { printed }));
+            }
             Self::Alternative(_) | Self::Free => return Ok(None),
         };
         let Some(discount) = discounts
@@ -1401,10 +1405,15 @@ impl<'a> Reader<'a> {
         let fields = self.node(value, "cost_override")?;
         match fields.variant(
             "cost_override",
-            &["base", "alternative", "free", "discount"],
+            &["base", "alternative", "free", "discount", "waive_base"],
         )? {
             "base" => fields.empty(CostOverrideRef::Base),
             "free" => fields.empty(CostOverrideRef::Free),
+            "waive_base" => Ok(CostOverrideRef::WaiveBase(
+                fields
+                    .shape(&["resource"])?
+                    .symbol("resource", "resource")?,
+            )),
             "alternative" => Ok(CostOverrideRef::Alternative(
                 self.cost(fields.shape(&["cost"])?.value("cost")?, "cost")?,
             )),

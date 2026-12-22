@@ -1070,6 +1070,24 @@
           ]
         },
         {
+          "description": "指定资源的基础费用归零，其他资源与后续追加费用保持原规则。",
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "waive_base"
+            },
+            "resource": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "resource"
+          ]
+        },
+        {
           "type": "object",
           "properties": {
             "adjustments": {
@@ -1793,6 +1811,17 @@
             "kind": {
               "type": "string",
               "const": "zone_prefix"
+            },
+            "stop_after": {
+              "description": "在首个匹配对象后停止，保留该对象。没有匹配时仍取至数量上限。",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/FilterExpr"
+                },
+                {
+                  "type": "null"
+                }
+              ]
             },
             "zone": {
               "$ref": "#/$defs/ZoneExpr"

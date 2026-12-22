@@ -315,6 +315,10 @@ pub enum CostOverride {
         cost: CostBundle,
     },
     Free {},
+    /// 指定资源的基础费用归零，其他资源与后续追加费用保持原规则。
+    WaiveBase {
+        resource: String,
+    },
     Discount {
         adjustments: Vec<ResourceDiscount>,
     },

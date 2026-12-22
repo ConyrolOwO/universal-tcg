@@ -469,6 +469,15 @@ impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
                     .zone_members(zone)
                     .ok_or(EvalError::Unavailable("ordered zone membership"))?;
                 members.truncate(usize::from(count));
+                if let Some(cell) = node.optional_field("stop_after") {
+                    let filter = node.child_cell(cell, "stop_after")?;
+                    for (index, &member) in members.iter().enumerate() {
+                        if this.filter_for(filter, member)? {
+                            members.truncate(index + 1);
+                            break;
+                        }
+                    }
+                }
                 Ok(members)
             }
             tag::ZONE_MEMBERS => {

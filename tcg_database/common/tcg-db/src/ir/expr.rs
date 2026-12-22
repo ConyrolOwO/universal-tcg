@@ -57,6 +57,9 @@ pub enum EntitySetExpr {
     ZonePrefix {
         zone: ZoneExpr,
         count: u16,
+        /// 在首个匹配对象后停止，保留该对象。没有匹配时仍取至数量上限。
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        stop_after: Option<Box<FilterExpr>>,
     },
 }
 
