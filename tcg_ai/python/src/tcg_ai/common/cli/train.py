@@ -17,7 +17,7 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import asdict, dataclass, field, replace
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 import torch
@@ -66,6 +66,9 @@ from tcg_ai.common.training.learner.stage2_runner import (
 from tcg_ai.common.training.learner.stage2_timing import Stage2Timing
 from tcg_ai.common.training.rollout.shards import FrameRecord
 from tcg_ai.common.training.runtime import ROOT, bridge
+
+if TYPE_CHECKING:
+    from tcg_ai.common.cli.exploiter_slots import _ExploiterSlotScheduler
 
 _CHAIN_COL = FEAT4_COLUMNS["global"].index("is_chain_window")
 
@@ -215,6 +218,13 @@ class _SlotEpisode:
     steps: int = 0
     setup: tuple[int, int, int] | None = None
     decisions: list[list[list[int]]] = field(default_factory=list)
+    opponent_greedy: bool | None = None
+    opponent_temperature: float | None = None
+
+    def _bind_opponent(self, rng: random.Random, temperature: float | None, greedy_prob: float) -> None:
+        if self.opponent_greedy is None and (temperature is not None or greedy_prob > 0):
+            self.opponent_greedy = greedy_prob > 0 and rng.random() < greedy_prob
+            self.opponent_temperature = temperature
 
 
 class _ActiveOpponentManager:
@@ -447,6 +457,9 @@ def _reset_and_fold_slots(
     rejection_ledger: RejectionLedger | None = None,
     deck_ids: Sequence[str] | None = None,
     forced_learner_deck_idx: int | None = None,
+    slot_scheduler: _ExploiterSlotScheduler | None = None,
+    opponent_temperature: float | None = None,
+    opponent_greedy_prob: float = 0.0,
 ) -> tuple[int, int]:
     """并行重置指定槽位并自动折叠开局可能存在的强制单步，返回 `(err_cnt, done_cnt)`"""
     err_cnt = 0
@@ -504,22 +517,26 @@ def _reset_and_fold_slots(
                         league.acquire_ticket(ticket.snapshot_id, gid, ticket.generation)
         else:
             for s in pending:
-                if deck_weights is None:
-                    d0 = rng.randrange(num_decks)
-                    d1 = rng.randrange(num_decks)
+                if exploiter_mode and slot_scheduler is not None:
+                    d0, d1, seed, l_seat = slot_scheduler.draw()
                 else:
-                    assert deck_indices is not None
-                    d0, d1 = rng.choices(deck_indices, weights=deck_weights, k=2)
-                seed = rng.getrandbits(63) or 1
+                    if deck_weights is None:
+                        d0 = rng.randrange(num_decks)
+                        d1 = rng.randrange(num_decks)
+                    else:
+                        assert deck_indices is not None
+                        d0, d1 = rng.choices(deck_indices, weights=deck_weights, k=2)
+                    seed = rng.getrandbits(63) or 1
                 gid = next_game_id[0]
                 next_game_id[0] += 1
                 if exploiter_mode:
-                    l_seat = rng.randrange(2)
-                    if forced_learner_deck_idx is not None:
-                        if l_seat == 0:
-                            d0 = forced_learner_deck_idx
-                        else:
-                            d1 = forced_learner_deck_idx
+                    if slot_scheduler is None:
+                        l_seat = rng.randrange(2)
+                        if forced_learner_deck_idx is not None:
+                            if l_seat == 0:
+                                d0 = forced_learner_deck_idx
+                            else:
+                                d1 = forced_learner_deck_idx
                     episodes[s] = _SlotEpisode(
                         role="exploiter_train",
                         snapshot_id="main_frozen",
@@ -527,6 +544,7 @@ def _reset_and_fold_slots(
                         learner_seat=l_seat,
                         game_id=gid,
                     )
+                    episodes[s]._bind_opponent(rng, opponent_temperature, opponent_greedy_prob)
                 elif league is None:
                     episodes[s] = _SlotEpisode(role="self", snapshot_id="self", learner_seat=-1, game_id=gid)
                 else:
@@ -660,6 +678,8 @@ def _select_group_actions(
     rare_slots: set[int] | None = None,
     response_slots: set[int] | None = None,
     compute_transition: bool = True,
+    opponent_episodes: Sequence[_SlotEpisode] | None = None,
+    record_all_paths: bool = False,
 ) -> tuple[dict[int, tuple[FrameRecord, float]], list[int]]:
     """对同策略槽位组执行一次 Rust 批量观察枚举与 GPU 前向，返回逐槽决策记录与异常槽"""
     out: dict[int, tuple[FrameRecord, float]] = {}
@@ -787,16 +807,22 @@ def _select_group_actions(
     replay_picks: dict[int, int] = {}
 
     for i, slot in enumerate(m_slots):
+        # 同一冻结靶只前向一次，按局切换贪心/采样，不拆分推理批次。
+        episode = opponent_episodes[slot] if opponent_episodes is not None and not is_learner_group else None
+        greedy = episode is not None and episode.opponent_greedy
+        temp = temperature
+        if episode is not None and episode.opponent_temperature is not None:
+            temp = episode.opponent_temperature
         if exhaustive[i]:
             assert log_pi_all is not None
             a, b = int(frame_offs[i]), int(frame_offs[i + 1])
             lp = log_pi_all[a:b]
-            if temperature != 1.0 and temperature > 0.0:
-                lp_scaled = torch.log_softmax(lp / temperature, dim=0)
-            else:
-                lp_scaled = torch.log_softmax(lp, dim=0)
-
-            if is_learner_group and bool(chain_flags[i]):
+            lp_scaled = lp if greedy else torch.log_softmax(lp / temp if temp != 1.0 and temp > 0.0 else lp, dim=0)
+            if greedy:
+                # 与 Arena 的 leaf_greedy 一致，取完整路径联合对数概率的首个最大值。
+                pick = int(lp.argmax().item())
+                beh_lp = 0.0
+            elif is_learner_group and bool(chain_flags[i]):
                 cands = [path_syms[int(path_offs[p]) : int(path_offs[p + 1])].tolist() for p in range(a, b)]
                 choice = sample_chain_action(
                     lp_scaled,
@@ -821,7 +847,7 @@ def _select_group_actions(
                     diagnostics.record(ChainAction(pick, [], beh_lp, False, False, False, 1.0))
 
             p_idx = a + pick
-            if use_transition and is_learner_group:
+            if (use_transition or record_all_paths) and is_learner_group:
                 # 仅学习者帧参与策略损失与参考网重算，对手帧无需保存多路径与过渡摘要。
                 replay_picks[i] = pick
                 s0, s1 = int(path_offs[a]), int(path_offs[b])
@@ -848,10 +874,15 @@ def _select_group_actions(
                 )
             if timing is not None:
                 timing.stop("rollout_gpu_fwd")
-            beam_lp = torch.tensor([sc for _, sc in candidates], dtype=torch.float32)
-            beam_dist = torch.log_softmax(beam_lp / max(temperature, 1e-4), dim=0)
-            pick = int(torch.multinomial(beam_dist.exp(), 1, generator=torch_rng).item())
-            path_list = candidates[pick][0]
+            if greedy:
+                path_list = max(candidates, key=lambda item: item[1])[0]
+                beh_lp = 0.0
+            else:
+                beam_lp = torch.tensor([sc for _, sc in candidates], dtype=torch.float32)
+                beam_dist = torch.log_softmax(beam_lp / max(temp, 1e-4), dim=0)
+                pick = int(torch.multinomial(beam_dist.exp(), 1, generator=torch_rng).item())
+                path_list = candidates[pick][0]
+                beh_lp = float(beam_dist[pick].item())
             if timing is not None:
                 timing.start()
             native_masks = pool.prefix_masks([(int(slot), path_list[:k]) for k in range(len(path_list))])
@@ -864,7 +895,7 @@ def _select_group_actions(
                     np.diff(np.asarray(native_masks["offsets"], dtype=np.uint64)),
                 )
             )
-            chosen_logp.append(float(beam_dist[pick].item()))
+            chosen_logp.append(beh_lp)
 
     if timing is not None:
         timing.start()
@@ -877,8 +908,8 @@ def _select_group_actions(
             records[i],
             path_lengths=np.diff(path_offs[a : b + 1]),
             step_path=records[i].path_symbols[start:end],
-            transition_feat=batch["transition_feat"][a:b].astype(np.float16),
-            trans_valid=bool(batch["trans_valid"][i]),
+            transition_feat=batch["transition_feat"][a:b].astype(np.float16) if use_transition else None,
+            trans_valid=use_transition and bool(batch["trans_valid"][i]),
             selected_path_index=pick,
         )
     if timing is not None:
@@ -1016,6 +1047,10 @@ def _collect_unroll(
     league_lock: threading.RLock | None = None,
     rejection_ledger: RejectionLedger | None = None,
     forced_learner_deck_idx: int | None = None,
+    slot_scheduler: _ExploiterSlotScheduler | None = None,
+    opponent_temperature: float | None = None,
+    opponent_greedy_prob: float = 0.0,
+    record_all_paths: bool = False,
 ) -> tuple[RolloutBatch, dict[str, Any]]:
     """并发采样一段自博弈，记录学习帧与联赛结果"""
 
@@ -1024,6 +1059,11 @@ def _collect_unroll(
     num_decks = len(deck_ids_list)
     role_scheduler = hasattr(opp_mgr, "record_step_observations") and not exploiter_mode
     eff_diag = ChainDiagnostics() if stage_side_effects else diagnostics
+
+    if exploiter_mode and (opponent_temperature is not None or opponent_greedy_prob > 0):
+        # 兼容由调用方按旧接口完成初次重置的槽，跨 unroll 保持已绑定的采样模式。
+        for ep in episodes:
+            ep._bind_opponent(rng, opponent_temperature, opponent_greedy_prob)
 
     steps_recs: list[list[FrameRecord]] = []
     steps_priv: list[list[np.ndarray]] = []
@@ -1172,6 +1212,7 @@ def _collect_unroll(
                     rare_slots=step_rare_slots,
                     response_slots=step_resp_slots,
                     compute_transition=True,
+                    record_all_paths=record_all_paths,
                 )
             elif snap_id == "main_frozen":
                 assert main_frozen_model is not None
@@ -1193,6 +1234,7 @@ def _collect_unroll(
                     next_group_prefetch_fn=next_fn,
                     next_prefetch_box=next_box,
                     compute_transition=main_frozen_uses_reranker,
+                    opponent_episodes=episodes if exploiter_mode else None,
                 )
             else:
                 assert snap_id is not None and snap_path is not None
@@ -1384,6 +1426,9 @@ def _collect_unroll(
                 rejection_ledger=rejection_ledger,
                 deck_ids=deck_ids_list,
                 forced_learner_deck_idx=forced_learner_deck_idx,
+                slot_scheduler=slot_scheduler,
+                opponent_temperature=opponent_temperature,
+                opponent_greedy_prob=opponent_greedy_prob,
             )
             if timing is not None:
                 timing.stop("rollout_rust")

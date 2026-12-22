@@ -119,7 +119,7 @@ def _parse_deck_set(specs: Sequence[str] | None, deck_ids: Sequence[str]) -> set
 
 def _bootstrap_cluster_ci95(values: Sequence[float], *, reps: int = 20000, seed: int = 181213) -> list[float] | None:
     arr = np.asarray(values, dtype=np.float64)
-    if len(arr) < 2:
+    if len(arr) < 2 or reps == 0:
         return None
     rng = np.random.default_rng(seed)
     means = np.empty(reps, dtype=np.float64)
@@ -720,33 +720,27 @@ def _opening_digest(pool: Any, slot: int) -> str:
 
 
 @torch.inference_mode()
-def run_specialist_panel_eval(
+def _play_panel_games(
     pool: Any,
     *,
-    candidate_model: V4Model,
-    baseline_model: V4Model,
-    rival_model: V4Model,
+    controllers: dict[str, V4Model],
     target_deck: int,
     panel_pairs: int,
     mirror_pairs: int = 0,
-    num_envs: int = 144,
-    decode_mode: str = "step_greedy",
-    limit: int = 4096,
-    beam_width: int = 32,
+    num_envs: int,
+    decode_mode: str,
+    limit: int,
+    beam_width: int,
     max_steps: int = 4096,
-    seed: int = 2026121601,
-    bootstrap_reps: int = 20000,
-    bootstrap_seed: int = 181213,
+    seed: int,
     device: torch.device,
     use_bf16: bool,
-) -> dict[str, Any]:
-    """按 V6 E3 凯南主面板协议执行异构同发牌四局簇评测（支持 `tiny_route` vs `50k` 执凯南对 `50k` 控制 35 套）"""
-    candidate_model.eval()
-    baseline_model.eval()
-    rival_model.eval()
-    deck_ids = list(pool.deck_ids)
-    num_decks = len(deck_ids)
-    other_decks = [i for i in range(num_decks) if i != target_deck]
+) -> tuple[list[dict[str, Any]], int, int, float]:
+    """按 E3 赛程执行指定臂，允许克星探针独立缓存同发牌母本臂"""
+    for model in controllers.values():
+        model.eval()
+    arms = [name for name in ("candidate", "baseline") if name in controllers]
+    other_decks = [i for i in range(len(pool.deck_ids)) if i != target_deck]
     if not other_decks:
         raise ValueError("specialist panel requires at least 2 decks")
 
@@ -779,7 +773,7 @@ def run_specialist_panel_eval(
         deal_seed = seed + 1_000_000 + 127 * pair
         for seat in (0, 1):
             d0, d1 = (target_deck, opp_deck) if seat == 0 else (opp_deck, target_deck)
-            for arm in ("candidate", "baseline"):
+            for arm in arms:
                 games.append(
                     {
                         "game": len(games),
@@ -794,7 +788,6 @@ def run_specialist_panel_eval(
                     }
                 )
 
-    controllers = {"candidate": candidate_model, "baseline": baseline_model, "rival": rival_model}
     total_games = len(games)
     max_slots = min(num_envs, max(1, total_games))
     active: dict[int, dict[str, Any]] = {}
@@ -874,15 +867,17 @@ def run_specialist_panel_eval(
 
     elapsed = time.perf_counter() - start_time
 
+    return games, error_games, cap_games, elapsed
+
+
+def _panel_outcomes(
+    games: Sequence[dict[str, Any]],
+) -> tuple[list[int], list[int], dict[int, list[tuple[int, int]]], dict[str, int]]:
+    """只纳入双臂双席均完赛的发牌簇，按同席核对发牌并统计翻转"""
     panel_clusters: dict[int, list[dict[str, Any]]] = defaultdict(list)
-    mirror_clusters: dict[int, list[dict[str, Any]]] = defaultdict(list)
     for g in games:
-        if "won" not in g:
-            continue
-        if g["job"] == "panel":
+        if "won" in g and g["job"] == "panel":
             panel_clusters[g["pair"]].append(g)
-        else:
-            mirror_clusters[g["pair"]].append(g)
 
     cand_cluster_wins: list[int] = []
     base_cluster_wins: list[int] = []
@@ -911,6 +906,49 @@ def run_specialist_panel_eval(
         base_cluster_wins.append(b_sum)
         by_opp[rows[0]["opponent"]].append((c_sum, b_sum))
 
+    return cand_cluster_wins, base_cluster_wins, by_opp, {"gain": gain, "loss": loss, "same": same}
+
+
+@torch.inference_mode()
+def run_specialist_panel_eval(
+    pool: Any,
+    *,
+    candidate_model: V4Model,
+    baseline_model: V4Model,
+    rival_model: V4Model,
+    target_deck: int,
+    panel_pairs: int,
+    mirror_pairs: int = 0,
+    num_envs: int = 144,
+    decode_mode: str = "step_greedy",
+    limit: int = 4096,
+    beam_width: int = 32,
+    max_steps: int = 4096,
+    seed: int = 2026121601,
+    bootstrap_reps: int = 20000,
+    bootstrap_seed: int = 181213,
+    device: torch.device,
+    use_bf16: bool,
+) -> dict[str, Any]:
+    """按 V6 E3 凯南主面板协议执行异构同发牌四局簇评测（支持 `tiny_route` vs `50k` 执凯南对 `50k` 控制 35 套）"""
+    deck_ids = list(pool.deck_ids)
+    other_decks = [i for i in range(len(deck_ids)) if i != target_deck]
+    games, error_games, cap_games, elapsed = _play_panel_games(
+        pool,
+        controllers={"candidate": candidate_model, "baseline": baseline_model, "rival": rival_model},
+        target_deck=target_deck,
+        panel_pairs=panel_pairs,
+        mirror_pairs=mirror_pairs,
+        num_envs=num_envs,
+        decode_mode=decode_mode,
+        limit=limit,
+        beam_width=beam_width,
+        max_steps=max_steps,
+        seed=seed,
+        device=device,
+        use_bf16=use_bf16,
+    )
+    cand_cluster_wins, base_cluster_wins, by_opp, flips = _panel_outcomes(games)
     n_clusters = len(cand_cluster_wins)
     cand_arr = np.asarray(cand_cluster_wins, dtype=np.float64) / 2.0
     base_arr = np.asarray(base_cluster_wins, dtype=np.float64) / 2.0
@@ -974,7 +1012,7 @@ def run_specialist_panel_eval(
         **_decode_report(
             decode_mode, candidate=candidate_model.config, baseline=baseline_model.config, rival=rival_model.config
         ),
-        "scheduled_games": total_games,
+        "scheduled_games": len(games),
         "error_games": error_games,
         "cap_games": cap_games,
         "elapsed_seconds": round(elapsed, 2),
@@ -990,12 +1028,16 @@ def run_specialist_panel_eval(
             "baseline_ci95": base_ci,
             "net_pp": round(float(delta_pp_arr.mean()), 4) if n_clusters else 0.0,
             "net_ci95_pp": net_ci,
-            "flips": {"gain": gain, "loss": loss, "same": same},
+            "flips": flips,
             "by_opponent_deck": per_opp,
         },
     }
 
     if mirror_pairs > 0:
+        mirror_clusters: dict[int, list[dict[str, Any]]] = defaultdict(list)
+        for g in games:
+            if "won" in g and g["job"] == "mirror":
+                mirror_clusters[g["pair"]].append(g)
         m_rates = [
             sum(int(r["won"]) for r in rows) / 2.0 for _p, rows in sorted(mirror_clusters.items()) if len(rows) == 2
         ]

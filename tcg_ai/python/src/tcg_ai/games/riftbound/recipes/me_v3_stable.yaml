@@ -1,0 +1,10 @@
+version: 1
+game_id: riftbound
+kind: me
+initial_model: M1_star_pureB
+options:
+  payment_version: 2
+  fold_equivalent_runes: true
+  suppress_basic_runes: true
+  threaded_prefetch: true
+  exploiter_v3: true

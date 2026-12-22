@@ -53,7 +53,8 @@ _WORKER = {
     "entropy_floor": float,
     "entropy_decay_frac": float,
 }
-_DE = {**_WORKER, "forced_deck": str, "min_steps_before_grad": int, "baseline_games": int}
+_DE_OPTIONS = {"forced_deck": str, "min_steps_before_grad": int, "baseline_games": int}
+_V3 = {**_SHARED, "exploiter_v3": bool}
 
 
 def _schema(raw: dict, worker: bool) -> dict:
@@ -68,15 +69,18 @@ def _schema(raw: dict, worker: bool) -> dict:
         fields.add("anchors")
     if set(raw) != fields or not isinstance(raw["initial_model"], str) or not raw["initial_model"]:
         raise ValueError(f"invalid recipe fields {set(raw) ^ fields}")
-    spec = {"main": _MAIN, "de": _DE, "me": _WORKER}[kind]
     opts = raw["options"]
+    v3 = worker and isinstance(opts, dict) and opts.get("exploiter_v3") is True
+    spec = (_V3 if v3 else _WORKER) if worker else _MAIN
+    if kind == "de":
+        spec = {**spec, **_DE_OPTIONS}
     if not isinstance(opts, dict) or set(opts) != set(spec):
         raise ValueError(f"unexpected or missing options for {kind}")
     for key, typ in spec.items():
         value = opts[key]
         if type(value) is not typ or (typ is float and not math.isfinite(value)):
             raise ValueError(f"invalid recipe value {key}={value!r}")
-    if worker:
+    if worker and not v3:
         if not opts["use_lora"] or (opts["lora_rank"], opts["beta_anc"], opts["reg_sync_interval"], opts["lr"]) != (
             16,
             0.02,
@@ -86,9 +90,9 @@ def _schema(raw: dict, worker: bool) -> dict:
             raise ValueError("invalid LoRA / PMD profile")
         if opts["entropy_coef"] != 0.005 or opts["entropy_floor"] != 0.005:
             raise ValueError("entropy must remain 0.005")
-        if kind == "de" and (not opts["forced_deck"].strip() or opts["min_steps_before_grad"] < 350):
-            raise ValueError("DE requires a deck and at least 350 steps before graduation")
-    elif not opts["async_dual_stream"] or not opts["enable_transition"]:
+    if kind == "de" and (not opts["forced_deck"].strip() or opts["min_steps_before_grad"] < 350):
+        raise ValueError("DE requires a deck and at least 350 steps before graduation")
+    if not worker and (not opts["async_dual_stream"] or not opts["enable_transition"]):
         raise ValueError("main requires dual streams and transition features")
     return opts
 
@@ -177,12 +181,17 @@ def parse_recipe(cli: argparse.ArgumentParser, argv: Sequence[str] | None, *, wo
     args.recipe = recipe
     args.recipe_kind = raw["kind"]
     if worker:
-        if not (args.entropy_coef == args.entropy_floor == 0.005):
-            cli.error("LoRA PMD entropy is locked to 0.005")
+        if not raw["options"].get("exploiter_v3"):
+            if not args.use_lora:
+                cli.error("LoRA PMD requires LoRA")
+            if not (args.entropy_coef == args.entropy_floor == 0.005):
+                cli.error("LoRA PMD entropy is locked to 0.005")
+            if args.recipe_kind == "de" and args.min_steps_before_grad < 350:
+                cli.error("DE requires at least 350 steps before graduation")
         if args.recipe_kind == "de" and (
-            args.min_steps_before_grad < 350 or not args.forced_deck or len(args.forced_deck) != 1
+            not args.forced_deck or len(args.forced_deck) != 1 or not args.forced_deck[0].strip()
         ):
-            cli.error("DE requires exactly one deck and at least 350 steps before graduation")
+            cli.error("DE requires exactly one deck")
         if args.recipe_kind == "me" and args.forced_deck:
             cli.error("use the DE recipe for a fixed deck")
     try:

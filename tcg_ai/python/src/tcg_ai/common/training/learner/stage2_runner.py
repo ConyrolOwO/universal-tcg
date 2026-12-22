@@ -9,7 +9,7 @@ from collections import OrderedDict
 from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 import numpy as np
 import torch
@@ -308,13 +308,20 @@ class _Replay:
     exhaustive: Tensor
 
     @classmethod
-    def pack(cls, records: Sequence[FrameRecord], offsets: np.ndarray, device: torch.device) -> _Replay:
+    def pack(
+        cls,
+        records: Sequence[FrameRecord],
+        offsets: np.ndarray,
+        device: torch.device,
+        *,
+        require_transition: bool = True,
+    ) -> _Replay:
         picks = np.asarray([r.selected_path_index for r in records], dtype=np.int64)
         if ((picks < 0) | (picks >= np.diff(offsets))).any():
             raise ValueError("selected path outside replay frame")
         # Beam 与强制帧只存执行路径。零行确保路径与动作张量始终同序，禁止重排。
-        features = np.zeros((offsets[-1], 28), dtype=np.float16)
-        for i, rec in enumerate(records):
+        features = np.zeros((offsets[-1], 28 if require_transition else 0), dtype=np.float16)
+        for i, rec in enumerate(records if require_transition else ()):
             if rec.transition_feat is None:
                 if rec.trans_valid or rec.path_lengths is not None:
                     raise ValueError("missing transition features on enumerated replay frame")
@@ -365,6 +372,40 @@ class _Replay:
 
 def _selected_logp(scores: SequenceScores, replay: _Replay | None) -> Tensor:
     return scores.log_pi if replay is None else scores.log_pi.index_select(0, replay.selected)
+
+
+def _kl_sums(
+    scores: SequenceScores,
+    replay: _Replay,
+    active: Tensor,
+    ref_log_pi: Tensor,
+    *,
+    has_exhaustive: bool,
+) -> Tensor:
+    """按帧累加反向和正向 KL，参考路径仅含活跃帧，顺序与原始 CSR 一致"""
+    # 参考网对活跃帧做了压缩。回填完整路径顺序后，仅保留穷举且活跃的帧。
+    current = scores.log_pi.float()
+    reference = torch.zeros_like(current).masked_scatter_(active[scores.frames], ref_log_pi)
+    ratio = current - reference
+    if not has_exhaustive:
+        # 全 Beam 块没有归一化的叶分布。用对数比的二阶代理，避免 exp 溢出或截断后梯度消失。
+        selected = ratio.index_select(0, replay.selected).masked_fill(~active, 0.0)
+        return (0.5 * selected.square().sum()).expand(2)
+
+    paths = torch.stack((current.exp() * ratio, -reference.exp() * ratio), dim=1)
+    per_frame = paths.new_zeros((len(active), 2)).index_add_(0, scores.frames, paths)
+    mask = active & replay.exhaustive
+    return per_frame.clamp_min(0.0).masked_fill(~mask[:, None], 0.0).sum(0)
+
+
+def _critic_r2(targets: Tensor, predictions: Tensor, valid: Tensor) -> float:
+    """计算有效帧特权价值的解释方差，无可解释的目标波动时返回零"""
+    target = targets[valid]
+    if target.numel() < 2:
+        return 0.0
+    variance = target.var(correction=0)
+    residual = (target - predictions[valid]).var(correction=0)
+    return float(torch.where(variance > 1e-12, 1.0 - residual / variance.clamp_min(1e-12), 0.0))
 
 
 def _score_chunk(
@@ -793,6 +834,9 @@ def run_chunked_rnad_update(
     zero_grad: bool = True,
     step_optimizer: bool = True,
     loss_scale: float = 1.0,
+    kl_mode: Literal["reward_mc", "analytic_loss"] = "reward_mc",
+    analytic_kl_beta: float = 0.0,
+    report_critic_r2: bool = False,
 ) -> dict[str, float]:
     """执行完整 `[T, B]` 目标回算 + 按时间分块反传的分布式 V4 R-NaD 更新
 
@@ -830,9 +874,13 @@ def run_chunked_rnad_update(
         zero_grad: 是否在本批开始时清空累计梯度。
         step_optimizer: 是否在本批结束时同步梯度并更新参数。
         loss_scale: 梯度累积时本批损失的缩放系数。
+        kl_mode: 默认用采样对数比重塑奖励，解析模式保留原奖励并在策略损失中约束双向 KL。
+        analytic_kl_beta: 解析模式的双向 KL 损失系数。
+        report_critic_r2: 是否返回有效帧上特权价值预测的批内解释方差。
 
     Returns:
-        已脱离计算图与 GPU 的标量训练指标字典。
+        已脱离计算图与 GPU 的标量训练指标字典。解析模式含 kl_analytic、kl_rev、kl_fwd。
+        启用 report_critic_r2 时另含 critic_r2，常量目标或有效帧不足两帧时按零报告。
 
     Raises:
         ValueError: 轨迹、分块、公开监督参数或数值护栏无效，或参考网与重排配置不匹配。
@@ -842,6 +890,9 @@ def run_chunked_rnad_update(
         raise ValueError("expected a nonempty rollout")
     if chunk_steps < 1:
         raise ValueError("chunk_steps must be positive")
+    if kl_mode not in ("reward_mc", "analytic_loss") or not math.isfinite(analytic_kl_beta) or analytic_kl_beta < 0:
+        raise ValueError("invalid KL mode or analytic coefficient")
+    analytic = kl_mode == "analytic_loss"
     if not math.isfinite(pub_vtrace_weight) or pub_vtrace_weight < 0:
         raise ValueError("invalid pub_vtrace_weight")
     if not 0.0 <= pub_value_smoothing <= 1.0:
@@ -872,7 +923,8 @@ def run_chunked_rnad_update(
     active_mask = rollout.policy_mask & rollout.valid_mask
     valid_mask_t = torch.as_tensor(rollout.valid_mask, dtype=torch.bool, device=device)
     active_mask_t = torch.as_tensor(active_mask, dtype=torch.bool, device=device)
-    multipath = bool(model.config.transition_dim)
+    reranking = bool(model.config.transition_dim)
+    multipath = reranking or analytic
     if multipath and model.config.transition_dim != reg_net.config.transition_dim:
         raise ValueError("transition replay requires a matching reference model")
 
@@ -880,6 +932,10 @@ def run_chunked_rnad_update(
     chunks: list[tuple[int, int, WorldBatch, ActionBatch, tuple[Tensor, Tensor, Tensor]]] = []
     reference_inputs = []
     replays: list[_Replay | None] = []
+    # 分母覆盖整条轨迹。每块若有活跃穷举帧只统计它们，否则改按活跃采样帧计。
+    exhaustive_counts: dict[int, int] = {}
+    kl_count = 0
+    ref_log_paths: dict[int, Tensor] = {}
     for t0 in range(0, t_len, chunk_steps):
         t1 = min(t_len, t0 + chunk_steps)
         flat_recs = [rec for t in range(t0, t1) for rec in rollout.steps[t]]
@@ -887,10 +943,13 @@ def run_chunked_rnad_update(
         prepared = _prepare_batch(merge_frame_records_to_obs(flat_recs), None, model.config, True)
         w_batch = prepared.world(device)
         a_batch, frame_offs = _pack_record_actions(flat_recs, w_batch, multipath=multipath)
-        replays.append(_Replay.pack(flat_recs, frame_offs, device) if multipath else None)
+        replays.append(_Replay.pack(flat_recs, frame_offs, device, require_transition=reranking) if multipath else None)
         priv_pack = pack_privileged_batch(flat_priv, device=device)
         chunks.append((t0, t1, w_batch, a_batch, priv_pack))
         indices = np.flatnonzero(active_mask[t0:t1].reshape(-1))
+        if analytic:
+            exhaustive_counts[t0] = sum(flat_recs[i].path_lengths is not None for i in indices)
+            kl_count += exhaustive_counts[t0] or len(indices)
         reference_inputs.append((indices, prepared if 0 < len(indices) < len(flat_recs) else None))
     del prepared
     if timing is not None:
@@ -1017,6 +1076,8 @@ def run_chunked_rnad_update(
                 reg_w = reg_net.encode(w_batch)
                 _, reg_scores = _score_chunk(reg_net, reg_w, a_batch, replay, timing)
                 reg_logp[t0:t1].view(-1)[active_rows] = _selected_logp(reg_scores, replay).float()
+                if analytic:
+                    ref_log_paths[t0] = reg_scores.log_pi.float()
                 if timing is not None:
                     timing.stop("learner_phase1_reg")
             reference_inputs.clear()
@@ -1027,7 +1088,7 @@ def run_chunked_rnad_update(
             raw_log_ratio = torch.where(active_mask_t, curr_logp - reg_logp, 0.0)
             log_ratio = raw_log_ratio.clamp(-log_ratio_clip, log_ratio_clip) if log_ratio_clip > 0.0 else raw_log_ratio
             target_logp = torch.where(active_mask_t, curr_logp, behavior_t)
-            shaped = rewards_t - eta * log_ratio
+            shaped = rewards_t if analytic else rewards_t - eta * log_ratio
             boot_actors_t = torch.as_tensor(rollout.next_actors, dtype=torch.long, device=device)
             vs, advantages = decision_vtrace_batch(
                 target_logp,
@@ -1177,6 +1238,8 @@ def run_chunked_rnad_update(
         chunk_metrics = []
         zero = torch.zeros((), device=device, dtype=torch.float32)
         delta_l2 = zero
+        if analytic:
+            kl_totals = zero.expand(2)
 
         for idx, (t0, t1, w_batch, a_batch, (p_ids, p_valid, p_roles)) in enumerate(chunks):
             act_flat = active_mask_t[t0:t1].reshape(-1)
@@ -1219,6 +1282,15 @@ def run_chunked_rnad_update(
                 loss_pol_chunk = loss_z_chunk = loss_l2_chunk = loss_pub_vt_chunk = zero
                 chunk_loss = loss_priv_chunk
 
+                active_chunk = active_mask[t0:t1].any()
+                if analytic and active_chunk:
+                    assert replay is not None
+                    kl_sums = _kl_sums(
+                        scores, replay, act_flat, ref_log_paths.pop(t0), has_exhaustive=bool(exhaustive_counts[t0])
+                    )
+                    kl_chunk = kl_sums / kl_count
+                    kl_totals = kl_totals + kl_chunk.detach()
+
                 if pub_vtrace_targets is not None:
                     pub_vt_flat = pub_vtrace_targets[t0:t1].reshape(-1)
                     pub_vt_terms = (
@@ -1228,7 +1300,7 @@ def run_chunked_rnad_update(
                     loss_pub_vt_chunk = pub_vt_terms.sum() / total_valid
                     chunk_loss = chunk_loss + pub_vtrace_weight * loss_pub_vt_chunk
 
-                if not critic_warmup and active_mask[t0:t1].any():
+                if not critic_warmup and active_chunk:
                     adv_pg = adv_flat.clamp(-adv_clip, adv_clip) if adv_clip > 0.0 else adv_flat
                     if neg_prob_floor > 0.0 and replay is not None:
                         # 先对最终整条路径的概率平滑，选择下标前的归一化梯度仍覆盖所有候选。
@@ -1250,6 +1322,8 @@ def run_chunked_rnad_update(
                     else:
                         eff_log_pi = log_pi
                     loss_pol_chunk = -(eff_log_pi * adv_pg * act_flat.float()).sum() / total_active
+                    if analytic:
+                        loss_pol_chunk = loss_pol_chunk + analytic_kl_beta * kl_chunk.mean()
 
                     z_terms = logits_f.masked_fill(~legal, -torch.inf).logsumexp(-1).square()
                     loss_z_chunk = z_terms.masked_fill(~steps_mask, 0).sum() / total_active_steps
@@ -1257,7 +1331,7 @@ def run_chunked_rnad_update(
                     loss_l2_chunk = l2_terms.masked_fill(~steps_mask, 0).sum() / total_active_steps
                     ent_denom = total_active if replay is not None else total_active_steps
                     loss_ent_chunk = entropy_sum / ent_denom if entropy_coef > 0.0 else zero
-                    if replay is not None:
+                    if reranking:
                         assert scores.delta is not None
                         penalty = scores.delta.float().square().masked_fill(~path_mask, 0.0).sum() / total_paths
                         chunk_loss = chunk_loss + 1e-4 * penalty
@@ -1315,10 +1389,17 @@ def run_chunked_rnad_update(
         + logit_l2_weight * acc_logit_l2
         - ent_bonus
     )
-    if multipath:
+    if reranking:
         total_loss += 1e-4 * float(delta_l2)
+    extra_metrics = {}
+    if analytic:
+        rev, fwd = kl_totals.tolist()
+        extra_metrics.update(kl_rev=rev, kl_fwd=fwd, kl_analytic=0.5 * (rev + fwd))
+    if report_critic_r2:
+        extra_metrics["critic_r2"] = _critic_r2(vs, curr_v_priv, valid_mask_t)
     return {
-        **({"delta_l2": float(delta_l2)} if multipath else {}),
+        **extra_metrics,
+        **({"delta_l2": float(delta_l2)} if reranking else {}),
         "loss_total": total_loss,
         "loss_policy": acc_policy,
         "loss_v_priv": acc_priv,

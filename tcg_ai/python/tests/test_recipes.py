@@ -71,6 +71,7 @@ def test_recipe_dry_run(release, tmp_path, capsys, monkeypatch, name):
         (DE, ["--min-steps-before-grad", "349"]),
         (DE, ["--entropy-floor", "0"]),
         (ME, ["--entropy-coef", "0.01"]),
+        (ME, ["--no-use-lora"]),
         (ME, ["--forced-deck", "abc"]),
     ],
 )
@@ -79,7 +80,30 @@ def test_recipe_rejects_shortcuts(name, overrides, release):
         train_exploiter.parse_args(["--recipe", name, *overrides])
 
 
-@pytest.mark.parametrize("name", [MAIN, DE, ME])
+@pytest.mark.parametrize("name", ["me_v3_stable", "de_v3_stable"])
+def test_stable_recipe_defaults_and_overrides(name, release):
+    """新配方仅启用 V3，保留显式命令行参数和 ME / DE 的构筑约束"""
+    args = train_exploiter.parse_args(["--recipe", name])
+    de = name.startswith("de")
+    assert args.exploiter_v3 and args.use_lora and args.critic_full_finetune
+    assert args.forced_deck == (["manila-09"] if de else None)
+    assert args.kl_mode == "analytic_loss" and args.slot_schedule == "paired_stratified"
+    assert args.entropy_coef == args.entropy_floor == 0.001
+    assert args.online_probe_pairs == (72 if de else 128)
+    assert args.online_probe_interval == 40 and args.holdout_pairs == 256
+    assert (args.opponent_greedy_prob, args.opponent_temperature) == (0.7, 0.5)
+    overridden = train_exploiter.parse_args(
+        ["--no-use-lora", "--recipe", name, "--ema-tau=0", "--entropy-floor", "0", "--kl-mode", "reward_mc"]
+    )
+    assert not overridden.use_lora and overridden.ema_tau == overridden.entropy_floor == 0
+    assert overridden.kl_mode == "reward_mc"
+    if de:
+        assert train_exploiter.parse_args(["--recipe", name, "--min-steps-before-grad=1"]).min_steps_before_grad == 1
+    with pytest.raises(SystemExit):
+        train_exploiter.parse_args(["--recipe", name, "--forced-deck", "one", "--forced-deck", "two"])
+
+
+@pytest.mark.parametrize("name", [MAIN, DE, ME, "me_v3_stable", "de_v3_stable"])
 def test_recipe_schema(name, release):
     spec = yaml.safe_load((recipes.RECIPES / (name + ".yaml")).read_text(encoding="utf-8"))
     worker = name != MAIN
