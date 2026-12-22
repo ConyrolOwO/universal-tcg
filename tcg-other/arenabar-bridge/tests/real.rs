@@ -10,6 +10,42 @@ use std::{
 use anyhow::{Result, ensure};
 use serde_json::Value;
 
+#[path = "real/w3_cards.rs"]
+mod w3_cards;
+#[path = "real/w3_states.rs"]
+mod w3_states;
+#[path = "real/w3_triggers.rs"]
+mod w3_triggers;
+#[path = "real/wave3.rs"]
+mod wave3;
+
+#[test]
+fn wave_three_real_regressions() -> Result<()> {
+    if env::var_os("ARENABAR_WAVE3").as_deref() != Some(std::ffi::OsStr::new("1")) {
+        return Ok(());
+    }
+    let parent = env::temp_dir().canonicalize()?;
+    let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    let root = parent.join(format!("arenabar-wave3-{}-{nonce}", process::id()));
+    fs::create_dir(&root)?;
+    let result = (|| -> Result<()> {
+        for (name, check) in [
+            ("cards", w3_cards::check as fn(&Path) -> Result<()>),
+            ("states", w3_states::check),
+            ("triggers", w3_triggers::check),
+            ("payments", wave3::check),
+        ] {
+            let folder = root.join(name);
+            fs::create_dir(&folder)?;
+            check(&folder)?;
+        }
+        Ok(())
+    })();
+    ensure!(root.canonicalize()? == root && root.parent() == Some(parent.as_path()));
+    fs::remove_dir_all(root)?;
+    result
+}
+
 fn run(args: &[&str], path: Option<&Path>) -> Result<Vec<u8>> {
     let mut command = Command::new(env!("CARGO_BIN_EXE_arenabar-bridge"));
     command.args(args).env_remove("ARENABAR_OUT_DIR");
@@ -267,10 +303,8 @@ fn check_wave(root: &Path) -> Result<()> {
         ("M00993", 101),
         ("M00183", 24),
         ("M01026", 19),
-        ("M01000", 21),
         ("M00739", 19),
         ("M10471", 19),
-        ("M11134", 19),
         ("M01168", 14),
         ("M03588", 14),
         ("M06310", 20),
@@ -297,7 +331,7 @@ fn check_wave(root: &Path) -> Result<()> {
         eprintln!("{series}/G01 passed command {command}");
     }
     for (series, status) in [
-        ("M14778", "converted_played_exact"),
+        ("M01073", "converted_played_exact"),
         ("M06558", "converted_conceded_exact"),
         ("M02904", "converted_conceded_exact"),
         ("M11893", "converted_conceded_exact"),
@@ -326,7 +360,9 @@ fn check_wave(root: &Path) -> Result<()> {
         ("M12553", 16, "unpaid equipment attachment"),
         ("M02111", 54, "tag selection after reaction"),
         ("M14062", 124, "confirmOptional / TriggerFee"),
-        ("M10382", 18, "chooseTargets / SpellRepeat"),
+        ("M10382", 18, "deflect paid before echo"),
+        ("M01000", 21, "instructed play omitted banishment"),
+        ("M11134", 19, "unproven simultaneous prediction order"),
     ] {
         let rows = wave_case(root, series)?;
         ensure!(

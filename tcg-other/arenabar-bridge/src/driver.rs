@@ -22,8 +22,12 @@ mod prompts;
 mod receipts;
 mod reveal;
 mod singles;
+mod stranger;
 mod triggers;
 mod violations;
+mod w3_cards;
+mod w3_states;
+mod wave3;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Decision {
@@ -376,6 +380,10 @@ pub fn inspect_replay(
                     verify_projection(pack, sha, replay, stop, Projection::PriorScoring)
                         .map(|v| (v, Projection::PriorScoring))
                 })
+                .or_else(|_| {
+                    verify_projection(pack, sha, replay, stop, Projection::PriorMerge)
+                        .map(|v| (v, Projection::PriorMerge))
+                })
                 .map_err(|_| err)
         })
 }
@@ -534,6 +542,8 @@ fn verify_projection(
 /// 同一外部命令可以先后触发多个原生请求。只有匹配完该命令才移动游标。
 #[derive(Default)]
 struct Cursor {
+    prediction_stage: usize,
+    rune_step: usize,
     pos: usize,
     gained: usize,
     tapped: usize,
@@ -541,6 +551,42 @@ struct Cursor {
     route: bool,
 }
 impl Cursor {
+    fn predict(&mut self, offer: &Offer, c: &Intent) -> Option<SessionInput> {
+        let p = c.prediction.as_ref()?;
+        let first = self.prediction_stage == 0;
+        let (kind, expected) = if first {
+            (0x28c, p.prefix.clone())
+        } else {
+            (
+                0x28d,
+                p.prefix
+                    .iter()
+                    .copied()
+                    .filter(|id| p.kept[self.prediction_stage - 1..].contains(id))
+                    .collect(),
+            )
+        };
+        if offer.options.len() != expected.len()
+            || !offer
+                .options
+                .iter()
+                .zip(expected)
+                .all(|(opt, id)| opt.kind == kind && opt.subject == Some(id))
+        {
+            return None;
+        }
+        let input = if first {
+            offer.targets(&c.targets)?
+        } else {
+            offer.targets(&[Some(*p.kept.get(self.prediction_stage - 1)?)])?
+        };
+        self.prediction_stage += 1;
+        if self.prediction_stage >= p.kept.len() {
+            self.next();
+        }
+        Some(input)
+    }
+
     fn next(&mut self) {
         *self = Self {
             pos: self.pos + 1,
@@ -834,7 +880,9 @@ pub fn run(
     cards::bind_resources(&session, steps, r, t);
     // 仅为有完整副本序列的多牌回收追加磁带。消费时再次核对实际牌库尾部。
     for step in steps.iter().filter(|c| c.reclaimed.len() > 1) {
-        let base = if let Some(prefix) = &step.inspection {
+        let base = if let Some(prediction) = &step.prediction {
+            prediction.recycled.clone()
+        } else if let Some(prefix) = &step.inspection {
             prefix
                 .iter()
                 .copied()
@@ -871,6 +919,7 @@ pub fn run(
     let mut concession = None;
     let mut combat = Damage::default();
     let mut order = triggers::Order::default();
+    let mut dragon = triggers::dragon::Plan::default();
     let mut extra_cost = None;
     loop {
         diag.verified = decisions.len();
@@ -941,6 +990,30 @@ pub fn run(
         let prev = &steps[cursor.pos - 1];
         let cmd = steps.get(cursor.pos);
         let diff = state.diff(prev.i(), &session);
+        if let Some(c) = cmd {
+            let code = if w3_states::retained_focus(c, r, t) {
+                Some("RB-THEIRS-019")
+            } else if w3_cards::self_swap(&session, c, r, t) {
+                Some("RB-THEIRS-017")
+            } else if wave3::before_echo(&steps[cursor.pos..], r, t).is_some() {
+                Some("RB-THEIRS-007")
+            } else {
+                wave3::violation(&assets.cards, &steps[cursor.pos..], r, t)
+            };
+            if let Some(code) = code {
+                diag.detail = evidence(&session, offer.as_ref(), c, diff);
+                diag.detail["external_violation"] = json!(code);
+                diag.reason = match code {
+                    "RB-THEIRS-005" => "instructed play omitted banishment",
+                    "RB-THEIRS-007" => "deflect paid before echo",
+                    "RB-THEIRS-017" => "invalid self swap",
+                    "RB-THEIRS-019" => "unit or gear play retained showdown focus",
+                    _ => "paid before selecting ability target",
+                }
+                .into();
+                bail!("unsupported source timing");
+            }
+        }
         // 计分、单位数一致也可能掩盖未付的贴附或定案前已经发生的反应。
         if prev.pass() {
             let past = &steps[..cursor.pos];
@@ -1050,6 +1123,12 @@ pub fn run(
             }
         }
         if let (Some(o), Some(c)) = (offer.as_ref(), cmd) {
+            if stranger::illegal(&session, o, prev, c, r, t) {
+                diag.detail = evidence(&session, Some(o), c, diff);
+                diag.detail["external_violation"] = json!("RB-THEIRS-016");
+                diag.reason = "target omitted despite legal enemy".into();
+                bail!("illegal battlefield choice");
+            }
             if singles::folded(&session, o, prev, c, r, t)
                 && diff
                     .as_ref()
@@ -1063,8 +1142,10 @@ pub fn run(
             if diff.is_none()
                 && (triggers::optional::folded(&session, o, c, steps.get(cursor.pos + 1), r, t)
                     || prompts::folded(&session, o, c, r, t)
+                    || w3_cards::declined_before_vex(&session, &assets.cards, o, prev, c, r, t)
                     || main && reveal::empty_choice(&session, prev, c, r, t).is_some()
                     || main && receipts::legend(&session, prev, c, r, t)
+                    || main && stranger::settled(&session, prev, c, r, t)
                     || main && receipts::settled(&session, prev, c, r, t))
                 && state.diff(c.i(), &session).is_none()
             {
@@ -1202,6 +1283,57 @@ pub fn run(
                 cursor.next()
             }
             result
+        } else if matches!(
+            q.phase,
+            SessionPhase::Priority(PriorityPrompt::ShownPrediction { .. })
+        ) && let Some(c) = cmd
+            && c.kind() == "chooseTargets"
+            && c.seat == offer.actor
+            && (c.prediction.is_some()
+                || t["commands"][c.source.command_index]["payload"]["orderedRemainingIds"]
+                    .is_array())
+        {
+            if c.prediction.as_ref().is_some_and(|p| p.bottom.is_none()) {
+                diag.detail = evidence(&session, Some(offer), c, diff);
+                diag.reason = "unproven simultaneous prediction order".into();
+                bail!("no independent physical bottom order");
+            }
+            cursor.predict(offer, c)
+        } else if let Some(choice) = payments::enemy_base(&session, offer, steps, from, r, t) {
+            cursor.next();
+            Some(choice)
+        } else if offer.main
+            && cmd.is_some_and(|c| c.seat == offer.actor)
+            && let Some(actions) = wave3::butcher(&session, &steps[from..], r, t)
+        {
+            if let Some(&(kind, id)) = actions.get(cursor.rune_step) {
+                order_source = Some(from + 1);
+                cursor.rune_step += 1;
+                offer.pick(|a| a.kind == kind && a.subject == Some(id))
+            } else {
+                let activation = offer.pick(|a| {
+                    a.kind == 0x260 && a.subject == steps[from].card && a.target.is_none()
+                });
+                if activation.is_some() {
+                    folded_commands.push(steps[from + 1].source.clone());
+                    cursor.next();
+                    cursor.next();
+                }
+                activation
+            }
+        } else if let Some((choice, n)) =
+            w3_cards::choose(&session, offer, &steps[from - 1..], r, t)
+        {
+            if n == 0 {
+                order_source = Some(from - 1);
+            } else {
+                if n == 2 {
+                    folded_commands.push(steps[from + 1].source.clone());
+                    cursor.next();
+                }
+                cursor.next();
+            }
+            Some(choice)
         } else if extra_cost.is_none()
             && let Some((choice, i)) = payments::extra(offer, steps, cursor.pos, r, t)
             && state.unchanged(prev.i(), steps[i - 1].i())
@@ -1238,6 +1370,11 @@ pub fn run(
             })
         } else if let Some(c) = cmd
             && let Some(choice) = receipts::show_off(offer, prev, c, r, t)
+        {
+            cursor.next();
+            Some(choice)
+        } else if cmd.is_some()
+            && let Some(choice) = wave3::return_unit(&session, offer, &steps[..=from], r, t)
         {
             cursor.next();
             Some(choice)
@@ -1291,6 +1428,13 @@ pub fn run(
         } else if matches!(q.phase, SessionPhase::TriggerOrder) {
             order
                 .choose(&session, offer, &mut cursor, steps, r, t)
+                .map(|(choice, i)| {
+                    order_source = Some(i);
+                    choice
+                })
+        } else if dragon.handles(&session, offer, steps.get(from)) {
+            dragon
+                .choose(offer, steps, &mut cursor, r, t)
                 .map(|(choice, i)| {
                     order_source = Some(i);
                     choice

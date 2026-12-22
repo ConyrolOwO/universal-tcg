@@ -204,6 +204,10 @@ pub(super) fn activation(
     let d = s.duel();
     let def = d.world().entity(tcg_core::EntityId(c.card?))?.definition;
     let card = &d.pack().cards[def.0 as usize];
+    // 两笔经验费用的同源传奇须已由 w3_cards 绑定技能和实付，不能回退到首个槽。
+    if d.pack().strings[card.card_id.to_native() as usize].as_str() == "riftbound:voidreaver" {
+        return Some(u16::MAX);
+    }
     if d.pack().strings[card.card_id.to_native() as usize].as_str()
         != "riftbound:defender-of-tomorrow"
     {

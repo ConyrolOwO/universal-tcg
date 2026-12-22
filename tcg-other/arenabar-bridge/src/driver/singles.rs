@@ -62,7 +62,10 @@ pub(super) fn folded(
     r: &Value,
     t: &Value,
 ) -> bool {
-    if !o.main
+    // CR 468.2、468.5。亡语展示关闭后可能立即等待征服触发定案。
+    // 这里仅核销已经完成的展示，所有待定触发仍由下一命令逐项处理。
+    let placing = s.duel().turn().priority().window() == Window::PlacingTriggers;
+    if !(o.main || placing)
         || prev.kind() != "passReactionFocus"
         || c.kind() != "chooseTargets"
         || c.i() != prev.i() + 1
@@ -72,6 +75,9 @@ pub(super) fn folded(
         || !c.recycle.is_empty()
         || !c.reclaimed.is_empty()
     {
+        return false;
+    }
+    if placing && !triggers::Evidence::new(c, r, t).is_some_and(|ev| pending_conquest(ev.events)) {
         return false;
     }
     let Some(display) = &prev.reveal else {
@@ -151,11 +157,9 @@ pub(super) fn conquest(
     let Some(ev) = triggers::Evidence::new(current, r, t) else {
         return false;
     };
-    let Some((conquest, grant, end)) = ev
+    let Some((conquest, grant)) = ev
         .event("battlefieldConquered")
         .zip(ev.event("scoreGranted"))
-        .zip(ev.event("combatSettled"))
-        .map(|((a, b), c)| (a, b, c))
     else {
         return false;
     };
@@ -170,9 +174,11 @@ pub(super) fn conquest(
     };
     current.i() == prev.i() + 1
         && grant["battlefieldId"] == site
-        && end["battlefieldId"] == site
+        && ev.event("combatSettled").map_or_else(
+            || pending_conquest(ev.events),
+            |end| end["battlefieldId"] == site && end["newControllerId"] == grant["playerId"],
+        )
         && conquest["playerId"] == grant["playerId"]
-        && end["newControllerId"] == grant["playerId"]
         && grant["reason"] == "conquest"
         && grant["points"] == 1
         && ev
@@ -180,6 +186,44 @@ pub(super) fn conquest(
             .iter()
             .all(|e| e["commandId"] == ev.command["commandId"] && e["type"] != "costPaid")
         && single_conquest(diff, actor)
+}
+
+fn pending_conquest(events: &[Value]) -> bool {
+    let mut stream = events.iter();
+    let Some(end) = stream.find(|e| e["type"] == "resolutionItemSettled") else {
+        return false;
+    };
+    let Some(control) = stream.find(|e| e["type"] == "battlefieldControlEstablished") else {
+        return false;
+    };
+    let Some(conquer) = stream.find(|e| e["type"] == "battlefieldConquered") else {
+        return false;
+    };
+    let Some(grant) = stream.find(|e| e["type"] == "scoreGranted") else {
+        return false;
+    };
+    let field = &grant["payload"]["battlefieldId"];
+    let who = &grant["payload"]["playerId"];
+    field.is_string()
+        && who.is_string()
+        && grant["payload"]["points"] == 1
+        && grant["payload"]["reason"] == "conquest"
+        && control["payload"]["battlefieldId"] == *field
+        && conquer["payload"]["battlefieldId"] == *field
+        && control["payload"]["controllerId"] == *who
+        && conquer["payload"]["playerId"] == *who
+        && end["payload"]["outcome"] == "resolved"
+        && events
+            .iter()
+            .filter(|e| e["type"] == "scoreGranted")
+            .count()
+            == 1
+        && !events.iter().any(|e| {
+            matches!(
+                e["type"].as_str(),
+                Some("combatSettled" | "costPaid" | "resolutionItemConfirmed")
+            )
+        })
 }
 
 fn single_conquest(diff: &Value, actor: usize) -> bool {
@@ -199,6 +243,23 @@ fn single_conquest(diff: &Value, actor: usize) -> bool {
 mod tests {
     use super::*;
     use tcg_core::EntityId;
+
+    #[test]
+    fn rb_bridge_045_conquest_waits_for_trigger_after_death_receipt() {
+        let mut e = [
+            json!({"type":"resolutionItemSettled","payload":{"outcome":"resolved"}}),
+            json!({"type":"battlefieldControlEstablished","payload":{"controllerId":"p","battlefieldId":"f"}}),
+            json!({"type":"battlefieldConquered","payload":{"playerId":"p","battlefieldId":"f"}}),
+            json!({"type":"scoreGranted","payload":{"playerId":"p","battlefieldId":"f","reason":"conquest","points":1}}),
+        ];
+        assert!(pending_conquest(&e));
+        assert!(!pending_conquest(&e[1..]));
+        e[2]["payload"]["battlefieldId"] = json!("g");
+        assert!(!pending_conquest(&e));
+        e[2]["payload"]["battlefieldId"] = json!("f");
+        e[1]["payload"]["controllerId"] = json!("q");
+        assert!(!pending_conquest(&e));
+    }
 
     #[test]
     fn rb_bridge_027_conquest_receipt_rejects_other_seat_and_extra_changes() {

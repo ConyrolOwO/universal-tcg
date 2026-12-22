@@ -48,6 +48,114 @@ pub(super) fn departed(
         .then_some(Offer { options, ..*offer })
 }
 
+// CR 383.2.c.3、383.3.d。原生额外亡语只允许序号不同；两份源触发还必须
+// 同一实体、同一技能、同一死亡上下文，且各有独立的反应窗口登记。
+pub(super) fn repeated(
+    session: &RiftboundSession<'_, TapeRng>,
+    offer: &Offer,
+    ev: &Evidence<'_>,
+    source: u16,
+) -> Option<SessionInput> {
+    let group = opening(ev)?;
+    let [x, y] = group else { return None };
+    let actor = ev.command["issuedBy"].as_str()?;
+    let d = session.duel();
+    let mut indices = d.trigger_placement_options();
+    let a = d.pending_triggers().get(indices.next()?)?;
+    let b = d.pending_triggers().get(indices.next()?)?;
+    if indices.next().is_some()
+        || offer.options.len() != 2
+        || a.chooser.index() != offer.actor
+        || b.chooser != a.chooser
+        || a.donor != b.donor
+        || a.donor.entity.0 != source
+        || x["sourceCardId"] != y["sourceCardId"]
+        || x["triggerContext"] != y["triggerContext"]
+        || x["ownerId"] != actor
+        || y["ownerId"] != actor
+        || a.event != b.event
+        || !offer
+            .options
+            .iter()
+            .all(|o| o.kind == 0x341 && o.aux == a.event.0)
+    {
+        return None;
+    }
+    if self_death(x, actor) && self_death(y, actor) {
+        let mut normalized = b.clone();
+        normalized.ordinal = a.ordinal;
+        if *a != normalized
+            || a.total != 2
+            || a.optional
+            || a.payment_required
+            || a.last_known.as_ref()?.entity != a.donor
+        {
+            return None;
+        }
+        let ordinal = duplicate_ordinal(ev, group)?;
+        return [a, b]
+            .iter()
+            .position(|o| o.ordinal == ordinal)
+            .map(|n| SessionInput::Option(n as u16));
+    }
+    // 同一阿克尚的武器大师为可选，本体借装备为已支付额外费用后必选。
+    if !prompts::card_is(session, source, "riftbound:akshan-mischievous")
+        || a.slot == b.slot
+        || a.optional == b.optional
+        || x["triggerContext"]["matchedTriggerType"] != "self:onEnterField"
+        || x["triggerContext"]["lastKnownCard"]["id"] != x["sourceCardId"]
+    {
+        return None;
+    }
+    let id = ev.command["payload"]["orderedIds"].as_array()?.last()?;
+    let want = first_skill_optional(group, id)?;
+    Some(SessionInput::Option(u16::from(a.optional != want)))
+}
+
+fn first_skill_optional(group: &[Value], id: &Value) -> Option<bool> {
+    let [x, y] = group else { return None };
+    let last = group.iter().find(|o| o["id"] == *id)?;
+    let card = &x["triggerContext"]["lastKnownCard"];
+    let optional = |t: &Value| -> Option<bool> {
+        let ab = card["abilities"].get(t["abilityIndex"].as_u64()? as usize)?;
+        if ab["keywordType"] == "forged" && ab["isKeyword"] == true && ab["optional"] == true {
+            return Some(true);
+        }
+        (!ab["requiredExtraCost"].is_null() && ab["optional"] != true).then_some(false)
+    };
+    let want = optional(last)?;
+    (optional(x)? != optional(y)?).then_some(want)
+}
+
+fn duplicate_ordinal(ev: &Evidence<'_>, group: &[Value]) -> Option<u16> {
+    let [x, y] = group else { return None };
+    let ids = ev.command["payload"]["orderedIds"].as_array()?;
+    let mut entries = ev
+        .events
+        .iter()
+        .filter(|e| e["type"] == "reactionWindowEntryAdded");
+    if x["abilityIndex"] != y["abilityIndex"] || !x["abilityIndex"].is_u64() || ids.len() != 2 {
+        return None;
+    }
+    for id in ids.iter().rev() {
+        let p = &entries.next()?["payload"];
+        if p["orderingItemId"] != *id
+            || p["sourceCardId"] != x["sourceCardId"]
+            || p["sourcePlayer"] != ev.command["issuedBy"]
+            || p["abilityIndex"] != x["abilityIndex"]
+        {
+            return None;
+        }
+    }
+    if entries.next().is_some() {
+        return None;
+    }
+    group
+        .iter()
+        .position(|q| q["id"] == ids[1])
+        .map(|i| i as u16 + 1)
+}
+
 fn self_death(trigger: &Value, actor: &str) -> bool {
     let source = &trigger["sourceCardId"];
     let context = &trigger["triggerContext"];
@@ -290,6 +398,42 @@ fn modal_source(offer: &Offer, first: u16, last: u16) -> Option<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rb_bridge_046_same_ability_uses_reverse_entry_ordinal() {
+        let cmd = json!({"issuedBy":"p","payload":{"orderedIds":["b","a"]}});
+        let group = [
+            json!({"id":"a","abilityIndex":1,"sourceCardId":"s"}),
+            json!({"id":"b","abilityIndex":1,"sourceCardId":"s"}),
+        ];
+        let mut entries=["a","b"].map(|name|json!({"type":"reactionWindowEntryAdded","payload":{"sourcePlayer":"p","sourceCardId":"s","abilityIndex":1,"orderingItemId":name}}));
+        let ordinal = |events: &[Value]| {
+            duplicate_ordinal(
+                &Evidence {
+                    command: &cmd,
+                    before: &[],
+                    events,
+                },
+                &group,
+            )
+        };
+        assert_eq!(ordinal(&entries), Some(1));
+        assert_eq!(ordinal(&entries[..1]), None);
+        entries.swap(0, 1);
+        assert_eq!(ordinal(&entries), None);
+    }
+
+    #[test]
+    fn rb_bridge_047_same_unit_requires_two_distinct_skill_roles() {
+        let mut group = [
+            json!({"id":"x","abilityIndex":0,"triggerContext":{"lastKnownCard":{"abilities":[{"requiredExtraCost":"cost"},{"keywordType":"forged","isKeyword":true,"optional":true}]}}}),
+            json!({"id":"y","abilityIndex":1}),
+        ];
+        assert_eq!(first_skill_optional(&group, &json!("x")), Some(false));
+        assert_eq!(first_skill_optional(&group, &json!("y")), Some(true));
+        group[1]["abilityIndex"] = json!(0);
+        assert_eq!(first_skill_optional(&group, &json!("y")), None);
+    }
 
     #[test]
     fn modal_order_requires_one_distinct_companion_and_unique_slots() {

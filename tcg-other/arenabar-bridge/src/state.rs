@@ -103,6 +103,7 @@ struct Board<'a> {
     players: [&'a str; 2],
     fields: HashMap<&'a str, u8>,
     definitions: HashMap<&'a str, u32>,
+    tokens: HashSet<&'a str>,
     hands: [HashSet<&'a str>; 2],
     units: HashMap<&'a str, Unit>,
     // 装备获得单位类型时，沿用原来的控制者与位置。
@@ -130,6 +131,7 @@ impl<'a> Board<'a> {
             players,
             fields: HashMap::new(),
             definitions: HashMap::new(),
+            tokens: HashSet::new(),
             hands: Default::default(),
             units: HashMap::new(),
             gear: HashMap::new(),
@@ -298,6 +300,9 @@ impl<'a> Board<'a> {
                 let ids = p["cardInstanceIds"].as_array().context("card instances")?;
                 for value in ids {
                     let id = value.as_str().context("card instance")?;
+                    if kind == "cardsDrawn" {
+                        ensure!(!self.tokens.contains(id), "cannot draw a departed token");
+                    }
                     if kind != "unitsRecalled" {
                         self.remove(id);
                     }
@@ -312,6 +317,20 @@ impl<'a> Board<'a> {
             }
             "cardPlayed" | "cardMoved" | "cardUnexiled" => {
                 let id = instance()?;
+                let token = self.tokens.contains(id);
+                ensure!(
+                    !(token && p["fromZone"] == "hand"),
+                    "token cannot leave hand"
+                );
+                // CR 186.1。回手移动发生，衍生物到达手牌后立即消失。
+                // 必须是已登记、仍在场的同一实物，普通卡仍按持有者增加手牌。
+                if token && p["toZone"] == "hand" {
+                    ensure!(
+                        kind == "cardMoved"
+                            && (self.units.contains_key(id) || self.gear.contains_key(id)),
+                        "unlocated token returned to hand"
+                    );
+                }
                 self.remove(id);
                 match p["toZone"].as_str() {
                     Some("equipmentArea") => {
@@ -333,7 +352,9 @@ impl<'a> Board<'a> {
                                 .or(p.get("playerId"))
                                 .unwrap_or(&p["ownerId"]),
                         )?;
-                        self.hands[seat as usize].insert(id);
+                        if !token {
+                            self.hands[seat as usize].insert(id);
+                        }
                     }
                     _ => {}
                 }
@@ -345,7 +366,11 @@ impl<'a> Board<'a> {
                     // 第三处战场的实例编号由源内核组合生成，留到首次引用时按后缀关联。
                     self.fields.insert(id, 2);
                 } else {
-                    self.definitions.insert(id, definition);
+                    ensure!(
+                        self.definitions.insert(id, definition).is_none(),
+                        "duplicate indicator instance"
+                    );
+                    self.tokens.insert(id);
                     let seat = self.seat(&p["ownerId"])?;
                     if p["toZone"] == "equipmentArea" {
                         let place = match p.get("battlefieldId") {
@@ -504,6 +529,7 @@ mod tests {
             players: ["a", "b"],
             fields: HashMap::from([("site", 0)]),
             definitions: HashMap::from([("copy-a", 1), ("copy-b", 1)]),
+            tokens: HashSet::new(),
             hands: Default::default(),
             units: HashMap::new(),
             gear: HashMap::new(),
@@ -554,6 +580,7 @@ mod tests {
             players: ["a", "b"],
             fields: HashMap::from([("site", 0)]),
             definitions: HashMap::from([("donor", 42)]),
+            tokens: HashSet::new(),
             hands: Default::default(),
             units: HashMap::new(),
             gear: HashMap::new(),
@@ -570,6 +597,38 @@ mod tests {
         assert_eq!(board.units["second"].definition, 42);
         assert_eq!(board.units["second"].controller, 1);
         assert_eq!(board.definitions["copy"], 2);
+    }
+
+    #[test]
+    fn rb_bridge_050_returning_a_spawned_token_does_not_create_a_hand_card() {
+        let mut board = Board {
+            players: ["a", "b"],
+            fields: HashMap::new(),
+            definitions: HashMap::from([("real", 18)]),
+            tokens: HashSet::new(),
+            hands: Default::default(),
+            units: HashMap::new(),
+            gear: HashMap::new(),
+            scores: [0; 2],
+            active: 0,
+            turn: 1,
+            round: 1,
+            starting: false,
+        };
+        let events = json!([
+            {"type":"indicatorSpawned","payload":{"ownerId":"b","cardInstanceId":"copy","toZone":"unitArea"}},
+            {"type":"cardPlayed","payload":{"playerId":"b","cardInstanceId":"real","toZone":"unitArea"}},
+            {"type":"cardMoved","payload":{"playerId":"b","cardInstanceId":"copy","fromZone":"unitArea","toZone":"hand"}},
+            {"type":"cardMoved","payload":{"playerId":"b","cardInstanceId":"real","fromZone":"unitArea","toZone":"hand"}},
+            {"type":"cardPlayed","payload":{"playerId":"b","cardInstanceId":"copy","fromZone":"hand","toZone":"unitArea"}}
+        ]);
+        for event in &events.as_array().unwrap()[..4] {
+            board.apply(event, |_| Some((18, false))).unwrap();
+        }
+        assert_eq!(board.hands[1], HashSet::from(["real"]));
+        assert!(board.units.is_empty());
+        assert!(board.apply(&events[4], |_| None).is_err());
+        assert!(board.apply(&events[2], |_| None).is_err());
     }
 
     #[test]
