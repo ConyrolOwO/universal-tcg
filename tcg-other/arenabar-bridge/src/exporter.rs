@@ -2,6 +2,7 @@
 use crate::{
     Assets, Input,
     archive::{self, Row, digest},
+    diagnostics::Diagnostics,
     driver::{self, Diagnostic, Replay},
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -14,6 +15,7 @@ use std::{
     path::{Path, PathBuf},
     time::Instant,
 };
+use tcg_pack::{ArchivedLegalityStatus, CardDefId, PackView};
 use tcg_riftbound::duel::checkpoint;
 
 pub struct Batch {
@@ -21,6 +23,7 @@ pub struct Batch {
     pub resume: bool,
     pub snapshots: bool,
     pub ui: bool,
+    pub allow_banned: bool,
 }
 
 fn atomic(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -30,6 +33,37 @@ fn atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     f.sync_all()?;
     drop(f);
     fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+/// 只用目录项或已校验的索引键定位文件，绝不跟随回放 JSON 中提供的路径。
+fn verify_snapshots(dir: &Path, key: &str, game: &Replay, pack: &PackView<'_>) -> Result<()> {
+    let bytes = fs::read(dir.join(format!("{key}.json")))?;
+    let index: Vec<Value> = serde_json::from_slice(&bytes)?;
+    ensure!(
+        game.verification.snapshot_index_sha256.as_deref() == Some(&digest(&bytes))
+            && index.last().is_some_and(|f| {
+                f["step"] == game.decisions.len()
+                    && f["sha256"] == game.verification.checkpoint_sha256
+            }),
+        "snapshot index mismatch"
+    );
+    let mut last = 1;
+    for frame in index {
+        let step = frame["step"].as_u64().context("snapshot step")?;
+        let file = format!("{key}_{step}.rbck");
+        ensure!(
+            step > last && frame["file"] == file,
+            "invalid snapshot sequence"
+        );
+        last = step;
+        let bytes = fs::read(dir.join(file))?;
+        ensure!(
+            digest(&bytes) == frame["sha256"],
+            "snapshot digest mismatch"
+        );
+        checkpoint::restore(pack, &bytes)?;
+    }
     Ok(())
 }
 
@@ -48,8 +82,25 @@ pub fn inspect(
                 json!({"restored":true,"turn":s.duel().turn().turn(),"active":s.duel().turn().active().index(),"sha256":digest(&bytes)}),
             );
         }
-        let game: Replay = serde_json::from_slice(&bytes)?;
-        driver::verify(pack, sha, &game, step)
+        let game = Replay::read(&bytes)?;
+        let result = driver::verify(pack, sha, &game, step)?;
+        if step.is_none()
+            && game.verification.snapshot_index_sha256.is_some()
+            && let Some(games) = file.parent()
+            && games.file_name().is_some_and(|s| s == "games")
+        {
+            let key = file
+                .file_name()
+                .and_then(|s| s.to_str())
+                .and_then(|s| s.strip_suffix(".kernel_replay.json"))
+                .context("invalid game file")?;
+            ensure!(
+                key == format!("{}_{}", game.series, game.slot),
+                "game key mismatch"
+            );
+            verify_snapshots(&games.with_file_name("snapshots"), key, &game, pack)?;
+        }
+        Ok(result)
     };
     if !path.is_dir() {
         println!("{}", one(path)?);
@@ -84,67 +135,49 @@ pub fn inspect(
 }
 
 impl Batch {
-    fn completed(&self, row: &Row, assets: &Assets) -> bool {
+    fn completed(&self, row: &Row, assets: &Assets) -> Result<Replay> {
         let key = row.key();
-        let valid = || -> Result<bool> {
-            let bytes = fs::read(self.root.join(format!("games/{key}.kernel_replay.json")))?;
-            let game: Replay = serde_json::from_slice(&bytes)?;
-            if game.source_replay_sha256 != row.replay_sha256
-                || game.source_summary_sha256 != row.summary_sha256
-                || game.series != row.series
-                || game.slot != row.slot
-                || row.outcome != game.outcome
-            {
-                return Ok(false);
-            }
-            driver::verify(&assets.pack, &assets.sha, &game, None)?;
-            if self.ui {
-                let ui: Value =
-                    serde_json::from_slice(&fs::read(self.root.join(format!("ui/{key}.json")))?)?;
-                if let Some((expected, files)) = crate::ui::seeded(&game, &assets.pack)? {
-                    if ui != expected {
-                        return Ok(false);
-                    }
-                    for (name, bytes) in files {
-                        if fs::read(self.root.join("ui/decks").join(name))? != bytes {
-                            return Ok(false);
-                        }
-                    }
-                } else if ui != crate::ui::export(&game) {
-                    return Ok(false);
+        let bytes = fs::read(self.root.join(format!("games/{key}.kernel_replay.json")))?;
+        let game = Replay::read(&bytes)?;
+        if game.source_replay_sha256 != row.replay_sha256
+            || game.source_summary_sha256 != row.summary_sha256
+            || game.series != row.series
+            || game.slot != row.slot
+            || row.outcome != game.outcome
+            || game.banlist_waived && !self.allow_banned
+        {
+            bail!("resume source or policy mismatch");
+        }
+        driver::verify(&assets.pack, &assets.sha, &game, None)?;
+        if self.ui {
+            let ui: Value =
+                serde_json::from_slice(&fs::read(self.root.join(format!("ui/{key}.json")))?)?;
+            if let Some((expected, files)) = crate::ui::seeded(&game, &assets.pack)? {
+                ensure!(ui == expected, "resume UI mismatch");
+                for (name, bytes) in files {
+                    ensure!(
+                        fs::read(self.root.join("ui/decks").join(name))? == bytes,
+                        "resume UI deck mismatch"
+                    );
                 }
+            } else if ui != crate::ui::export(&game) {
+                bail!("resume UI mismatch");
             }
-            if self.snapshots {
-                let index: Vec<Value> = serde_json::from_slice(&fs::read(
-                    self.root.join(format!("snapshots/{key}.json")),
-                )?)?;
-                if index.last().is_none_or(|f| {
-                    f["step"] != game.decisions.len()
-                        || f["sha256"] != game.verification.checkpoint_sha256
-                }) || game.verification.snapshot_index_sha256.as_deref()
-                    != Some(&digest(&serde_json::to_vec(&index)?))
-                {
-                    return Ok(false);
-                }
-                for f in index {
-                    let step = f["step"].as_u64().context("snapshot step")?;
-                    let bytes = fs::read(self.root.join(format!("snapshots/{key}_{step}.rbck")))?;
-                    if f["file"] != format!("{key}_{step}.rbck") || digest(&bytes) != f["sha256"] {
-                        return Ok(false);
-                    }
-                    checkpoint::restore(&assets.pack, &bytes)?;
-                }
-            }
-            Ok(true)
-        };
-        valid().unwrap_or(false)
+        }
+        if self.snapshots {
+            verify_snapshots(&self.root.join("snapshots"), &key, &game, &assets.pack)?;
+        }
+        Ok(game)
     }
 
-    fn game(&self, assets: &Assets, row: &Row, input: &Input) -> Result<Value> {
+    fn game(
+        &self,
+        assets: &Assets,
+        row: &Row,
+        input: &Input,
+        physical: &mut Vec<CardDefId>,
+    ) -> Result<Value> {
         let key = row.key();
-        if self.resume && self.completed(row, assets) {
-            return Ok(json!({"status":"skipped_resume"}));
-        }
         let (r, t) = match row.read(&input.archive_dir) {
             Ok(pair) => pair,
             Err(e) => {
@@ -154,13 +187,30 @@ impl Batch {
             }
         };
         let audit = assets.cards.audit(&r["initialSnapshot"]);
+        *physical = audit.physical;
         if !audit.unmapped.is_empty() {
             return Ok(
                 json!({"status":"failed_unmapped_card","reason":"unmapped_card","unmapped":audit.unmapped}),
             );
         }
+        if self.resume
+            && let Ok(game) = self.completed(row, assets)
+        {
+            return Ok(
+                json!({"status":"skipped_resume","verified_steps":game.decisions.len(),
+                "banlist_waived":game.banlist_waived, "banned_cards_present":game.banned_cards_present}),
+            );
+        }
         let mut diag = Diagnostic::default();
-        let (mut game, frames) = match driver::run(assets, row, &r, &t, self.snapshots, &mut diag) {
+        let (mut game, frames) = match driver::run(
+            assets,
+            row,
+            &r,
+            &t,
+            self.snapshots,
+            self.allow_banned,
+            &mut diag,
+        ) {
             Ok(g) => g,
             Err(e) => {
                 let error = e.to_string();
@@ -175,21 +225,20 @@ impl Batch {
                 );
             }
         };
-        let entries:Vec<_>=frames.iter().map(|f|json!({"file":format!("{key}_{}.rbck",f.step),"step":f.step,"turn":f.turn,"seat":f.seat,"sha256":digest(&f.bytes)})).collect();
+        let entries: Vec<_> = frames
+            .iter()
+            .map(|f| driver::snapshot_entry(&key, f.step, f.turn, f.seat, &digest(&f.bytes)))
+            .collect();
         let index = serde_json::to_vec(&entries)?;
         if self.snapshots {
             game.verification.snapshot_index_sha256 = Some(digest(&index));
         }
         let bytes = serde_json::to_vec(&game)?;
         // 重新反序列化，排除仅在内存中存在、未被记录的开局条件。
-        if let Err(e) = driver::verify(
-            &assets.pack,
-            &assets.sha,
-            &serde_json::from_slice(&bytes)?,
-            None,
-        ) {
+        if let Err(e) = driver::verify(&assets.pack, &assets.sha, &Replay::read(&bytes)?, None) {
             return Ok(
-                json!({"status":"failed_state_divergence","reason":"independent_replay","error":e.to_string()}),
+                json!({"status":"failed_state_divergence","reason":"independent_replay","error":e.to_string(),
+                       "verified_steps":diag.verified,"diagnostic":diag.detail}),
             );
         }
         if self.snapshots {
@@ -220,6 +269,7 @@ impl Batch {
         )?;
         Ok(
             json!({"status":if row.outcome=="played"{"converted_played_exact"}else{"converted_conceded_exact"},
+            "banlist_waived":game.banlist_waived,"banned_cards_present":game.banned_cards_present,
             "bridge_terminal_decline_steps":game.terminal_declines(),"verified_steps":game.decisions.len(),"scores":game.verification.final_scores,"winner":game.winner_seat,"sha256":digest(&bytes)}),
         )
     }
@@ -227,11 +277,15 @@ impl Batch {
     pub fn run(&self, input: &Input, assets: &Assets) -> Result<Value> {
         let start = Instant::now();
         let pin = self.root.join("source.json");
-        let source = json!({"index_sha256":digest(&fs::read(input.archive_dir.join("index.csv"))?),"pack_sha256":assets.sha});
+        let mut source = json!({"index_sha256":digest(&fs::read(input.archive_dir.join("index.csv"))?),
+            "pack_sha256":assets.sha, "allow_banned": self.allow_banned});
         if pin.exists() {
+            let previous: Value = serde_json::from_slice(&fs::read(&pin)?)?;
             ensure!(
-                serde_json::from_slice::<Value>(&fs::read(pin)?)? == source,
-                "output directory belongs to another archive or pack"
+                previous["index_sha256"] == source["index_sha256"]
+                    && previous["pack_sha256"] == source["pack_sha256"]
+                    && previous["allow_banned"] == self.allow_banned,
+                "output directory belongs to another archive, pack or banlist policy"
             );
         } else {
             ensure!(
@@ -276,6 +330,10 @@ impl Batch {
             bail!("no archive entries matched")
         }
         let mut totals = BTreeMap::<String, usize>::new();
+        let mut diagnostics = Diagnostics::new(assets)?;
+        let mut standard_clean = 0usize;
+        let mut with_banned_cards = 0usize;
+        let mut verified_steps = 0usize;
         let mut terminal_declines = 0;
         let mut reasons = BTreeMap::<String, usize>::new();
         let mut bans = BTreeMap::<String, usize>::new();
@@ -286,10 +344,11 @@ impl Batch {
             let result = chunk
                 .par_iter()
                 .map(|(row, skip)| {
+                    let mut physical = Vec::new();
                     let mut entry = if let Some(s) = skip {
                         json!({"status":s})
                     } else {
-                        self.game(assets, row, input).with_context(|| row.key())?
+                        self.game(assets, row, input, &mut physical).with_context(|| row.key())?
                     };
                     if entry["status"].as_str().is_some_and(|s|s.starts_with("failed_")) && self.root.join(format!("games/{}.kernel_replay.json",row.key())).exists(){
                         bail!("{} no longer verifies; previous result preserved, select a fresh --out-dir",row.key())
@@ -298,10 +357,26 @@ impl Batch {
                     entry["slot"] = json!(row.slot);
                     entry["source_replay_sha256"] = json!(row.replay_sha256);
                     entry["outcome"] = json!(row.outcome);
-                    Ok(entry)
+                    Ok((entry, physical, skip.is_none()))
                 })
                 .collect::<Result<Vec<_>>>()?;
-            for entry in result {
+            for (entry, physical, included) in result {
+                if included {
+                    diagnostics.observe(&entry, &physical);
+                    let present: std::collections::BTreeSet<_> = physical
+                        .iter()
+                        .filter(|id| {
+                            matches!(
+                                assets.pack.body.legality.cards[id.0 as usize].status,
+                                ArchivedLegalityStatus::Banned
+                            )
+                        })
+                        .map(|&id| assets.cards.slug(id))
+                        .collect();
+                    for card in present {
+                        *bans.entry(card.to_owned()).or_default() += 1;
+                    }
+                }
                 terminal_declines += entry["bridge_terminal_decline_steps"]
                     .as_array()
                     .map_or(0, Vec::len);
@@ -315,10 +390,16 @@ impl Batch {
                 if let Some(reason) = entry["reason"].as_str() {
                     *reasons.entry(reason.into()).or_default() += 1
                 }
-                if let Some(cards) = entry["diagnostic"]["banned"].as_array() {
-                    for card in cards {
-                        *bans.entry(card.as_str().unwrap().into()).or_default() += 1
+                if status.starts_with("converted_") || status == "skipped_resume" {
+                    if entry["banlist_waived"] == true {
+                        with_banned_cards += 1;
+                    } else {
+                        standard_clean += 1;
                     }
+                    verified_steps += entry["verified_steps"]
+                        .as_u64()
+                        .context("missing verified steps")?
+                        as usize;
                 }
                 serde_json::to_writer(&mut report, &entry)?;
                 writeln!(report)?;
@@ -342,7 +423,20 @@ impl Batch {
         ] {
             totals.entry(k.into()).or_default();
         }
-        let manifest = json!({"schema_version":1,"pack_sha256":assets.sha,"entries":rows.len(),"selected":selected,
+        atomic(
+            &self.root.join("unimplemented_cards.json"),
+            &serde_json::to_vec_pretty(&diagnostics.unimplemented_cards())?,
+        )?;
+        atomic(
+            &self.root.join("divergence_summary.json"),
+            &serde_json::to_vec_pretty(&diagnostics.divergence_summary())?,
+        )?;
+        source["standard_clean"] = json!(standard_clean);
+        source["with_banned_cards"] = json!(with_banned_cards);
+        atomic(&pin, &serde_json::to_vec_pretty(&source)?)?;
+        let manifest = json!({"schema_version":2,"pack_sha256":assets.sha,"entries":rows.len(),"selected":selected,
+            "allow_banned": self.allow_banned, "standard_clean":standard_clean,"with_banned_cards":with_banned_cards,
+            "verified_steps":verified_steps,
             "bridge_terminal_declines":terminal_declines,"processed":processed,"elapsed_seconds":elapsed,"games_per_second":processed as f64/elapsed,
             "counts":totals,"by_outcome":outcomes,"top_failures":reasons,"banned_games_by_card":bans});
         atomic(

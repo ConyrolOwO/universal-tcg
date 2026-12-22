@@ -36,7 +36,26 @@ inspect 只需同一 SHA 的卡包和导出文件。传入单个 kernel_replay.j
 4. intent.rs 按命令游标、commandId、事件序号关联支付、移动、目标、伤害分配和胜负，映射实体及衍生物。driver.rs 只提交当前内核选票允许的动作，按同一张牌的证据折叠费用或拆成多个原生请求。处理让过、强制单选、移动组、触发与战斗分配。弃牌堆施法须有同一副本从弃牌堆进入结算区的证据。分两次确认的检视以父子窗口、揭示副本和实际抽取副本相互核对，再核验有序牌库前缀。源端明确拒绝且仅关闭窗口的命令可以在状态完整吻合时折叠。仅在 played 源命令已结束、末条命令中有同胜者的 gameWon、内核达到当前胜线且胜者、比分和全部对照字段都已匹配时，允许在原生可选触发二选一选票上拒绝。每次拒绝都重新核对这些条件，并要求内核最终正常判胜。回收牌有多张时根据源序列构造有限随机字并校验内核实际牌底，未知随机结果停止。state.rs 从原子事件归并回合、行动席、分数、手牌数和按位置及控制者区分的单位多重集。源端的轮数按实际开始回合次数换算。允许连锁内部暂态，主行动、收束和终局检查不可调和的差异。精确指在这些可比字段、合法动作与内核独立复播范围内通过。未对两个系统的全部私有内部状态作等价证明。
 5. exporter.rs 每局先从序列化记录用 MatchOrigin 重建独立内核，再以 submit_journaled 验证全部提交流与最终证明，成功后原子写入各文件，最后发布 kernel_replay.json。--resume 复验已成功条目，包括本轮请求的附属文件，失败局重试。manifest.json 和 report.jsonl 每次按当前筛选范围重新发布，两个清单以外的旧文件不会被删除。
 
-## 文件契约 v1
+## 离线禁卡豁免与诊断
+
+`convert` 默认按 Standard 构筑。仅在处理历史人类数据时显式添加 `--allow-banned`，使用新的仓外目录。此开关只允许 `Banned`，仍拒绝 `NotLegal`、`Unreleased`、未知合法性、数量、领域、同名上限或专属限制违规。V136 的 40 张主牌包含单列的 1 张指定英雄，实际 `main` 为 39 张。工作台和赛事入口保持严格。
+
+~~~powershell
+$batch = Join-Path $env:TCG_DATA_DIR 'replays/riftbound/arenabar_phaseA_batch10/full-allow-banned'
+$env:ARENABAR_PACK = Join-Path $packs 'riftbound_2026-11-29_standard_v136_cards-batch10-953.tcgpak'
+$env:ARENABAR_PACK_SHA256 = 'e0c68a1d63a4d1262b54bf38b156037392967efa8746250c9f7412f74014744e'
+& $exe convert --outcomes played,concession --threads 12 --allow-banned --export-snapshots --out-dir $batch
+& $exe inspect "$batch/games"
+& $exe inspect "$batch/snapshots"
+~~~
+
+- `source.json` 绑定索引、包和 `allow_banned`，不同策略或未记录策略的旧目录不混写。该文件与 `manifest.json` 在完成时均给出成功局数 `standard_clean` 和 `with_banned_cards`，包括经复验的续转局。清单的 `verified_steps` 同样只累加成功局。逐局 `report.jsonl` 中的失败步数仅表示已通过的前缀。
+- 新版回放必须同时携带 `banlist_waived` 和 `banned_cards_present`。仅在实际命中时启用豁免，清单从双方全部注册分区按 card_id 去重排序。无禁卡局固定为 false 和空数组。旧版回放只允许严格复播。`inspect` 即使指定调度前缀也独立核验策略与禁卡清单。完整检查 `games/` 时还会沿同级 `snapshots/` 验证已声明的索引摘要、快照摘要和原生恢复。单独移出的回放仍可核验其终点证明。
+- 原生 Standard 快照保留 v1 字节。含禁卡的 v2 在版本号后追加一个值为 1 的豁免字节，纳入校验和，恢复时按规则包复查实际禁卡与构筑。工作台只为无禁卡且通过原有种子和动作核验的局生成可导入牌表。含禁卡的 UI 文件为只读历史，`importable=false`，原因为 `banlist_waived`。
+- `unimplemented_cards.json` 对筛选后所有局按 initialSnapshot 计入双方牌表（含备牌和开局失败），副本逐张计数，同局双方使用只记一局。仅有未实现槽的卡进入出场榜。首阻断榜只计动作或状态首处失败且命令主体的槽数大于零、全部未实现的局。另列全包统计、无牌表局和未映射局。
+- `divergence_summary.json` 从动作或状态失败中排除上述首阻断，按状态、命令类型、窗口类型、完整选票 schema、差异字段集合和主体卡聚合。前 30 桶的 share 以所有保留局为分母，样例按已通过的决策前缀长度、系列、局号取前 5。`command_index` 从 0 开始。无主体或部分未实现的局仍进入统计，分桶不判定缺陷归属。
+
+## 文件契约 v2
 
 | 文件 | 内容 |
 | --- | --- |
@@ -58,4 +77,4 @@ cargo test --manifest-path tcg-other/arenabar-bridge/Cargo.toml
 cargo test --workspace --locked
 ~~~
 
-单元测试只用合成夹具。tests/real.rs 在未设置 ARENABAR_ARCHIVE_DIR 时跳过真实数据分支。设置后需提供 ARENABAR_PACK，额外设置 ARENABAR_SMOKE_SERIES 可指定一组应当存在成功记录的索引，强制检查独立重放、快照和断点续转。真实冒烟结果写系统临时目录并在测试后清理。
+单元测试只用合成夹具。tests/real.rs 在未设置 ARENABAR_ARCHIVE_DIR 时跳过真实数据分支。设置后需提供 ARENABAR_PACK，额外设置 ARENABAR_SMOKE_SERIES 可指定一组应当存在成功记录的索引，强制检查独立重放、快照和断点续转。ARENABAR_WAIVED_SERIES 可指定一组含禁卡的成功局，检查 UI 隔离、篡改拒绝及跨策略续转拒绝。真实冒烟结果写系统临时目录并在测试后清理。

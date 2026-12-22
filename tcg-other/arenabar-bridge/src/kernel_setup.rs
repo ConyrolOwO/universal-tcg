@@ -1,18 +1,17 @@
 //! 开局只由来源牌序和物理副本关系决定。玩家和副本标识均不进入 Plan。
 
-use std::{collections::BTreeSet, sync::Arc};
+use std::sync::Arc;
 
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tcg_core::{
     SeatId,
-    deck_validator::DeckViolation,
+    deck_validator::LegalityPolicy,
     random::{RngError, RngSource},
 };
-use tcg_pack::{DeckEntry, DeckMeta, DeckSpec, LegalityStatus, PackView};
+use tcg_pack::{DeckEntry, DeckMeta, DeckSpec, PackView};
 use tcg_riftbound::{
-    deck::validate_constructed,
     duel::{
         Duel, RiftboundSession,
         checkpoint::{CheckpointRandom, MatchOrigin},
@@ -648,33 +647,19 @@ impl Plan {
     }
 }
 
-/// PreparedOpening 在首个非法卡组处返回。审计另行核查两席，禁卡按局去重。
-pub fn banned(pack: &PackView<'_>, plan: &Plan) -> Result<Vec<String>> {
-    let mut cards = BTreeSet::new();
-    for deck in &plan.origin()?.decks {
-        if let Err(violations) = validate_constructed(pack, deck) {
-            for violation in violations {
-                if let DeckViolation::CardNotLegal {
-                    entry,
-                    status: LegalityStatus::Banned,
-                } = violation
-                {
-                    cards.insert(entry.card_id);
-                }
-            }
-        }
-    }
-    Ok(cards.into_iter().collect())
-}
-
 /// 返回恰好完成 step 次调度的内核，0 为首次发牌后，2 为双方调度完成。
-pub fn opening_at(pack: &PackView<'_>, plan: &Plan, step: usize) -> Result<Opening<TapeRng>> {
+pub fn opening_at(
+    pack: &PackView<'_>,
+    plan: &Plan,
+    step: usize,
+    policy: LegalityPolicy,
+) -> Result<Opening<TapeRng>> {
     ensure!(step <= 2, "opening step must be 0, 1 or 2");
     let origin = plan.origin()?;
     let CheckpointRandom::Scripted(words) = origin.random else {
         bail!("missing opening tape");
     };
-    let prepared = PreparedOpening::new(pack, [&origin.decks[0], &origin.decks[1]])?;
+    let prepared = PreparedOpening::new_with_policy(pack, origin.decks.each_ref(), policy)?;
     let mut opening = prepared.start(
         origin.first,
         TapeRng {
@@ -711,8 +696,12 @@ pub fn opening_at(pack: &PackView<'_>, plan: &Plan, step: usize) -> Result<Openi
 }
 
 /// 与原生 checkpoint 的 MatchOrigin::start 采用同一条 Beginning 交接路径。
-pub fn start<'p>(pack: &PackView<'p>, plan: &Plan) -> Result<RiftboundSession<'p, TapeRng>> {
-    let entry = opening_at(pack, plan, 2)?
+pub fn start<'p>(
+    pack: &PackView<'p>,
+    plan: &Plan,
+    policy: LegalityPolicy,
+) -> Result<RiftboundSession<'p, TapeRng>> {
+    let entry = opening_at(pack, plan, 2, policy)?
         .into_beginning()
         .context("missing beginning after mulligans")?;
     ensure!(

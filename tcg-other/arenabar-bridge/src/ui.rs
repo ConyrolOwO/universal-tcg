@@ -73,6 +73,8 @@ pub fn export(replay: &Replay) -> Value {
         "source": "arenabar",
         "source_replay_sha256": replay.source_replay_sha256,
         "desensitized": true,
+        "banlist_waived": replay.banlist_waived,
+        "banned_cards_present": replay.banned_cards_present,
         "terminal_reason": replay.terminal_reason,
         "winner_seat": replay.winner_seat,
         "final_scores": replay.verification.final_scores,
@@ -80,7 +82,11 @@ pub fn export(replay: &Replay) -> Value {
         "ui_compatibility": {
             "schema_version": 1,
             "importable": false,
-            "reason": "no_verified_seeded_replay_within_ui_limits",
+            "reason": if replay.banned_cards_present.is_empty() {
+                "no_verified_seeded_replay_within_ui_limits"
+            } else {
+                "banlist_waived"
+            },
             "opening_source": "kernel_replay",
             "kernel_replay_file": format!("{key}.kernel_replay.json"),
             "external_concession": replay.concession.is_some()
@@ -237,7 +243,9 @@ fn parallel_replay(
 /// 为每局建立专用的工作台牌表。把这两个 JSON 原样放入该工作台的合并牌组目录，
 /// 在同一规则包下导入 UI JSON。牌表会包含双方完整牌序，应限制为授权本地查看。
 pub fn seeded(game: &Replay, pack: &PackView<'_>) -> Result<Option<(Value, DeckFiles)>> {
-    if game.decisions.len() >= UI_DECISIONS
+    // MatchService 通过严格的 PreparedOpening 加载牌组，禁卡局只保留匿名历史。
+    if !game.banned_cards_present.is_empty()
+        || game.decisions.len() >= UI_DECISIONS
         || game.decisions.iter().any(|d| d.legal_count > UI_CANDIDATES)
     {
         return Ok(None);

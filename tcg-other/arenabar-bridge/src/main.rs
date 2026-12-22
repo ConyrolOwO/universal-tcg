@@ -2,6 +2,7 @@
 #![forbid(unsafe_code)]
 mod archive;
 mod card_map;
+mod diagnostics;
 mod driver;
 mod exporter;
 mod intent;
@@ -47,6 +48,9 @@ enum Command {
         export_snapshots: bool,
         #[arg(long)]
         export_ui_replay: bool,
+        /// Offline replay only. Waive Banned cards, preserving every other deck rule.
+        #[arg(long)]
+        allow_banned: bool,
     },
     /// Verify one kernel replay, a games directory, or a native .rbck checkpoint.
     Inspect {
@@ -115,6 +119,7 @@ fn main() -> Result<()> {
             resume,
             export_snapshots,
             export_ui_replay,
+            allow_banned,
         } => {
             let root = archive::output(&out_dir, &input.archive_dir)?;
             exporter::Batch {
@@ -122,6 +127,7 @@ fn main() -> Result<()> {
                 resume,
                 snapshots: export_snapshots,
                 ui: export_ui_replay,
+                allow_banned,
             }
             .run(&input, &assets)?
         }

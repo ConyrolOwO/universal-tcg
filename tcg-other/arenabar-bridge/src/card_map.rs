@@ -82,6 +82,8 @@ pub struct CardMap {
 
 #[derive(Default, Serialize)]
 pub struct Audit {
+    #[serde(skip)]
+    pub physical: Vec<CardDefId>,
     pub sources: BTreeMap<String, usize>,
     pub unmapped: BTreeMap<String, usize>,
 }
@@ -228,7 +230,8 @@ impl CardMap {
         };
         for p in players.values() {
             let mut visit = |card: &Value| {
-                if let Some((_, source)) = self.resolve(card) {
+                if let Some((def, source)) = self.resolve(card) {
+                    audit.physical.push(def);
                     if let Some(n) = audit.sources.get_mut(source) {
                         *n += 1;
                     } else {
@@ -248,12 +251,13 @@ impl CardMap {
                 "secondaryLegendCards",
                 "battlefieldCards",
                 "mainDeck",
+                "hand",
                 "runeDeck",
                 "sideboard",
             ] {
                 match p[section].as_array() {
                     Some(cards) => cards.iter().for_each(&mut visit),
-                    None if matches!(section, "secondaryLegendCards" | "sideboard") => (),
+                    None if matches!(section, "secondaryLegendCards" | "sideboard" | "hand") => (),
                     None => visit(&Value::Null),
                 }
             }
@@ -306,6 +310,7 @@ mod tests {
             "sideboard":[{"templateId":"untrusted text"}]});
         let audit = cards.audit(&json!({"players":{"a":player,"b":player}}));
         assert_eq!(audit.sources["printing_table"], 4);
+        assert_eq!(audit.physical, [CardDefId(1), CardDefId(2)].repeat(2));
         assert_eq!(audit.unmapped["XYZ-000"], 4);
         assert_eq!(audit.unmapped["<invalid_template>"], 2);
     }

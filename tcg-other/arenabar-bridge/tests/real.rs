@@ -46,6 +46,11 @@ fn check_conversion(root: &Path) -> Result<()> {
     )?;
     let manifest: Value = serde_json::from_slice(&fs::read(root.join("manifest.json"))?)?;
     ensure!(manifest.is_object(), "expected a manifest object");
+    ensure!(manifest["allow_banned"] == false, "default policy changed");
+    let cards: Value = serde_json::from_slice(&fs::read(root.join("unimplemented_cards.json"))?)?;
+    ensure!(cards["selected_games"] == 4, "missing selected deck lists");
+    let summary: Value = serde_json::from_slice(&fs::read(root.join("divergence_summary.json"))?)?;
+    ensure!(summary["selected_games"] == 4, "missing diagnostics");
     let report = fs::read_to_string(root.join("report.jsonl"))?;
     ensure!(report.lines().count() == 4, "expected four report entries");
     for line in report.lines() {
@@ -98,6 +103,83 @@ fn check_conversion(root: &Path) -> Result<()> {
             }
         }
     }
+    if let Ok(series) = env::var("ARENABAR_WAIVED_SERIES")
+        && !series.is_empty()
+    {
+        check_waiver(&root.join("waived"), &series)?;
+    }
+    Ok(())
+}
+
+/// 由调用方提供一组在当前包下能成功重放的禁卡局。所有破坏性变体仅写入临时目录。
+fn check_waiver(root: &Path, series: &str) -> Result<()> {
+    let args = [
+        "convert",
+        "--series",
+        series,
+        "--allow-banned",
+        "--export-snapshots",
+        "--export-ui-replay",
+        "--out-dir",
+    ];
+    let manifest: Value = serde_json::from_slice(&run(&args, Some(root))?)?;
+    let source: Value = serde_json::from_slice(&fs::read(root.join("source.json"))?)?;
+    ensure!(manifest["allow_banned"] == true && source["allow_banned"] == true);
+    ensure!(manifest["with_banned_cards"] == source["with_banned_cards"]);
+    let games = root.join("games");
+    run(&["inspect"], Some(&games))?;
+    run(&["inspect"], Some(&root.join("snapshots")))?;
+    let mut waived = 0;
+    for entry in fs::read_dir(games)? {
+        let path = entry?.path();
+        let game: Value = serde_json::from_slice(&fs::read(&path)?)?;
+        let banned: Vec<String> = serde_json::from_value(game["banned_cards_present"].clone())?;
+        ensure!(game["banlist_waived"] == !banned.is_empty());
+        if banned.is_empty() {
+            continue;
+        }
+        waived += 1;
+        ensure!(banned.windows(2).all(|p| p[0] < p[1]));
+        let key = format!("{}_{}", series, game["slot"].as_str().unwrap());
+        let ui: Value = serde_json::from_slice(&fs::read(root.join(format!("ui/{key}.json")))?)?;
+        ensure!(
+            ui["ui_compatibility"]["importable"] == false
+                && ui["ui_compatibility"]["reason"] == "banlist_waived"
+                && ui["session"]["seed"].is_null()
+        );
+        run(&["inspect", "--step", "0"], Some(&path))?;
+        let tampered = root.join("tampered.kernel_replay.json");
+        let mut other_index = game.clone();
+        other_index["verification"]["snapshot_index_sha256"] = Value::String("0".repeat(64));
+        fs::write(&tampered, serde_json::to_vec(&other_index)?)?;
+        ensure!(run(&["inspect"], Some(&tampered)).is_err());
+        for (field, value) in [
+            ("banlist_waived", Value::Bool(false)),
+            ("banned_cards_present", Value::Array(vec![])),
+        ] {
+            let mut copy = game.clone();
+            copy[field] = value;
+            fs::write(&tampered, serde_json::to_vec(&copy)?)?;
+            ensure!(run(&["inspect"], Some(&tampered)).is_err());
+            ensure!(run(&["inspect", "--step", "0"], Some(&tampered)).is_err());
+        }
+    }
+    ensure!(waived > 0 && manifest["with_banned_cards"] == waived);
+    ensure!(
+        run(
+            &["convert", "--series", series, "--resume", "--out-dir"],
+            Some(root)
+        )
+        .is_err()
+    );
+    let mut resume = args.to_vec();
+    resume.insert(1, "--resume");
+    let resumed: Value = serde_json::from_slice(&run(&resume, Some(root))?)?;
+    ensure!(resumed["with_banned_cards"] == waived);
+    ensure!(
+        resumed["counts"]["skipped_resume"]
+            == waived + manifest["standard_clean"].as_u64().unwrap()
+    );
     Ok(())
 }
 

@@ -9,7 +9,7 @@ use crate::{
 use anyhow::{Context, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use tcg_core::{SeatId, choice::ChoiceSchema, random::RngSource};
+use tcg_core::{SeatId, choice::ChoiceSchema, deck_validator::LegalityPolicy, random::RngSource};
 use tcg_riftbound::duel::{
     PriorityPrompt, RiftboundSession, SessionInput, SessionPhase, SessionProgress, SessionRequest,
     checkpoint,
@@ -53,6 +53,8 @@ pub struct Replay {
     pub outcome: String,
     pub winner_seat: u8,
     pub desensitized: bool,
+    pub banlist_waived: bool,
+    pub banned_cards_present: Vec<String>,
     pub opening: Plan,
     pub decisions: Vec<Decision>,
     pub terminal_reason: String,
@@ -60,6 +62,25 @@ pub struct Replay {
     pub verification: Verification,
 }
 impl Replay {
+    /// 旧版没有豁免入口。只有 v1 允许缺省这两个字段，且一律按 Standard 复验。
+    pub fn read(bytes: &[u8]) -> Result<Self> {
+        match serde_json::from_slice(bytes) {
+            Ok(game) => Ok(game),
+            Err(error) => {
+                let mut old: Value = serde_json::from_slice(bytes)?;
+                if old["schema_version"] != 1
+                    || old.get("banlist_waived").is_some()
+                    || old.get("banned_cards_present").is_some()
+                {
+                    return Err(error.into());
+                }
+                old["banlist_waived"] = json!(false);
+                old["banned_cards_present"] = json!([]);
+                Ok(serde_json::from_value(old)?)
+            }
+        }
+    }
+
     pub fn terminal_declines(&self) -> Vec<usize> {
         self.decisions
             .iter()
@@ -95,6 +116,9 @@ pub struct Frame {
     pub turn: u32,
     pub seat: u8,
     pub bytes: Vec<u8>,
+}
+pub fn snapshot_entry(key: &str, step: usize, turn: u32, seat: u8, sha: &str) -> Value {
+    json!({"file":format!("{key}_{step}.rbck"), "step":step, "turn":turn, "seat":seat,"sha256":sha})
 }
 #[derive(Default)]
 pub struct Diagnostic {
@@ -323,7 +347,7 @@ pub fn verify(
     let goal = stop.unwrap_or(count);
     ensure!(
         replay.pack_sha256 == sha
-            && replay.schema_version == 1
+            && matches!(replay.schema_version, 1 | 2)
             && replay.source == "arenabar"
             && replay.desensitized
             && replay.format == "classic"
@@ -348,8 +372,23 @@ pub fn verify(
                 },
         "invalid verification summary"
     );
+    let origin = replay.opening.origin()?;
+    let banned = origin.banned_cards(pack);
+    ensure!(
+        replay.banned_cards_present == banned,
+        "banned_cards_present mismatch"
+    );
+    let policy = if replay.banlist_waived {
+        ensure!(
+            replay.schema_version == 2 && !banned.is_empty(),
+            "invalid banlist_waived"
+        );
+        LegalityPolicy::AllowBanned
+    } else {
+        LegalityPolicy::Standard
+    };
     if goal < 2 {
-        let opening = kernel_setup::opening_at(pack, &replay.opening, goal)?;
+        let opening = kernel_setup::opening_at(pack, &replay.opening, goal, policy)?;
         if goal == 1 {
             let d = &replay.decisions[0];
             ensure!(
@@ -361,9 +400,12 @@ pub fn verify(
             json!({"step":goal,"turn":0,"next":format!("{:?}",opening.advance()),"first":replay.opening.first,"fields":replay.opening.fields}),
         );
     }
-    let origin = replay.opening.origin()?;
-    let mut s = origin.start(pack)?;
+    let mut s = origin.start_with_policy(pack, policy)?;
     let mut journal = vec![];
+    // 用本局的独立提交流重建索引，以免其他局的合法快照和伪造的索引一起通过。
+    let check_index = goal == count && v.snapshot_index_sha256.is_some();
+    let key = format!("{}_{}", replay.series, replay.slot);
+    let mut snapshots = vec![];
     let mut progress = advance(&mut s)?;
     for (i, d) in replay.decisions.iter().take(goal).enumerate() {
         if i < 2 {
@@ -378,6 +420,17 @@ pub fn verify(
             bail!("decision after terminal")
         };
         let offer = Offer::new(&s, q)?;
+        let turn = s.duel().turn().turn();
+        if check_index && offer.main && snapshots.last().is_none_or(|f: &Value| f["turn"] != turn) {
+            let bytes = checkpoint::save_with_policy(pack, &s, &origin, &journal, policy)?;
+            snapshots.push(snapshot_entry(
+                &key,
+                i,
+                turn,
+                q.actor.index(),
+                &digest(&bytes),
+            ));
+        }
         let input = decode(&d.action)?;
         let mut actual = decision(&s, i + 1, q, &offer, &input, &d.source);
         if let Some(BridgeAction::DeclineAfterGameWon {
@@ -404,13 +457,29 @@ pub fn verify(
         checkpoint::submit_journaled(&mut s, q, &input, &mut journal)?;
         progress = advance(&mut s)?;
     }
-    let proof = digest(&checkpoint::save(pack, &s, &origin, &journal)?);
+    let proof = digest(&checkpoint::save_with_policy(
+        pack, &s, &origin, &journal, policy,
+    )?);
     if goal == count {
         terminal(progress, replay.concession.as_ref(), replay.winner_seat)?;
         ensure!(
             v.final_scores == scores(&s) && proof == v.checkpoint_sha256,
             "score or native checkpoint mismatch"
         );
+        if let Some(expected) = &v.snapshot_index_sha256 {
+            let turn = s.duel().turn();
+            snapshots.push(snapshot_entry(
+                &key,
+                count,
+                turn.turn(),
+                turn.active().index(),
+                &proof,
+            ));
+            ensure!(
+                digest(&serde_json::to_vec(&snapshots)?) == *expected,
+                "snapshot index differs from replay prefix"
+            );
+        }
     }
     Ok(
         json!({"step":goal,"turn":s.duel().turn().turn(),"scores":scores(&s),"winner":(goal==count).then_some(replay.winner_seat),"checkpoint_sha256":proof}),
@@ -644,16 +713,12 @@ fn evidence(
         .flatten()
         .filter_map(|id| slug(id).map(|name| (id, name)))
         .collect();
-    let card_slots=cmd.card.and_then(|id|{
-        let duel=session.duel();
-        let def=duel.world().entity(tcg_core::EntityId(id))?.definition;
-        let pack=duel.pack();
-        let span=&pack.cards[def.0 as usize].slots;
-        let start=span.start.to_native() as usize;
-        let slots=&pack.bytecode.slots[start..start+span.len.to_native() as usize];
-        Some(json!({"count":slots.len(),"unimplemented":slots.iter().filter(|s|matches!(s.status,tcg_pack::ArchivedSlotStatus::Unimplemented)).count()}))
+    let card_slots = cmd.card.and_then(|id| {
+        let duel = session.duel();
+        let def = duel.world().entity(tcg_core::EntityId(id))?.definition;
+        Some(crate::diagnostics::card_slots(duel.pack(), def))
     });
-    json!({"card_slots":card_slots,"card_ids":entities,"turn":session.duel().turn().turn(),"phase":offer.map(|o|format!("{:?}",o.phase)),
+    json!({"subject_card_id":cmd.card.and_then(slug),"card_slots":card_slots,"card_ids":entities,"turn":session.duel().turn().turn(),"phase":offer.map(|o|format!("{:?}",o.phase)),
         "window":format!("{:?}",session.duel().turn().priority().window()),
         "actor":offer.map(|o|o.actor),"source_intent":cmd,"command_type":cmd.kind(),"command_id":cmd.source.source_command_id,
         "state_diff":diff,"legal_count":offer.map(|o|o.options.len()),"candidates":offer.map(|o|&o.options[..o.options.len().min(48)]),
@@ -665,17 +730,25 @@ pub fn run(
     r: &Value,
     t: &Value,
     snapshots: bool,
+    allow_banned: bool,
     diag: &mut Diagnostic,
 ) -> Result<(Replay, Vec<Frame>)> {
     diag.status = "failed_setup";
     let mut plan = kernel_setup::extract(r, t, &assets.cards)?;
     let pack = &assets.pack;
-    let mut session = match kernel_setup::start(pack, &plan) {
+    let banned = plan.origin()?.banned_cards(pack);
+    // 批次允许豁免时，无禁卡局仍走 Standard，沿用 v1 原生快照。
+    let banlist_waived = allow_banned && !banned.is_empty();
+    let policy = if banlist_waived {
+        LegalityPolicy::AllowBanned
+    } else {
+        LegalityPolicy::Standard
+    };
+    let mut session = match kernel_setup::start(pack, &plan, policy) {
         Ok(s) => s,
         Err(e) => {
             if let Some(tcg_riftbound::setup::OpeningError::IllegalDeck { .. }) = e.downcast_ref() {
-                let banned = kernel_setup::banned(pack, &plan)?;
-                diag.reason = if banned.is_empty() {
+                diag.reason = if banned.is_empty() || banlist_waived {
                     "illegal_deck"
                 } else {
                     "banned_card"
@@ -712,7 +785,7 @@ pub fn run(
             .extend(shuffle_words(base, &step.reclaimed)?);
     }
     if !plan.recycle_words.is_empty() {
-        session = kernel_setup::start(pack, &plan)?;
+        session = kernel_setup::start(pack, &plan, policy)?;
     }
     let state = State::new(r, t, &assets.cards, &plan)?;
     let origin = plan.origin()?;
@@ -939,7 +1012,7 @@ pub fn run(
                 step: decisions.len(),
                 turn: session.duel().turn().turn(),
                 seat: q.actor.index(),
-                bytes: checkpoint::save(pack, &session, &origin, &journal)?,
+                bytes: checkpoint::save_with_policy(pack, &session, &origin, &journal, policy)?,
             });
         }
         ensure!(decisions.len() < 4096, "decision limit");
@@ -1028,14 +1101,15 @@ pub fn run(
                 .zones()
                 .owned(q.actor, tcg_riftbound::setup::SeatZone::Deck)
                 .unwrap();
-            ensure!(
-                session.duel().world().members(deck).is_some_and(|pile| pile
-                    .iter()
+            if !session.duel().world().members(deck).is_some_and(|pile| {
+                pile.iter()
                     .take(prefix.len())
                     .map(|id| id.0)
-                    .eq(prefix.iter().copied())),
-                "inspection prefix mismatch"
-            );
+                    .eq(prefix.iter().copied())
+            }) {
+                diag.detail = evidence(&session, Some(offer), source, diff);
+                bail!("inspection prefix mismatch");
+            }
             folded_commands.push(
                 source
                     .continuation
@@ -1087,12 +1161,14 @@ pub fn run(
                     .zones()
                     .owned(q.actor, tcg_riftbound::setup::SeatZone::Hand)
                     .unwrap();
-                ensure!(
-                    duel.world().members(hand).is_some_and(|cards| cards
-                        .iter()
-                        .any(|id| Some(id.0) == source.targets[0])),
-                    "inspection draw mismatch"
-                );
+                if !duel
+                    .world()
+                    .members(hand)
+                    .is_some_and(|cards| cards.iter().any(|id| Some(id.0) == source.targets[0]))
+                {
+                    diag.detail = evidence(&session, Some(offer), source, None);
+                    bail!("inspection draw mismatch");
+                }
             }
             let n = source.reclaimed.len();
             if n != used + 1
@@ -1116,7 +1192,7 @@ pub fn run(
     terminal(progress, concession.as_ref(), trace.winner)?;
     ensure!(scores(&session) == trace.scores, "score mismatch");
     ensure!(session.duel().rng().remaining() == 0, "unused recycle tape");
-    let final_bytes = checkpoint::save(pack, &session, &origin, &journal)?;
+    let final_bytes = checkpoint::save_with_policy(pack, &session, &origin, &journal, policy)?;
     let verification = Verification {
         verified_steps: decisions.len(),
         bridge_terminal_decline_steps: decisions
@@ -1143,7 +1219,7 @@ pub fn run(
     }
     Ok((
         Replay {
-            schema_version: 1,
+            schema_version: 2,
             source: "arenabar".into(),
             series: row.series.clone(),
             slot: row.slot.clone(),
@@ -1155,6 +1231,8 @@ pub fn run(
             outcome: row.outcome.clone(),
             winner_seat: trace.winner,
             desensitized: true,
+            banlist_waived,
+            banned_cards_present: banned,
             opening: plan,
             decisions,
             terminal_reason: row.outcome.clone(),
