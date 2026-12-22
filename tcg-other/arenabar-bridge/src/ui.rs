@@ -194,6 +194,8 @@ fn parallel_replay(
 ) -> Result<bool> {
     let mut native = origin.start(pack)?;
     let mut ui = candidate.start(pack)?;
+    native.enable_explicit_deflect()?;
+    ui.enable_explicit_deflect()?;
     if !equal_views(&native, &ui)? {
         return Ok(false);
     }

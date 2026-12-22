@@ -709,7 +709,9 @@ pub fn start<'p>(
         "opening tape consumption mismatch"
     );
     let duel = Duel::from_opening(pack, entry).map_err(anyhow::Error::from_boxed)?;
-    Ok(RiftboundSession::new(duel))
+    let mut session = RiftboundSession::new(duel);
+    session.enable_explicit_deflect()?;
+    Ok(session)
 }
 
 #[cfg(test)]

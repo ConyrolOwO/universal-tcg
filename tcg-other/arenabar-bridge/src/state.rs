@@ -9,6 +9,8 @@ use tcg_riftbound::{duel::RiftboundSession, setup::SeatZone};
 
 use crate::{card_map::CardMap, kernel_setup::Plan};
 
+mod receipts;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Place {
@@ -23,7 +25,7 @@ struct Unit {
     definition: u32,
 }
 
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq, Eq)]
 struct Frame {
     turn: u32,
     active: u8,
@@ -453,6 +455,16 @@ impl State {
 
     pub fn sync(&self, command_index: usize) -> bool {
         self.0.get(command_index).is_none_or(|point| point.sync)
+    }
+
+    pub fn unchanged(&self, first: usize, last: usize) -> bool {
+        self.0.get(first..=last).is_some_and(|frames| {
+            frames.first().is_some_and(|start| {
+                frames
+                    .iter()
+                    .all(|p| p.error.is_none() && p.frame == start.frame)
+            })
+        })
     }
 
     pub fn diff<R: RngSource + Clone>(

@@ -16,6 +16,12 @@ use tcg_riftbound::duel::{
 };
 use tcg_riftbound::priority::Window;
 
+mod payments;
+mod prompts;
+mod receipts;
+mod singles;
+mod triggers;
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Decision {
     pub step: usize,
@@ -342,6 +348,38 @@ pub fn verify(
     replay: &Replay,
     stop: Option<usize>,
 ) -> Result<Value> {
+    verify_projection(pack, sha, replay, stop, Projection::Explicit)
+}
+
+use checkpoint::ReplayProjection as Projection;
+
+/// 旧包只能用旧原生投票从头重建，不能改写历史选项数、选择或快照摘要。
+pub fn inspect_replay(
+    pack: &tcg_pack::PackView<'_>,
+    sha: &str,
+    replay: &Replay,
+    stop: Option<usize>,
+) -> Result<(Value, Projection)> {
+    verify(pack, sha, replay, stop)
+        .map(|v| (v, Projection::Explicit))
+        .or_else(|err| {
+            verify_projection(pack, sha, replay, stop, Projection::Default)
+                .map(|v| (v, Projection::Default))
+                .or_else(|_| {
+                    verify_projection(pack, sha, replay, stop, Projection::Legacy)
+                        .map(|v| (v, Projection::Legacy))
+                })
+                .map_err(|_| err)
+        })
+}
+
+fn verify_projection(
+    pack: &tcg_pack::PackView<'_>,
+    sha: &str,
+    replay: &Replay,
+    stop: Option<usize>,
+    projection: Projection,
+) -> Result<Value> {
     let v = &replay.verification;
     let count = replay.decisions.len();
     let goal = stop.unwrap_or(count);
@@ -400,7 +438,7 @@ pub fn verify(
             json!({"step":goal,"turn":0,"next":format!("{:?}",opening.advance()),"first":replay.opening.first,"fields":replay.opening.fields}),
         );
     }
-    let mut s = origin.start_with_policy(pack, policy)?;
+    let mut s = projection.start(&origin, pack, policy)?;
     let mut journal = vec![];
     // 用本局的独立提交流重建索引，以免其他局的合法快照和伪造的索引一起通过。
     let check_index = goal == count && v.snapshot_index_sha256.is_some();
@@ -494,7 +532,6 @@ struct Cursor {
     tapped: usize,
     recycled: usize,
     route: bool,
-    order: usize,
 }
 impl Cursor {
     fn next(&mut self) {
@@ -503,7 +540,12 @@ impl Cursor {
             ..Self::default()
         }
     }
-    fn choose(&mut self, offer: &Offer, cmd: &Intent) -> Option<SessionInput> {
+    fn choose(
+        &mut self,
+        offer: &Offer,
+        cmd: &Intent,
+        activation: Option<u16>,
+    ) -> Option<SessionInput> {
         let kind = cmd.kind();
         let actor = offer.actor == cmd.seat;
         if matches!(
@@ -549,7 +591,8 @@ impl Cursor {
                                         dest && (c.flags & 1 != 0) == cmd.haste
                                             && (c.flags & 2 != 0) == (kind == "playStandby")
                                     }
-                                    0x201 | 0x206 => true,
+                                    0x201 => dest,
+                                    0x206 => true,
                                     _ => false,
                                 }
                             }
@@ -558,7 +601,11 @@ impl Cursor {
                                 same && c.kind == 0x206
                                     && c.flags & tcg_riftbound::ballots::SPELL_FLOW != 0
                             }
-                            "activateAbility" => same && matches!(c.kind, 0x208 | 0x260 | 0x267),
+                            "activateAbility" => {
+                                same && matches!(c.kind, 0x208 | 0x260 | 0x267)
+                                    && activation
+                                        .is_none_or(|slot| c.kind == 0x208 && c.aux == slot)
+                            }
                             "tapRune" => same && c.kind == 0x100,
                             "consumeRune" => same && c.kind == 0x101,
                             "moveUnit" => c.kind == 0x202 && cmd.dest == Some(c.aux),
@@ -584,15 +631,8 @@ impl Cursor {
         }
         if actor {
             let picked = match (offer.phase, kind) {
-                (SessionPhase::Move, "moveUnit") if self.route => offer.targets(&cmd.targets),
-                (SessionPhase::TriggerOrder, "confirmOrder") => {
-                    let id = cmd.order.get(self.order).copied().flatten()?;
-                    let selected = offer.pick(|c| c.subject == Some(id))?;
-                    self.order += 1;
-                    if self.order + 1 < cmd.order.len() {
-                        return Some(selected);
-                    }
-                    Some(selected)
+                (SessionPhase::Move, "moveUnit") if self.route => {
+                    Some(offer.targets(&cmd.targets)?)
                 }
                 (_, "chooseTargets") if offer.kind(0x240).is_some() => match &cmd.targets[..] {
                     [] => offer.kind(0x240),
@@ -760,12 +800,13 @@ pub fn run(
         }
     };
     let mut trace = intent::fold(r, t, &session, &assets.cards)?;
-    let mut bound = session
+    let physical = session
         .duel()
         .world()
         .entities()
         .map(|(id, _)| id.0)
         .collect::<std::collections::HashSet<_>>();
+    let mut bound = std::collections::HashSet::new();
     let mut spawns = trace.spawned;
     let steps = &mut trace.steps;
     // 仅为有完整副本序列的多牌回收追加磁带。消费时再次核对实际牌库尾部。
@@ -806,6 +847,8 @@ pub fn run(
     let mut progress = advance(&mut session)?;
     let mut concession = None;
     let mut combat = Damage::default();
+    let mut order = triggers::Order::default();
+    let mut extra_cost = None;
     loop {
         diag.verified = decisions.len();
         diag.status = "failed_action_mismatch";
@@ -814,6 +857,11 @@ pub fn run(
             _ => None,
         };
         let offer = q.map(|q| Offer::new(&session, q)).transpose()?;
+        ensure!(
+            !order.pending()
+                || session.duel().turn().priority().window() == Window::PlacingTriggers,
+            "incomplete trigger order"
+        );
         let main = offer.as_ref().is_some_and(|o| o.main);
         let before = steps
             .get(cursor.pos)
@@ -822,12 +870,17 @@ pub fn run(
             if seq >= before {
                 return true;
             }
-            let Some((entity, _)) = session.duel().world().entities().find(|(id, state)| {
-                state.owner.index() == owner && state.definition.0 == def && !bound.contains(&id.0)
-            }) else {
+            let Some((entity, entity_state)) =
+                session.duel().world().entities().find(|(id, state)| {
+                    state.owner.index() == owner
+                        && state.definition.0 == def
+                        && !physical.contains(&id.0)
+                        && !bound.contains(&(id.0, state.incarnation.0))
+                })
+            else {
                 return true;
             };
-            bound.insert(entity.0);
+            bound.insert((entity.0, entity_state.incarnation.0));
             for step in &mut steps[cursor.pos..] {
                 for value in step
                     .targets
@@ -835,6 +888,11 @@ pub fn run(
                     .chain(&mut step.gains)
                     .chain(&mut step.order)
                     .chain(std::iter::once(&mut step.card))
+                    .chain([
+                        &mut step.frame_card,
+                        &mut step.frame_target,
+                        &mut step.revealed,
+                    ])
                     .chain(step.damage.iter_mut().map(|(c, _)| c))
                     .chain(step.assigned.iter_mut().flatten().map(|(c, _)| c))
                 {
@@ -857,11 +915,30 @@ pub fn run(
         let prev = &steps[cursor.pos - 1];
         let cmd = steps.get(cursor.pos);
         let diff = state.diff(prev.i(), &session);
+        if extra_cost == Some(cursor.pos) {
+            extra_cost = None;
+            cursor.next();
+            continue;
+        }
         if cursor.pos != checked && diff.is_none() {
             if state.sync(prev.i()) {
                 checks += 1;
             }
             checked = cursor.pos;
+        }
+        if payments::shield(steps, cursor.pos, r, t).is_some() {
+            folded_commands.push(steps[cursor.pos].source.clone());
+            cursor.next();
+            continue;
+        }
+        if diff.is_some()
+            && let Some(n) = state.receipts(r, t, steps, cursor.pos, &session)
+        {
+            for step in &steps[cursor.pos..cursor.pos + n] {
+                folded_commands.push(step.source.clone());
+                cursor.next();
+            }
+            continue;
         }
         // 仅折叠源端有明确拒绝凭据的无效果子窗口，或已经在内核基地落地的衍生物。
         if main
@@ -923,6 +1000,17 @@ pub fn run(
             }
         }
         if let (Some(o), Some(c)) = (offer.as_ref(), cmd) {
+            if diff.is_none()
+                && (prompts::folded(&session, o, c, r, t)
+                    || singles::folded(&session, o, prev, c, r, t)
+                    || main && receipts::legend(&session, prev, c, r, t)
+                    || main && receipts::settled(&session, prev, c, r, t))
+                && state.diff(c.i(), &session).is_none()
+            {
+                folded_commands.push(c.source.clone());
+                cursor.next();
+                continue;
+            }
             if c.kind() == "confirmOptional"
                 && c.accepted == Some(true)
                 && c.seat == o.actor
@@ -1043,6 +1131,7 @@ pub fn run(
         } else {
             None
         };
+        let mut order_source = None;
         let input = if let Some((choice, _)) = &decline {
             Some(choice.clone())
         } else if matches!(q.phase, SessionPhase::Combat) {
@@ -1052,9 +1141,57 @@ pub fn run(
                 cursor.next()
             }
             result
+        } else if extra_cost.is_none()
+            && let Some((choice, i)) = payments::extra(offer, steps, cursor.pos, r, t)
+            && state.unchanged(prev.i(), steps[i - 1].i())
+        {
+            extra_cost = Some(i);
+            order_source = Some(i);
+            Some(choice)
+        } else if let Some(c) = cmd
+            && c.kind() == "activateAbility"
+            && c.seat == offer.actor
+            && c.card.is_some()
+            && offer
+                .options
+                .iter()
+                .any(|p| p.kind == 0x260 && p.subject == c.card && p.target.is_some())
+            && let Some(next) = steps.get(cursor.pos + 1)
+            && next.kind() == "chooseTargets"
+        {
+            receipts::banish(offer, c, next, r, t).inspect(|_| {
+                folded_commands.push(next.source.clone());
+                cursor.next();
+                cursor.next();
+            })
+        } else if let Some(c) = cmd
+            && let Some(choice) = receipts::show_off(offer, prev, c, r, t)
+        {
+            cursor.next();
+            Some(choice)
+        } else if let Some(c) = cmd
+            && let Some(choice) = prompts::choose(&session, offer, c, r, t)
+        {
+            cursor.next();
+            Some(choice)
+        } else if matches!(q.phase, SessionPhase::TriggerOrder) {
+            order
+                .choose(offer, &mut cursor, steps, r, t)
+                .map(|(choice, i)| {
+                    order_source = Some(i);
+                    choice
+                })
+        } else if let Some(c) = cmd
+            && triggers::handles(offer, c)
+        {
+            triggers::choose(&session, q, offer, c, &mut cursor, r, t)
         } else {
             match cmd {
-                Some(c) => cursor.choose(offer, c),
+                Some(c) => cursor.choose(
+                    offer,
+                    c,
+                    receipts::activation(&session, c, steps.get(from + 1)),
+                ),
                 None if !main => offer.kind(0x204).or_else(|| offer.forced()),
                 _ => None,
             }
@@ -1075,7 +1212,9 @@ pub fn run(
             };
             bail!("no evidenced action")
         };
-        let source = if auto_combat
+        let source = if let Some(i) = order_source {
+            &steps[i]
+        } else if auto_combat
             || cursor.pos == from
                 && !main
                 && matches!(input,SessionInput::Option(n) if matches!(offer.options[n as usize].kind,0x204|0x223|0x261))

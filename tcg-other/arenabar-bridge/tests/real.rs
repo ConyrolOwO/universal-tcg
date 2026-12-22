@@ -209,3 +209,163 @@ fn explicit_archive_smoke() -> Result<()> {
     fs::remove_dir_all(root)?;
     result
 }
+
+// 仅在明确配置 Wave 1 包及官方归档时启用。通过原命令与整局成功分开断言。
+fn wave_case(root: &Path, series: &str) -> Result<Vec<Value>> {
+    let out = root.join(series);
+    run(
+        &[
+            "convert",
+            "--series",
+            series,
+            "--allow-banned",
+            "--export-snapshots",
+            "--out-dir",
+        ],
+        Some(&out),
+    )?;
+    let records = fs::read_to_string(out.join("report.jsonl"))?
+        .lines()
+        .map(serde_json::from_str)
+        .collect::<Result<Vec<Value>, _>>()?;
+    ensure!(
+        records
+            .first()
+            .is_some_and(|x| x["series"] == series && x["slot"] == "G01"),
+        "missing {series}"
+    );
+    Ok(records)
+}
+
+fn check_wave(root: &Path) -> Result<()> {
+    // RB-BRIDGE-001..018、RB-OURS-001..003。要求真的经过原命令，单纯多走几步不能通过。
+    for (series, command) in [
+        ("M00043", 10),
+        ("M00054", 10),
+        ("M00090", 10),
+        ("M04677", 11),
+        ("M05331", 13),
+        ("M00907", 13),
+        ("M09964", 19),
+        ("M12700", 19),
+        ("M03840", 13),
+        ("M00732", 20),
+        ("M00598", 36),
+        ("M02481", 18),
+        ("M06792", 43),
+        ("M08710", 49),
+        ("M09735", 40),
+        ("M03330", 24),
+        ("M00757", 36),
+        ("M02188", 39),
+        ("M02165", 22),
+        ("M15562", 18),
+        ("M05632", 10),
+        ("M09053", 10),
+        ("M06043", 17),
+        ("M06003", 18),
+        ("M00993", 101),
+        ("M00183", 24),
+        ("M01026", 19),
+        ("M01000", 21),
+        ("M00739", 19),
+        ("M10471", 19),
+        ("M11134", 19),
+        ("M01168", 14),
+        ("M03588", 14),
+        ("M06310", 20),
+        ("M00023", 21),
+        ("M00007", 46),
+        ("M00057", 24),
+        ("M00225", 31),
+        ("M04148", 19),
+        ("M00168", 19),
+        ("M04830", 16),
+        ("M05343", 16),
+        ("M14641", 47),
+    ] {
+        let rows = wave_case(root, series)?;
+        let r = &rows[0];
+        let at = r["diagnostic"]["source_intent"]["end_index"].as_u64();
+        ensure!(
+            r["status"]
+                .as_str()
+                .is_some_and(|v| v.starts_with("converted_"))
+                || at.is_some_and(|i| i > command),
+            "{series} did not pass command {command}: {at:?}"
+        );
+        eprintln!("{series}/G01 passed command {command}");
+    }
+    for (series, status) in [
+        ("M14778", "converted_played_exact"),
+        ("M06558", "converted_conceded_exact"),
+        ("M02111", "converted_conceded_exact"),
+        ("M12553", "converted_conceded_exact"),
+        ("M02904", "converted_conceded_exact"),
+        ("M14062", "converted_conceded_exact"),
+        ("M11893", "converted_conceded_exact"),
+    ] {
+        let rows = wave_case(root, series)?;
+        ensure!(rows[0]["status"] == status, "{series} unexpected terminal");
+        for child in ["games", "snapshots"] {
+            let report: Value =
+                serde_json::from_slice(&run(&["inspect"], Some(&root.join(series).join(child)))?)?;
+            ensure!(
+                report["passed"].as_u64().unwrap_or(0) > 0,
+                "{series} missing {child}"
+            );
+        }
+        eprintln!("{series}/G01 {status} verified");
+    }
+    // 拒付成链、提前锁定、迟选玩家、错误免除装配费、先付后问均不能以补选放行。
+    for (series, cmd, reason) in [
+        ("M02747", 13, "chooseTargets / TriggerTarget"),
+        ("M10676", 13, "chooseTargets / TriggerTarget"),
+        ("M00728", 17, "chooseTargets / TriggerObjectFee"),
+        ("M00486", 13, "confirmPromptChoice / TriggerOpponent"),
+        ("M01192", 13, "confirmPromptChoice / TriggerOpponent"),
+        ("M13860", 22, "passReactionFocus: scores+units"),
+        ("M10382", 18, "chooseTargets / SpellRepeat"),
+    ] {
+        let rows = wave_case(root, series)?;
+        ensure!(
+            rows[0]["reason"] == reason
+                && rows[0]["diagnostic"]["source_intent"]["end_index"] == cmd,
+            "{series} changed rejection"
+        );
+        eprintln!("{series}/G01 rejected command {cmd}");
+    }
+    for (series, count) in [("M03052", 2), ("M11494", 1)] {
+        let rows = wave_case(root, series)?;
+        ensure!(
+            rows.iter()
+                .take(count)
+                .filter(|x| x["status"] == "failed_setup"
+                    && x["reason"] == "illegal_deck"
+                    && x["verified_steps"] == 0)
+                .count()
+                == count,
+            "{series} illegal deck"
+        );
+        eprintln!("{series} {count} illegal deck(s) rejected");
+    }
+    Ok(())
+}
+
+#[test]
+fn wave_one_real_regressions() -> Result<()> {
+    if env::var_os("ARENABAR_WAVE1").as_deref() != Some(std::ffi::OsStr::new("1")) {
+        return Ok(());
+    }
+    let parent = env::temp_dir().canonicalize()?;
+    let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    let root = parent.join(format!("arenabar-wave1-{}-{nonce}", process::id()));
+    fs::create_dir(&root)?;
+    let result = check_wave(&root);
+    ensure!(
+        root.canonicalize()? == root && root.parent() == Some(parent.as_path()),
+        "temporary path changed"
+    );
+    fs::remove_dir_all(root)?;
+    result
+}

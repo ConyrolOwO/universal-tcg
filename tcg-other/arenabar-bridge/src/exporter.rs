@@ -37,7 +37,13 @@ fn atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 /// 只用目录项或已校验的索引键定位文件，绝不跟随回放 JSON 中提供的路径。
-fn verify_snapshots(dir: &Path, key: &str, game: &Replay, pack: &PackView<'_>) -> Result<()> {
+fn verify_snapshots(
+    dir: &Path,
+    key: &str,
+    game: &Replay,
+    pack: &PackView<'_>,
+    projection: checkpoint::ReplayProjection,
+) -> Result<()> {
     let bytes = fs::read(dir.join(format!("{key}.json")))?;
     let index: Vec<Value> = serde_json::from_slice(&bytes)?;
     ensure!(
@@ -62,7 +68,7 @@ fn verify_snapshots(dir: &Path, key: &str, game: &Replay, pack: &PackView<'_>) -
             digest(&bytes) == frame["sha256"],
             "snapshot digest mismatch"
         );
-        checkpoint::restore(pack, &bytes)?;
+        checkpoint::restore_with_projection(pack, &bytes, projection)?;
     }
     Ok(())
 }
@@ -83,7 +89,7 @@ pub fn inspect(
             );
         }
         let game = Replay::read(&bytes)?;
-        let result = driver::verify(pack, sha, &game, step)?;
+        let (result, projection) = driver::inspect_replay(pack, sha, &game, step)?;
         if step.is_none()
             && game.verification.snapshot_index_sha256.is_some()
             && let Some(games) = file.parent()
@@ -98,7 +104,13 @@ pub fn inspect(
                 key == format!("{}_{}", game.series, game.slot),
                 "game key mismatch"
             );
-            verify_snapshots(&games.with_file_name("snapshots"), key, &game, pack)?;
+            verify_snapshots(
+                &games.with_file_name("snapshots"),
+                key,
+                &game,
+                pack,
+                projection,
+            )?;
         }
         Ok(result)
     };
@@ -165,7 +177,13 @@ impl Batch {
             }
         }
         if self.snapshots {
-            verify_snapshots(&self.root.join("snapshots"), &key, &game, &assets.pack)?;
+            verify_snapshots(
+                &self.root.join("snapshots"),
+                &key,
+                &game,
+                &assets.pack,
+                checkpoint::ReplayProjection::Explicit,
+            )?;
         }
         Ok(game)
     }
@@ -243,7 +261,11 @@ impl Batch {
         }
         if self.snapshots {
             for f in frames {
-                checkpoint::restore(&assets.pack, &f.bytes)?;
+                checkpoint::restore_with_projection(
+                    &assets.pack,
+                    &f.bytes,
+                    checkpoint::ReplayProjection::Explicit,
+                )?;
                 let file = format!("{key}_{}.rbck", f.step);
                 atomic(&self.root.join("snapshots").join(&file), &f.bytes)?;
             }

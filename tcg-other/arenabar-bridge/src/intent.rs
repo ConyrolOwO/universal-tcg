@@ -8,6 +8,7 @@ use tcg_core::{EntityId, SeatId};
 use tcg_riftbound::{duel::RiftboundSession, setup::SeatZone};
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[cfg_attr(test, derive(Default))]
 pub struct Source {
     pub source_command_id: String,
     pub source_event_seq_range: [usize; 2],
@@ -15,6 +16,7 @@ pub struct Source {
     pub command_index: usize,
 }
 #[derive(Clone, Debug, Serialize)]
+#[cfg_attr(test, derive(Default))]
 pub struct Intent {
     pub source: Source,
     pub seat: u8,
@@ -38,6 +40,14 @@ pub struct Intent {
     pub continuation: Option<Source>,
     pub damage: Vec<(Option<u16>, u16)>,
     pub order: Vec<Option<u16>>,
+    #[serde(skip)]
+    pub revealed: Option<u16>,
+    #[serde(skip)]
+    pub frame_card: Option<u16>,
+    #[serde(skip)]
+    pub frame_target: Option<u16>,
+    #[serde(skip)]
+    pub reveal: Option<Vec<u16>>,
 }
 impl Intent {
     pub fn kind(&self) -> &str {
@@ -231,7 +241,7 @@ pub fn fold(
         } else {
             None
         };
-        let targets: Vec<_> = list(
+        let mut targets: Vec<_> = list(
             &p[if kind == "moveUnit" {
                 "cardInstanceIds"
             } else {
@@ -283,6 +293,23 @@ pub fn fold(
             gains.extend(list(&cost["autoGainCards"]).iter().map(entity));
             recycle.extend(list(&cost["reclaimedRuneIds"]).iter().map(entity));
         }
+        if kind == "chooseTargets"
+            && span.iter().any(|e| {
+                e["type"] == "costPaid"
+                    && e["payload"]["purpose"] == "spellShield"
+                    && e["payload"]["playerId"] == c["issuedBy"]
+            })
+        {
+            for e in span.iter().filter(|e| {
+                e["type"] == "runeReclaimed" && e["payload"]["playerId"] == c["issuedBy"]
+            }) {
+                for id in list(&e["payload"]["cardInstanceIds"]).iter().map(entity) {
+                    if !recycle.contains(&id) {
+                        recycle.push(id);
+                    }
+                }
+            }
+        }
         let accepted = p["accepted"]
             .as_bool()
             .or_else(|| p["acceptedKeys"].as_array().map(|a| !a.is_empty()));
@@ -295,9 +322,25 @@ pub fn fold(
                 )
             })
             .collect();
+        let trigger_order =
+            kind == "confirmOrder" && span.iter().any(|e| e["type"] == "triggerOrderingConfirmed");
+        let ordering = trigger_order
+            .then(|| {
+                events[..start]
+                    .iter()
+                    .rev()
+                    .find(|e| e["type"] == "triggerOrderingOpened")
+            })
+            .flatten();
         let order = list(&p["orderedIds"])
             .iter()
             .map(|id| {
+                if trigger_order {
+                    let trigger = list(&ordering?["payload"]["triggers"])
+                        .iter()
+                        .find(|v| v["id"] == *id)?;
+                    return entity(trigger_source(trigger, &events[..start])?);
+                }
                 let id = id.as_str()?;
                 entities
                     .iter()
@@ -456,7 +499,54 @@ pub fn fold(
             prev.continuation = Some(source);
             continue;
         }
+        let mut reveals = span
+            .iter()
+            .filter(|e| e["type"] == "cardsRevealed" && e["commandId"] == id);
+        let revealed = reveals
+            .next()
+            .and_then(|e| match list(&e["payload"]["cardInstanceIds"]) {
+                [one] if reveals.next().is_none() => entity(one),
+                _ => None,
+            });
+        // frameId 只在源记录内关联，不能把界面对象当作本局物理实体。
+        let frame = if kind == "chooseTargets" && p["frameId"].is_string() {
+            events[..start]
+                .iter()
+                .rev()
+                .find(|e| {
+                    e["type"] == "pausedFramePushed"
+                        && e["payload"]["frame"]["frameId"] == p["frameId"]
+                })
+                .map(|e| &e["payload"]["frame"])
+        } else {
+            None
+        };
+        // CR 426.3。界面选择的是链项，原生候选投影为该项的实体。
+        if let [None] = targets[..]
+            && let Some(f) = frame
+        {
+            targets[0] = chain_target(c, f, &events[..start], span).and_then(entity);
+        }
         steps.push(Intent {
+            reveal: (matches!(kind, "chooseTargets" | "passReactionFocus") && targets.is_empty())
+                .then(|| {
+                    span.iter()
+                        .filter(|e| {
+                            e["type"] == "pausedFramePushed"
+                                && e["payload"]["frame"]["displayVisibility"] == "reveal"
+                        })
+                        .find_map(|e| {
+                            e["payload"]["frame"]["displaySet"]
+                                .as_array()?
+                                .iter()
+                                .map(entity)
+                                .collect::<Option<Vec<_>>>()
+                        })
+                })
+                .flatten(),
+            revealed,
+            frame_card: frame.and_then(|f| entity(&f["resume"]["sourceCardId"])),
+            frame_target: frame.and_then(|f| entity(&f["pendingCommandPayload"]["shieldTargetId"])),
             base_spawn,
             declined_no_effect,
             flow_cast,
@@ -497,7 +587,7 @@ pub fn fold(
     for idx in 2..steps.len() {
         let (prefix, right) = steps.split_at_mut(idx);
         let current = &right[0];
-        if current.kind() != "chooseTargets"
+        if !matches!(current.kind(), "chooseTargets" | "confirmExtraCost")
             || (current.tap == 0 && current.recycle.is_empty() && current.gains.is_empty())
         {
             continue;
@@ -541,4 +631,117 @@ pub fn fold(
         winner,
         scores,
     })
+}
+
+fn chain_target<'a>(
+    c: &Value,
+    frame: &Value,
+    before: &'a [Value],
+    span: &[Value],
+) -> Option<&'a Value> {
+    let p = &c["payload"];
+    let item = p["targetIds"][0].as_str()?;
+    let chain = frame["resume"]["chainId"].as_str()?;
+    let card = frame["resume"]["sourceCardId"].as_str()?;
+    let open = &before
+        .iter()
+        .rev()
+        .find(|e| e["type"] == "resolutionChainOpened" && e["payload"]["chainId"] == chain)?["payload"];
+    let spell = &open["sourceAbilityRef"]["cardInstanceId"];
+    if open["itemKind"] != "spell"
+        || open["itemId"] != item
+        || !spell.is_string()
+        || !list(&frame["candidateSet"]).contains(&p["targetIds"][0])
+        || frame["operatingPlayerId"] != c["issuedBy"]
+        || before
+            .iter()
+            .any(|e| e["type"] == "resolutionItemSettled" && e["payload"]["itemId"] == item)
+        || !before.iter().any(|e| {
+            e["type"] == "resolutionItemConfirmed"
+                && e["payload"]["itemId"] == item
+                && e["payload"]["chainId"] == chain
+        })
+        || !span.iter().any(|e| {
+            e["type"] == "targetsChosen"
+                && e["commandId"] == c["commandId"]
+                && e["payload"]["frameId"] == p["frameId"]
+                && e["payload"]["by"] == c["issuedBy"]
+                && e["payload"]["targetIds"] == p["targetIds"]
+        })
+    {
+        return None;
+    }
+    span.iter()
+        .any(|e| {
+            let d = &e["payload"];
+            e["type"] == "effectResolved"
+                && e["commandId"] == c["commandId"]
+                && d["chainId"] == chain
+                && d["sourceAbilityRef"]["cardInstanceId"] == card
+                && matches!(list(&d["targetIds"]),[v] if v==spell)
+        })
+        .then_some(spell)
+}
+
+// 有些授予的能力在外部按宿主登记，原生按提供能力的装备登记。
+// 仅在物理宿主、能力序号、授予来源与最近贴附记录完全一致时转换。
+fn trigger_source<'a>(trigger: &'a Value, before: &[Value]) -> Option<&'a Value> {
+    let host = &trigger["sourceCardId"];
+    let card = &trigger["triggerContext"]["lastKnownCard"];
+    let index = trigger["abilityIndex"].as_u64()? as usize;
+    let ability = &card["abilities"][index];
+    if ability["sourceType"] != "equipment" {
+        return Some(host);
+    }
+    let donor = &ability["sourceCardId"];
+    let last = before.iter().rev().find(|e| {
+        matches!(
+            e["type"].as_str(),
+            Some("equipmentAttached" | "equipmentDetached")
+        ) && e["payload"]["equipmentCardId"] == *donor
+    })?;
+    (card["id"] == *host
+        && host.is_string()
+        && donor.is_string()
+        && last["type"] == "equipmentAttached"
+        && last["payload"]["targetUnitId"] == *host
+        && last["payload"]["playerId"] == trigger["ownerId"])
+        .then_some(donor)
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn rb_bridge_007_granted_trigger_uses_the_attached_source() {
+        let trigger = json!({"abilityIndex":0,"ownerId":"A","sourceCardId":"unit","triggerContext":{"lastKnownCard":{"id":"unit","abilities":[{"sourceType":"equipment","sourceCardId":"gear"}]}}});
+        let before = [
+            json!({"type":"equipmentAttached","payload":{"playerId":"A","equipmentCardId":"gear","targetUnitId":"unit"}}),
+            json!({"type":"equipmentDetached","payload":{"equipmentCardId":"gear"}}),
+        ];
+        assert_eq!(trigger_source(&trigger, &before[..1]), Some(&json!("gear")));
+        assert!(trigger_source(&trigger, &before).is_none());
+    }
+
+    #[test]
+    fn rb_bridge_003_counter_requires_confirmed_item_and_same_spell() {
+        let c = json!({"commandId":"c","issuedBy":"a","payload":{"frameId":"f","targetIds":["i"]}});
+        let frame = json!({"candidateSet":["i"],"operatingPlayerId":"a","resume":{"chainId":"k","sourceCardId":"counter"}});
+        let mut before = vec![
+            json!({"type":"resolutionChainOpened","payload":{"chainId":"k","itemKind":"spell","itemId":"i","sourceAbilityRef":{"cardInstanceId":"spell"}}}),
+            json!({"type":"resolutionItemConfirmed","payload":{"chainId":"k","itemId":"i"}}),
+        ];
+        let span = [
+            json!({"type":"targetsChosen","commandId":"c","payload":{"frameId":"f","by":"a","targetIds":["i"]}}),
+            json!({"type":"effectResolved","commandId":"c","payload":{"chainId":"k","sourceAbilityRef":{"cardInstanceId":"counter"},"targetIds":["spell"]}}),
+        ];
+        assert_eq!(
+            chain_target(&c, &frame, &before, &span),
+            Some(&json!("spell"))
+        );
+        assert!(chain_target(&c, &frame, &before[..1], &span).is_none());
+        before.push(json!({"type":"resolutionItemSettled","payload":{"itemId":"i"}}));
+        assert!(chain_target(&c, &frame, &before, &span).is_none());
+    }
 }
