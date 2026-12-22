@@ -114,32 +114,22 @@ effects:
           kind: actor
   usage_limit: null
   body:
-  - op: branch
-    condition:
-      kind: compare
-      comparison:
-        kind: greater_or_equal
-      left:
-        kind: count
-        entities:
-          kind: target
-          bind: target
-      right:
-        kind: constant
-        value: 1
-    then:
+  - op: for_each
+    entities: {kind: target, bind: target}
+    bind: unit
+    body:
     - op: emit_intent
       intent:
         kind: add_counters
         targets:
-          kind: target
-          bind: target
+          kind: entities
+          entities:
+          - {kind: register, name: unit}
         counter: buff
         amount:
           kind: constant
           value: 1
       bind: null
-    else: []
 - kind: activated
   id: rules-battlefield-to-base
   active_zones:
@@ -209,36 +199,24 @@ effects:
           kind: actor
   usage_limit: null
   body:
-  - op: branch
-    condition:
-      kind: compare
-      comparison:
-        kind: greater_or_equal
-      left:
-        kind: count
-        entities:
-          kind: target
-          bind: target
-      right:
-        kind: constant
-        value: 1
-    then:
+  - op: for_each
+    entities: {kind: target, bind: target}
+    bind: unit
+    body:
     - op: emit_intent
       intent:
         kind: move
         cards:
-          kind: target
-          bind: target
+          kind: entities
+          entities:
+          - {kind: register, name: unit}
         to:
           kind: owned
           zone: base
           owner:
             kind: controller
-            entity:
-              kind: target
-              bind: target
+            entity: {kind: register, name: unit}
         position: null
         reason: relocate
         preserve_orientation: true
       bind: null
-    else: []
