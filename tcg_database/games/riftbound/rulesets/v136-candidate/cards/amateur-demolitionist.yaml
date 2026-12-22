@@ -1,0 +1,15 @@
+card: riftbound:amateur-demolitionist
+effects:
+  - kind: triggered
+    id: rules-bombs
+    active_zones: [base, battlefield]
+    event: {event: play_card, subject: {kind: entity, entity: {kind: self}}}
+    body:
+      - op: emit_intent
+        intent:
+          kind: queue_token_plays
+          player: {kind: actor}
+          token_card: riftbound:bomb
+          count: {kind: constant, value: 1}
+          destination: {kind: zone_kind, zone: battlefield}
+          ready: true

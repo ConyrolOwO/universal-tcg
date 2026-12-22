@@ -87,7 +87,7 @@ mod tests {
     }
 
     #[test]
-    fn riftbound_declarative_tables_validate_all_919_cards_and_reject_unknowns() {
+    fn riftbound_declarative_tables_validate_all_candidate_cards_and_reject_unknowns() {
         let root = database_root();
         let dict = parse_schema_dict(
             &fs::read_to_string(root.join("games/riftbound/rulesets/schema-dict.yaml")).unwrap(),
@@ -109,14 +109,14 @@ mod tests {
         let mut behaviors =
             load_card_behaviors_dir(&root.join("games/riftbound/rulesets/v136-candidate/cards"))
                 .unwrap();
-        assert_eq!(behaviors.len(), 919);
+        assert_eq!(behaviors.len(), 952);
 
         let mut dict_with_cards = dict;
         dict_with_cards.cards.extend(behaviors.keys().cloned());
         let vocab = build_vocab(&dict_with_cards, None);
 
         let sigs = extract_all_signatures(None, &vocab, &ie, &dops, &behaviors, true).unwrap();
-        assert_eq!(sigs.len(), 919);
+        assert_eq!(sigs.len(), behaviors.len());
         assert!(sigs.iter().any(|s| s.has_escape_hatch));
 
         // 硬规则验证：未登记的 dialect_op 必须立即报错，不得静默忽略

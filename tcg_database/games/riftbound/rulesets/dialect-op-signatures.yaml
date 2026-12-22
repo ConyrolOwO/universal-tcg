@@ -1,5 +1,5 @@
 # Riftbound 逃生舱（dialect_op）抽象端口签名小表（V7 阶段 1A.1）
-# 覆盖 rulesets/riftbound/v136-candidate/cards/ 全部 919 张卡与 schema-dict.yaml 中的全部 37 个 dialect_op。
+# 覆盖 rulesets/riftbound/v136-candidate/cards/ 全部 952 张卡与 schema-dict.yaml 中的全部 38 个 dialect_op。
 # 硬约束：导出器遇到任何未在本表登记的 dialect_op 立即报错退出，严禁静默忽略。
 game_id: riftbound
 schema_version: 1
@@ -484,6 +484,14 @@ dialect_ops:
       - card_types: [spell]
         zone_from: [deck]
         zone_to: [hand]
+
+  grant_next_unit_ending_discount:
+    summary: 减免本回合打出的下一个单位的费用，并让该单位在回合结束时触发摧毁自身的技能
+    produces:
+      - events: [scheduled_ending_ability]
+        card_types: [unit]
+        controller: own
+        timing: delayed
 
   schedule_ending_ability:
     summary: 为自身预约本回合结束步骤的延迟触发事件 scheduled_ending_ability

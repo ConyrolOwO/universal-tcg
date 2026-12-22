@@ -1,0 +1,15 @@
+card: riftbound:clairvoyance
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: named, timing: reaction}
+    cost_override: {kind: base}
+    duration: {kind: static}
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: emit_intent
+        intent: {kind: inspect_reorder, player: {kind: actor}, zone: {kind: owned, zone: deck, owner: {kind: actor}}, max_count: 5}
+      - op: emit_intent
+        intent: {kind: draw, player: {kind: actor}, count: {kind: constant, value: 2}}

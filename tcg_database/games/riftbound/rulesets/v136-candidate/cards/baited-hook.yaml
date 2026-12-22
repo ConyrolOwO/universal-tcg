@@ -1,0 +1,80 @@
+card: riftbound:baited-hook
+effects:
+  - kind: activated
+    id: rules-inspect
+    active_zones: [base, battlefield]
+    timing: {kind: named, timing: own_main_priority}
+    cost:
+      stages:
+        - payments:
+            - {kind: resource, resource: energy, amount: &one {kind: constant, value: 1}}
+            - {kind: resource, resource: power_order, amount: *one}
+            - {kind: object, action: {kind: exhaust}, candidates: {kind: entity, entity: {kind: self}}, count: [1, 1]}
+    condition: {kind: matches, entity: {kind: self}, filter: {kind: controlled_by, player: {kind: actor}}}
+    targets:
+      - bind: victim
+        count: [1, 1]
+        item_filter:
+          kind: all
+          filters:
+            - {kind: card_type, card_type: unit}
+            - {kind: controlled_by, player: {kind: actor}}
+            - {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+    body:
+      - op: emit_intent
+        intent: {kind: destroy, cards: {kind: target, bind: victim}}
+        bind: killed
+      - op: bind
+        bind: looked
+        value: {kind: entity_set, value: {kind: zone_prefix, zone: {kind: owned, zone: deck, owner: {kind: actor}}, count: 5}}
+      - op: emit_intent
+        intent: {kind: reveal, cards: &looked {kind: register, name: looked}, audience: {kind: players, players: [{kind: actor}]}}
+      - op: branch
+        condition:
+          kind: all
+          conditions:
+            - {kind: compare, comparison: {kind: equal}, left: {kind: outcome_actual_count, outcome: killed}, right: *one}
+            - kind: compare
+              comparison: {kind: greater}
+              left:
+                kind: count
+                entities:
+                  kind: filtered
+                  entities: *looked
+                  filter: &eligible
+                    kind: all
+                    filters:
+                      - {kind: card_type, card_type: unit}
+                      - kind: compare
+                        comparison: {kind: less_or_equal}
+                        left: {kind: printed_stat, entity: {kind: current_target}, stat: might}
+                        right: {kind: add, left: {kind: outcome_lki_stat, outcome: killed, stat: might}, right: *one}
+              right: {kind: constant, value: 0}
+        then:
+          - op: select_cards
+            player: {kind: actor}
+            visibility: private_search
+            count: [0, 1]
+            filter: {kind: all, filters: [{kind: in_set, entities: *looked}, *eligible]}
+            bind: chosen
+          - op: for_each
+            entities: {kind: register, name: chosen}
+            bind: hit
+            body:
+              - op: emit_intent
+                intent: {kind: move_to_owner, cards: {kind: entities, entities: [&hit {kind: register, name: hit}]}, zone: banish}
+              - op: offer_play
+                player: {kind: actor}
+                optional: false
+                grant:
+                  origin_zones: [banish]
+                  target_filter: {kind: same_allocation, entity: *hit}
+                  timing: {kind: immediate}
+                  cost_override: {kind: free}
+                  duration: {kind: static}
+        else: []
+      - op: emit_intent
+        intent:
+          kind: move_to_owner
+          cards: {kind: filtered, entities: *looked, filter: {kind: zone_kind, zone: deck}}
+          zone: deck

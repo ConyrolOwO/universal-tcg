@@ -1,0 +1,59 @@
+card: riftbound:encore
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: inherit}
+    cost_override: {kind: base}
+    duration: {kind: static}
+  modes:
+    count: [2, 2]
+    distinct: true
+    options:
+      - id: damage
+        targets:
+          - bind: victim
+            count: [1, 1]
+            item_filter: &unit
+              kind: all
+              filters:
+                - {kind: card_type, card_type: unit}
+                - kind: any_of
+                  filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]
+        body:
+          - op: for_each
+            entities: {kind: target, bind: victim}
+            bind: unit
+            body:
+              - op: emit_intent
+                intent:
+                  kind: deal_damage
+                  target: {kind: entity, entity: {kind: register, name: unit}}
+                  amount: &two {kind: constant, value: 2}
+                  source: {kind: self}
+      - id: recruits
+        body:
+          - op: emit_intent
+            intent: {kind: play_unit_tokens, player: &actor {kind: actor}, token_card: riftbound:recruit, count: *two}
+      - id: strengthen
+        targets:
+          - {bind: boosted, count: [0, 2], item_filter: *unit}
+        body:
+          - op: emit_intent
+            intent:
+              kind: add_group_modifier
+              targets: {kind: target, bind: boosted}
+              layer: add_might
+              modifier: {kind: stat, stat: might, operation: {kind: add}, amount: {kind: constant, value: 1}}
+              duration: {kind: until_end_of_turn}
+      - id: look
+        body:
+          - op: emit_intent
+            intent:
+              kind: inspect_prefix
+              player: *actor
+              zone: {kind: owned, zone: deck, owner: *actor}
+              max_count: 2
+              selection: {kind: look_then_choose_one}
+              filter: {card_types: [], exclude_tokens: false, stat_bounds: []}
+              selected_to: {kind: owned, zone: hand, owner: *actor}
+              remainder: {kind: randomized_bottom}

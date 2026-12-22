@@ -1,0 +1,30 @@
+card: riftbound:pride-of-nazumah
+effects:
+  - kind: activated
+    id: rules-grant
+    active_zones: [legend]
+    timing: {kind: named, timing: own_main_priority}
+    cost:
+      stages:
+        - payments:
+            - {kind: resource, resource: energy, amount: {kind: constant, value: 1}}
+            - {kind: object, action: {kind: exhaust}, candidates: {kind: entity, entity: {kind: self}}, count: [1, 1]}
+    condition: {kind: matches, entity: {kind: self}, filter: {kind: orientation, orientation: ready}}
+    targets:
+      - bind: ally
+        count: [1, 1]
+        item_filter:
+          kind: all
+          filters:
+            - {kind: card_type, card_type: unit}
+            - {kind: controlled_by, player: {kind: actor}}
+            - kind: any_of
+              filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]
+    body:
+      - op: emit_intent
+        intent:
+          kind: add_group_modifier
+          targets: {kind: target, bind: ally}
+          layer: traits
+          modifier: {kind: add_trait, trait_id: assault_equals_shield}
+          duration: {kind: until_end_of_turn}

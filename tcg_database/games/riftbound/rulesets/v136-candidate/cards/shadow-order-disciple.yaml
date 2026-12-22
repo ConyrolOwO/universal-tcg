@@ -1,0 +1,24 @@
+card: riftbound:shadow-order-disciple
+effects:
+  - kind: triggered
+    id: rules-move
+    active_zones: [base, battlefield]
+    event: {event: move, subject: {kind: entity, entity: {kind: self}}}
+    optional: true
+    finalization_cost:
+      stages:
+        - payments:
+            - kind: object
+              action: {kind: move, destination: {kind: owned, zone: trash, owner: {kind: actor}}}
+              candidates:
+                kind: in_set
+                entities: {kind: zone_prefix, zone: {kind: owned, zone: deck, owner: {kind: actor}}, count: 1}
+              count: [1, 1]
+    body:
+      - op: emit_intent
+        intent:
+          kind: add_modifier
+          target: {kind: self}
+          layer: add_might
+          modifier: {kind: stat, stat: might, operation: {kind: add}, amount: {kind: constant, value: 1}}
+          duration: {kind: until_end_of_turn}

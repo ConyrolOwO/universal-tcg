@@ -1,0 +1,79 @@
+card: riftbound:safety-inspector
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: inherit}
+    cost_override: {kind: base}
+    duration: {kind: static}
+  repeat_costs:
+  - id: optional_experience
+    max_repetitions: 1
+    extra_resolutions: 0
+    extra_mode_selections: 0
+    cost:
+      stages:
+      - payments:
+        - {kind: resource, resource: experience, amount: {kind: constant, value: 3}}
+
+effects:
+  - kind: triggered
+    id: rules-each
+    active_zones: &board [base, battlefield]
+    event:
+      event: completed_play
+      subject: &source {kind: entity, entity: {kind: self}}
+      completed_play: {card_type: unit, required_facts: [no_experience_paid]}
+    body:
+      - op: branch
+        condition: {kind: is_active_player, player: {kind: actor}}
+        then:
+          - &caster
+            op: call_subroutine
+            name: lose-unit
+            args: [{kind: player, value: {kind: actor}}]
+          - &opponent
+            op: call_subroutine
+            name: lose-unit
+            args: [{kind: player, value: {kind: opponent, player: {kind: actor}}}]
+        else: [*opponent, *caster]
+  - kind: triggered
+    id: rules-opponent
+    active_zones: *board
+    event:
+      event: completed_play
+      subject: *source
+      completed_play: {card_type: unit, paid_components: [optional_experience]}
+    body: [*opponent]
+subroutines:
+- id: lose-unit
+  parameters: [{name: chooser, register_type: player}]
+  return_type: null
+  body:
+  - op: branch
+    condition:
+      kind: compare
+      comparison: {kind: greater}
+      left:
+        kind: count
+        entities:
+          kind: matching
+          filter: &unit
+            kind: all
+            filters:
+            - {kind: card_type, card_type: unit}
+            - {kind: controlled_by, player: &chooser {kind: input, name: chooser}}
+            - kind: any_of
+              filters:
+              - {kind: zone_kind, zone: base}
+              - {kind: zone_kind, zone: battlefield}
+      right: {kind: constant, value: 0}
+    then:
+    - op: select_cards
+      player: *chooser
+      filter: *unit
+      count: [1, 1]
+      visibility: public
+      bind: chosen
+    - op: emit_intent
+      intent: {kind: destroy_by, player: *chooser, cards: {kind: register, name: chosen}}
+    else: []

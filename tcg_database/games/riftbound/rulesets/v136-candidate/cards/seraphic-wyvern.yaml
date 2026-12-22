@@ -1,0 +1,7 @@
+card: riftbound:seraphic-wyvern
+static_abilities:
+  - id: rules-extra-channel
+    active_zones: [base, battlefield]
+    layer: resource_policy
+    filter: {kind: entity, entity: {kind: self}}
+    modifiers: [{kind: add_trait, trait_id: additional_exhausted_rune}]

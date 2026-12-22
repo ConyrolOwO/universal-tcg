@@ -1,0 +1,49 @@
+card: riftbound:void-rush
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: inherit}
+    cost_override: {kind: base}
+    duration: {kind: static}
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: bind
+        bind: shown
+        value: {kind: entity_set, value: {kind: zone_prefix, zone: {kind: owned, zone: deck, owner: {kind: actor}}, count: 2}}
+      - op: emit_intent
+        intent: {kind: reveal, cards: &shown {kind: register, name: shown}, audience: {kind: all}}
+      - op: branch
+        condition: {kind: compare, comparison: {kind: greater}, left: {kind: count, entities: *shown}, right: {kind: constant, value: 0}}
+        then:
+          - op: select_cards
+            player: {kind: actor}
+            filter: {kind: in_set, entities: *shown}
+            count: [0, 1]
+            visibility: public
+            bind: chosen
+          - op: for_each
+            entities: {kind: register, name: chosen}
+            bind: hit
+            body:
+              - op: emit_intent
+                intent: {kind: move_to_owner, cards: {kind: entities, entities: [&hit {kind: register, name: hit}]}, zone: banish}
+              - op: offer_play
+                player: {kind: actor}
+                optional: false
+                grant:
+                  origin_zones: [banish]
+                  target_filter: {kind: same_allocation, entity: *hit}
+                  timing: {kind: immediate}
+                  cost_override:
+                    kind: discount
+                    adjustments:
+                      - {resource: energy, amount: {kind: constant, value: 2}, floor: 0}
+                  duration: {kind: one_shot_immediate}
+          - op: emit_intent
+            intent:
+              kind: draw
+              player: {kind: actor}
+              count: {kind: count, entities: {kind: filtered, entities: *shown, filter: {kind: zone_kind, zone: deck}}}
+        else: []

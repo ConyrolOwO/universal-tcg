@@ -1,0 +1,33 @@
+card: riftbound:jhin-meticulous-killer
+play:
+  default:
+    origin_zones: [hand, champion]
+    timing: {kind: inherit}
+  alt_routes:
+    - id: paid_spell
+      origin_zones: [hand, champion, banish]
+      timing: {kind: inherit}
+      condition:
+        kind: compare
+        comparison: {kind: greater_or_equal}
+        left: {kind: player_metric, player: {kind: actor}, metric: turn_max_spell_energy}
+        right: {kind: constant, value: 4}
+      cost_override:
+        kind: alternative
+        cost:
+          stages:
+            - payments:
+                - {kind: resource, resource: power_mind, amount: {kind: constant, value: 1}}
+effects:
+  - kind: triggered
+    id: rules-vision
+    active_zones: [base, battlefield]
+    event:
+      event: completed_play
+      subject: {kind: entity, entity: {kind: self}}
+    body:
+      - op: emit_intent
+        intent:
+          kind: inspect_top
+          player: {kind: actor}
+          zone: {kind: owned, zone: deck, owner: {kind: actor}}

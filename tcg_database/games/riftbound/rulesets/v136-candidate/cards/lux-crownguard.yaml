@@ -1,0 +1,35 @@
+card: riftbound:lux-crownguard
+play:
+  default:
+    origin_zones: [hand, champion]
+    timing: {kind: inherit}
+effects:
+  - kind: activated
+    id: rules-0
+    active_zones: [base, battlefield]
+    timing: {kind: immediate_named, timing: resource_ability}
+    condition:
+      kind: matches
+      entity: {kind: self}
+      filter:
+        kind: all
+        filters:
+          - {kind: card_type, card_type: unit}
+          - {kind: controlled_by, player: {kind: actor}}
+          - &ready {kind: orientation, orientation: ready}
+    cost:
+      stages:
+      - payments:
+          - kind: object
+            action: {kind: exhaust}
+            candidates:
+              kind: all
+              filters:
+                - {kind: entity, entity: {kind: self}}
+                - *ready
+            count: [1, 1]
+          - kind: credit
+            player: {kind: actor}
+            resource: energy_spell
+            amount: {kind: constant, value: 2}
+    body: []

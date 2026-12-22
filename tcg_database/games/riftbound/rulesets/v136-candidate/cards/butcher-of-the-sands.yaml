@@ -1,0 +1,34 @@
+card: riftbound:butcher-of-the-sands
+effects:
+  - kind: activated
+    id: rules-0
+    active_zones: [legend]
+    timing: {kind: immediate_named, timing: resource_ability}
+    condition:
+      kind: matches
+      entity: {kind: self}
+      filter:
+        kind: all
+        filters:
+          - {kind: card_type, card_type: legend}
+          - {kind: controlled_by, player: {kind: actor}}
+          - &ready {kind: orientation, orientation: ready}
+    cost:
+      stages:
+      - payments:
+          - kind: object
+            action: {kind: exhaust}
+            candidates:
+              kind: all
+              filters:
+                - {kind: entity, entity: {kind: self}}
+                - *ready
+            count: [1, 1]
+          - kind: any_resource
+            resources: [power_body, power_calm, power_chaos, power_fury, power_mind, power_order]
+            amount: {kind: constant, value: 2}
+          - kind: credit
+            player: {kind: actor}
+            resource: energy_unit
+            amount: {kind: constant, value: 2}
+    body: []

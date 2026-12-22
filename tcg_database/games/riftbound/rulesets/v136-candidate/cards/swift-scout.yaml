@@ -1,0 +1,38 @@
+card: riftbound:swift-scout
+static_abilities:
+  - id: rules-hide-price
+    active_zones: [legend]
+    filter: &self {kind: entity, entity: {kind: self}}
+    layer: resource_policy
+    modifiers: [{kind: add_trait, trait_id: hide_for_energy}]
+effects:
+  - kind: activated
+    id: rules-return
+    active_zones: [legend]
+    timing: {kind: named, timing: own_main_priority}
+    condition: {kind: matches, entity: {kind: self}, filter: &ready {kind: orientation, orientation: ready}}
+    cost:
+      stages:
+        - payments:
+            - {kind: resource, resource: energy, amount: {kind: constant, value: 1}}
+            - kind: object
+              action: {kind: exhaust}
+              candidates: {kind: all, filters: [*self, *ready]}
+              count: [1, 1]
+    targets:
+      - bind: unit
+        count: [1, 1]
+        item_filter:
+          kind: all
+          filters:
+            - {kind: card_type, card_type: unit}
+            - {kind: owned_by, player: {kind: actor}}
+            - {kind: printed_list_contains, field: tags, item_field: name, value: Teemo}
+            - kind: any_of
+              filters:
+                - {kind: zone_kind, zone: base}
+                - {kind: zone_kind, zone: battlefield}
+                - {kind: in_zone, zone: {kind: owned, zone: champion, owner: {kind: actor}}}
+    body:
+      - op: emit_intent
+        intent: {kind: return_to_owner, cards: {kind: target, bind: unit}, zone: hand}

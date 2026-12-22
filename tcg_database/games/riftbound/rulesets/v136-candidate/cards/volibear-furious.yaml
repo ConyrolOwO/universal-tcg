@@ -1,0 +1,51 @@
+card: riftbound:volibear-furious
+effects:
+  - kind: triggered
+    id: rules-local-split
+    active_zones: [battlefield]
+    event: {event: attack, subject: {kind: entity, entity: {kind: self}}}
+    targets:
+      - bind: enemies
+        # CR 355.14, 715.3. This is the base limit, before Bonus Damage.
+        count: [0, 5]
+        item_filter:
+          kind: all
+          filters:
+            - {kind: card_type, card_type: unit}
+            - {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+            - {kind: in_zone, zone: {kind: entity_zone, entity: {kind: self}}}
+    body:
+      - op: branch
+        condition:
+          kind: compare
+          comparison: {kind: greater}
+          left: &size {kind: count, entities: &survivors {kind: target, bind: enemies}}
+          right: &zero {kind: constant, value: 0}
+        then:
+          - op: bind
+            bind: total
+            value:
+              kind: int
+              value:
+                kind: add
+                left: {kind: constant, value: 5}
+                right: {kind: counter, entity: {kind: self}, counter: local_damage_bonus}
+          - op: allocate_budget
+            player: {kind: actor}
+            candidates: *survivors
+            budget: &total {kind: register, name: total}
+            # CR 355.14.h. If the budget shrank, choose exactly that many
+            # recipients by assigning them 1 and the others 0.
+            min_each:
+              kind: if
+              condition: &short {kind: compare, comparison: {kind: greater}, left: *size, right: *total}
+              then: *zero
+              else: &one {kind: constant, value: 1}
+            max_each: {kind: if, condition: *short, then: *one, else: *total}
+            bind: split
+          - op: emit_intent
+            intent:
+              kind: deal_allocated_damage
+              allocation: {kind: register, name: split}
+              source: {kind: self}
+        else: []

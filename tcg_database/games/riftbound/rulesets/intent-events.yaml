@@ -3,7 +3,7 @@
 game_id: riftbound
 schema_version: 1
 
-# 61 个符文战场方言事件 -> 14 个跨游戏通用 EventClass + 规则级主体牌种不变量
+# 63 个符文战场方言事件 -> 14 个跨游戏通用 EventClass + 规则级主体牌种不变量
 events:
   # 1. Play（出牌 / 启动 / 宣告目标 / 暗置）
   play_card:
@@ -44,6 +44,9 @@ events:
   gear_dies:
     event_class: leave
     required_card_types: [gear]
+  unit_killed_by_spell:
+    event_class: leave
+    required_card_types: [unit]
   unit_killed:
     event_class: leave
     required_card_types: [unit]
@@ -163,6 +166,9 @@ events:
     event_class: counter
 
   # 13. Stat（战力阈值越过）
+  might_reduced:
+    event_class: stat
+    required_card_types: [unit]
   might_threshold_up:
     event_class: stat
     required_card_types: [unit]
@@ -189,35 +195,35 @@ events:
 # 全量 IR / VM 意图 -> 直接发射事件 (events) 与状态派生事件 (derived_events)
 intents:
   destroy:
-    events: [unit_dies, gear_dies, unit_killed, unit_deaths, board_departure, owned_card_banished]
-    derived_events: [might_threshold_up, might_ten_threshold_up, buff_spent, orientation_changed]
+    events: [unit_dies, gear_dies, unit_killed, unit_killed_by_spell, unit_deaths, board_departure, owned_card_banished]
+    derived_events: [might_threshold_up, might_ten_threshold_up, might_reduced, buff_spent, orientation_changed]
   destroy_by:
-    events: [unit_dies, gear_dies, unit_killed, unit_deaths, board_departure, owned_card_banished]
-    derived_events: [might_threshold_up, might_ten_threshold_up, buff_spent, orientation_changed]
+    events: [unit_dies, gear_dies, unit_killed, unit_killed_by_spell, unit_deaths, board_departure, owned_card_banished]
+    derived_events: [might_threshold_up, might_ten_threshold_up, might_reduced, buff_spent, orientation_changed]
   deal_damage:
     events: [unit_damaged]
-    derived_events: [unit_dies, gear_dies, unit_deaths, board_departure, owned_card_banished, might_threshold_up, might_ten_threshold_up, buff_spent, orientation_changed]
+    derived_events: [unit_killed_by_spell, unit_dies, gear_dies, unit_deaths, board_departure, owned_card_banished, might_threshold_up, might_ten_threshold_up, might_reduced, buff_spent, orientation_changed]
   deal_group_damage:
     events: [unit_damaged]
-    derived_events: [unit_dies, gear_dies, unit_deaths, board_departure, owned_card_banished, might_threshold_up, might_ten_threshold_up, buff_spent, orientation_changed]
+    derived_events: [unit_killed_by_spell, unit_dies, gear_dies, unit_deaths, board_departure, owned_card_banished, might_threshold_up, might_ten_threshold_up, might_reduced, buff_spent, orientation_changed]
   deal_allocated_damage:
     events: [unit_damaged]
-    derived_events: [unit_dies, gear_dies, unit_deaths, board_departure, owned_card_banished, might_threshold_up, might_ten_threshold_up, buff_spent, orientation_changed]
+    derived_events: [unit_killed_by_spell, unit_dies, gear_dies, unit_deaths, board_departure, owned_card_banished, might_threshold_up, might_ten_threshold_up, might_reduced, buff_spent, orientation_changed]
   deal_damage_batch:
     events: [unit_damaged]
-    derived_events: [unit_dies, gear_dies, unit_deaths, board_departure, owned_card_banished, might_threshold_up, might_ten_threshold_up, buff_spent, orientation_changed]
+    derived_events: [unit_killed_by_spell, unit_dies, gear_dies, unit_deaths, board_departure, owned_card_banished, might_threshold_up, might_ten_threshold_up, might_reduced, buff_spent, orientation_changed]
   return_to_owner:
     events: [board_departure, unit_returned_to_hand, owned_card_banished]
-    derived_events: [unit_dies, gear_dies, unit_deaths, might_threshold_up, might_ten_threshold_up]
+    derived_events: [unit_dies, gear_dies, unit_deaths, might_threshold_up, might_ten_threshold_up, might_reduced]
   move_to_owner:
     events: [board_departure, unit_returned_to_hand, owned_card_banished, rune_recycled]
-    derived_events: [unit_dies, gear_dies, unit_deaths, might_threshold_up, might_ten_threshold_up]
+    derived_events: [unit_dies, gear_dies, unit_deaths, might_threshold_up, might_ten_threshold_up, might_reduced]
   move:
     events: [move, immediate_move, battlefield_unit_departed, board_departure, unit_returned_to_hand, owned_card_banished]
-    derived_events: [unit_dies, gear_dies, unit_deaths, might_threshold_up, might_ten_threshold_up, showdown_began_here, combat_started_here, attack, defend, combat_role_alone, battlefield_defend]
+    derived_events: [unit_dies, gear_dies, unit_deaths, might_threshold_up, might_ten_threshold_up, might_reduced, showdown_began_here, combat_started_here, attack, defend, combat_role_alone, battlefield_defend]
   move_along_routes:
     events: [move, immediate_move, battlefield_unit_departed, board_departure, unit_returned_to_hand, owned_card_banished]
-    derived_events: [unit_dies, gear_dies, unit_deaths, might_threshold_up, might_ten_threshold_up, showdown_began_here, combat_started_here, attack, defend, combat_role_alone, battlefield_defend]
+    derived_events: [unit_dies, gear_dies, unit_deaths, might_threshold_up, might_ten_threshold_up, might_reduced, showdown_began_here, combat_started_here, attack, defend, combat_role_alone, battlefield_defend]
   move_prefix:
     events: []
     derived_events: []
@@ -250,37 +256,37 @@ intents:
     derived_events: []
   play_unit_tokens:
     events: [immediate_completed_play, completed_play_before_observers, play_card, completed_play, completed_play_after_observers, unit_copy_token_entered]
-    derived_events: [might_threshold_up, might_ten_threshold_up]
+    derived_events: [might_threshold_up, might_ten_threshold_up, might_reduced]
   queue_token_plays:
     events: [immediate_completed_play, completed_play_before_observers, play_card, completed_play, completed_play_after_observers, unit_copy_token_entered]
-    derived_events: [might_threshold_up, might_ten_threshold_up]
+    derived_events: [might_threshold_up, might_ten_threshold_up, might_reduced]
   queue_token_plays_in_kind:
     events: [immediate_completed_play, completed_play_before_observers, play_card, completed_play, completed_play_after_observers, unit_copy_token_entered]
-    derived_events: [might_threshold_up, might_ten_threshold_up]
+    derived_events: [might_threshold_up, might_ten_threshold_up, might_reduced]
   attach:
     events: [equipment_attached]
-    derived_events: [might_threshold_up, might_ten_threshold_up, unit_dies, unit_deaths, board_departure]
+    derived_events: [might_threshold_up, might_ten_threshold_up, might_reduced, unit_dies, unit_deaths, board_departure]
   detach:
     events: []
-    derived_events: [might_threshold_up, might_ten_threshold_up, unit_dies, unit_deaths, board_departure]
+    derived_events: [might_threshold_up, might_ten_threshold_up, might_reduced, unit_dies, unit_deaths, board_departure]
   add_modifier:
     events: []
-    derived_events: [might_threshold_up, might_ten_threshold_up, unit_dies, gear_dies, unit_deaths, board_departure, owned_card_banished, buff_spent, orientation_changed]
+    derived_events: [might_threshold_up, might_ten_threshold_up, might_reduced, unit_dies, gear_dies, unit_deaths, board_departure, owned_card_banished, buff_spent, orientation_changed]
   add_group_modifier:
     events: []
-    derived_events: [might_threshold_up, might_ten_threshold_up, unit_dies, gear_dies, unit_deaths, board_departure, owned_card_banished, buff_spent, orientation_changed]
+    derived_events: [might_threshold_up, might_ten_threshold_up, might_reduced, unit_dies, gear_dies, unit_deaths, board_departure, owned_card_banished, buff_spent, orientation_changed]
   grant_keywords:
     events: []
-    derived_events: [might_threshold_up, might_ten_threshold_up]
+    derived_events: [might_threshold_up, might_ten_threshold_up, might_reduced]
   change_keyword:
     events: []
-    derived_events: [might_threshold_up, might_ten_threshold_up]
+    derived_events: [might_threshold_up, might_ten_threshold_up, might_reduced]
   add_counters:
     events: [became_empowered]
-    derived_events: [buff_spent, might_threshold_up, might_ten_threshold_up]
+    derived_events: [buff_spent, might_threshold_up, might_ten_threshold_up, might_reduced]
   set_counter:
     events: [became_empowered, buff_spent]
-    derived_events: [might_threshold_up, might_ten_threshold_up]
+    derived_events: [might_threshold_up, might_ten_threshold_up, might_reduced]
   set_orientation:
     events: [orientation_changed, exhaust_three_allies]
     derived_events: []
@@ -310,7 +316,7 @@ intents:
     derived_events: []
   grant_play_modifier_until_turn_end:
     events: []
-    derived_events: [might_threshold_up, might_ten_threshold_up]
+    derived_events: [might_threshold_up, might_ten_threshold_up, might_reduced]
   win_game:
     events: []
     derived_events: []

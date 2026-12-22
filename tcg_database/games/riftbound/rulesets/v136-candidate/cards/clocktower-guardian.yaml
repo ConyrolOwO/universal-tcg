@@ -1,0 +1,36 @@
+card: riftbound:clocktower-guardian
+effects:
+  - kind: triggered
+    id: rules-play
+    active_zones: &board [base, battlefield]
+    event: {event: completed_play, subject: &self {kind: entity, entity: {kind: self}}, completed_play: {card_type: unit}}
+    body: &predict
+      - op: emit_intent
+        intent: {kind: inspect_reorder, player: {kind: actor}, zone: {kind: owned, zone: deck, owner: {kind: actor}}, max_count: 3}
+  - kind: triggered
+    id: rules-hold
+    active_zones: [battlefield]
+    event: {event: hold, subject: *self}
+    body: *predict
+  - kind: triggered
+    id: rules-deathknell
+    active_zones: *board
+    event: {event: unit_dies, subject: *self}
+    capture: source_last_known
+    keyword: Deathknell
+    body:
+      - op: for_each
+        entities: {kind: zone_prefix, zone: {kind: owned, zone: deck, owner: {kind: actor}}, count: 1}
+        bind: top
+        body:
+          - op: emit_intent
+            intent: {kind: move_to_owner, cards: {kind: entities, entities: [&top {kind: register, name: top}]}, zone: banish}
+          - op: offer_play
+            player: {kind: actor}
+            optional: true
+            grant:
+              origin_zones: [banish]
+              target_filter: {kind: same_allocation, entity: *top}
+              timing: {kind: immediate}
+              cost_override: {kind: waive_base, resource: energy}
+              duration: {kind: one_shot_immediate}

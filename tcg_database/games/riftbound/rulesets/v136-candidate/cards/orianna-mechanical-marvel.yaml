@@ -1,0 +1,19 @@
+card: riftbound:orianna-mechanical-marvel
+static_abilities:
+  - id: rules-optional-gear-discount
+    active_zones: [battlefield]
+    layer: optional_play_cost
+    filter: {kind: card_type, card_type: gear}
+    condition:
+      kind: matches
+      entity: {kind: self}
+      filter: {kind: controlled_by, player: {kind: actor}}
+    modifiers:
+      - kind: play_cost_discount
+        adjustment: {resource: energy, amount: {kind: constant, value: 1}, floor: 0}
+        active_turn_only: false
+        first_matching_play_each_turn: true
+      - kind: play_cost_discount
+        adjustment: {resource: power_wild, amount: {kind: constant, value: 1}, floor: 0}
+        active_turn_only: false
+        first_matching_play_each_turn: true

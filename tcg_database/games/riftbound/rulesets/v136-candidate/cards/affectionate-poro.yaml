@@ -1,0 +1,14 @@
+card: riftbound:affectionate-poro
+effects:
+  - kind: triggered
+    id: rules-undamaged
+    active_zones: [base, battlefield]
+    event:
+      event: combat_member_end
+      subject: {kind: entity, entity: {kind: self}}
+      condition:
+        kind: not
+        value: {kind: entity_event_this_turn, entity: {kind: self}, event: unit_damaged}
+    body:
+      - op: emit_intent
+        intent: {kind: draw, player: {kind: actor}, count: {kind: constant, value: 1}}

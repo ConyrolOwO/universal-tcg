@@ -1,0 +1,20 @@
+card: riftbound:brynhir-thundersong
+play:
+  default:
+    origin_zones: [hand, champion]
+    timing: {kind: inherit}
+effects:
+  - kind: triggered
+    id: rules
+    active_zones: [base, battlefield]
+    event:
+      event: completed_play
+      subject: {kind: entity, entity: {kind: self}}
+      player: {kind: actor}
+    body:
+      - op: emit_intent
+        intent: {kind: restrict_play_until_turn_end, player: &opponent {kind: opponent, player: {kind: actor}}, card_type: spell}
+      - op: emit_intent
+        intent: {kind: restrict_play_until_turn_end, player: *opponent, card_type: unit}
+      - op: emit_intent
+        intent: {kind: restrict_play_until_turn_end, player: *opponent, card_type: gear}

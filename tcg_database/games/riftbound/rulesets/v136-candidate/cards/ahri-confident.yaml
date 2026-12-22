@@ -1,0 +1,36 @@
+card: riftbound:ahri-confident
+effects:
+  - kind: triggered
+    id: rules-disarm
+    active_zones: [battlefield]
+    event: {event: attack, subject: {kind: entity, entity: {kind: self}}}
+    keyword: Disarm
+    targets:
+      - bind: enemy
+        count: [1, 1]
+        item_filter: &enemy_here
+          kind: all
+          filters:
+            - {kind: card_type, card_type: unit}
+            - {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+            - {kind: in_zone, zone: {kind: entity_zone, entity: {kind: self}}}
+    body:
+      - op: emit_intent
+        intent:
+          kind: add_group_modifier
+          targets: {kind: target, bind: enemy}
+          layer: add_might
+          modifier: {kind: stat, stat: might, operation: {kind: add}, amount: {kind: constant, value: -1}}
+          duration: {kind: until_end_of_turn}
+  - kind: triggered
+    id: rules-reduction
+    active_zones: [base, battlefield]
+    event: {event: might_reduced, player: {kind: actor}, subject: *enemy_here}
+    body:
+      - op: emit_intent
+        intent:
+          kind: add_modifier
+          target: {kind: self}
+          layer: add_might
+          modifier: {kind: stat, stat: might, operation: {kind: add}, amount: {kind: constant, value: 1}}
+          duration: {kind: until_end_of_turn}

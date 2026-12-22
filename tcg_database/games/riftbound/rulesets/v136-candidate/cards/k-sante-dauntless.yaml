@@ -1,0 +1,49 @@
+card: riftbound:k-sante-dauntless
+static_abilities:
+  # The second bare Shield in the payload is a reference in the triggered text.
+  - id: rules-shield
+    active_zones: [base, battlefield]
+    filter: &me {kind: entity, entity: {kind: self}}
+    layer: self_keywords
+    modifiers: [{kind: add_keyword, keyword: Shield, argument: {kind: constant, value: 1}}]
+effects:
+  - kind: triggered
+    id: rules-attack
+    active_zones: [battlefield]
+    event: {event: attack, subject: *me}
+    targets: &targets
+      - bind: ally
+        count: [1, 1]
+        item_filter:
+          kind: all
+          filters:
+            - {kind: card_type, card_type: unit}
+            - {kind: controlled_by, player: {kind: actor}}
+            - {kind: in_zone, zone: {kind: entity_zone, entity: {kind: self}}}
+    body: &double
+      - op: for_each
+        entities: {kind: target, bind: ally}
+        bind: unit
+        body:
+          - op: branch
+            condition:
+              kind: compare
+              comparison: {kind: greater}
+              left: &shield {kind: counter, entity: {kind: register, name: unit}, counter: shield_value}
+              right: {kind: constant, value: 0}
+            then:
+              - op: emit_intent
+                intent:
+                  kind: grant_keywords
+                  targets: {kind: entities, entities: [{kind: register, name: unit}]}
+                  grants: [{keyword: Shield, argument: *shield}]
+                  active_zones: [base, battlefield]
+                  card_type: unit
+                  duration: {kind: until_end_of_turn}
+            else: []
+  - kind: triggered
+    id: rules-defend
+    active_zones: [battlefield]
+    event: {event: defend, subject: *me}
+    targets: *targets
+    body: *double

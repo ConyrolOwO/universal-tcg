@@ -1,0 +1,74 @@
+card: riftbound:promising-future
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: inherit}
+    cost_override: {kind: base}
+    duration: {kind: static}
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: branch
+        condition: {kind: is_active_player, player: &actor {kind: actor}}
+        then:
+          - &ours {op: call_subroutine, name: inspect, args: [{kind: player, value: *actor}], bind: ours}
+          - &theirs
+            op: call_subroutine
+            name: inspect
+            args: [{kind: player, value: &opponent {kind: opponent, player: *actor}}]
+            bind: theirs
+          - &play_theirs
+            op: call_subroutine
+            name: play
+            args: [{kind: player, value: *opponent}, {kind: entity_set, value: {kind: register, name: theirs}}]
+          - &play_ours
+            op: call_subroutine
+            name: play
+            args: [{kind: player, value: *actor}, {kind: entity_set, value: {kind: register, name: ours}}]
+        else: [*theirs, *ours, *play_ours, *play_theirs]
+subroutines:
+  - id: inspect
+    parameters: [{name: seat, register_type: player}]
+    return_type: entity_set
+    body:
+      - op: bind
+        bind: looked
+        value: {kind: entity_set, value: {kind: zone_prefix, zone: {kind: owned, zone: deck, owner: &seat {kind: input, name: seat}}, count: 5}}
+      - op: branch
+        condition: {kind: compare, comparison: {kind: greater}, left: {kind: count, entities: &looked {kind: register, name: looked}}, right: {kind: constant, value: 0}}
+        then:
+          - op: emit_intent
+            intent: {kind: reveal, cards: *looked, audience: {kind: players, players: [*seat]}}
+          - op: select_cards
+            player: *seat
+            filter: {kind: in_set, entities: *looked}
+            count: [1, 1]
+            visibility: private_search
+            bind: chosen
+          - op: emit_intent
+            intent: {kind: move_to_owner, cards: &chosen {kind: register, name: chosen}, zone: banish}
+          - op: emit_intent
+            intent: {kind: move_to_owner, cards: {kind: filtered, entities: *looked, filter: {kind: zone_kind, zone: deck}}, zone: deck}
+          - op: return
+            value: {kind: entity_set, value: *chosen}
+        else:
+          - op: return
+            value: {kind: entity_set, value: *looked}
+  - id: play
+    parameters: [{name: seat, register_type: player}, {name: selected, register_type: entity_set}]
+    return_type: null
+    body:
+      - op: for_each
+        entities: {kind: input, name: selected}
+        bind: hit
+        body:
+          - op: offer_play
+            player: *seat
+            optional: false
+            grant:
+              origin_zones: [banish]
+              target_filter: {kind: same_allocation, entity: {kind: register, name: hit}}
+              timing: {kind: immediate}
+              cost_override: {kind: waive_base, resource: energy}
+              duration: {kind: one_shot_immediate}

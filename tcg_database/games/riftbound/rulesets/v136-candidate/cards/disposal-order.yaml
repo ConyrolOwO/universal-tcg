@@ -1,0 +1,23 @@
+card: riftbound:disposal-order
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: named, timing: reaction}
+    cost_override: {kind: base}
+    duration: {kind: static}
+  modes:
+    count: [1, 1]
+    distinct: true
+    options:
+      - id: recycle
+        targets:
+          - bind: discarded
+            count: [0, 3]
+            item_filter: {kind: in_zone, zone: {kind: owned, zone: trash, owner: {kind: opponent, player: {kind: actor}}}}
+        body:
+          - op: emit_intent
+            intent: {kind: move_to_owner, zone: deck, cards: {kind: target, bind: discarded}}
+      - id: draw
+        body:
+          - op: emit_intent
+            intent: {kind: draw, player: {kind: actor}, count: {kind: constant, value: 1}}

@@ -1,0 +1,62 @@
+card: riftbound:the-ball
+effects:
+  - kind: triggered
+    id: rules-opponent-hold
+    active_zones: [battlefield]
+    event:
+      event: local_battlefield_hold
+      player: {kind: opponent, player: {kind: actor}}
+      to: {kind: entity_zone, entity: {kind: self}}
+    body:
+      - op: emit_intent
+        intent:
+          kind: destroy
+          cards: {kind: entities, entities: [{kind: self}]}
+  - kind: triggered
+    id: rules-play-draw
+    active_zones: [base, battlefield]
+    event: {event: completed_play, player: {kind: actor}, subject: {kind: entity, entity: {kind: self}}}
+    capture: modal
+    body: &draw
+      - op: emit_intent
+        intent: {kind: draw, player: {kind: actor}, count: {kind: constant, value: 1}}
+  - kind: triggered
+    id: rules-play-damage
+    active_zones: [base, battlefield]
+    event: {event: completed_play, player: {kind: actor}, subject: {kind: entity, entity: {kind: self}}}
+    capture: modal
+    body: &damage
+      - op: branch
+        condition:
+          kind: matches
+          entity: {kind: self}
+          filter:
+            kind: any_of
+            filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]
+        then:
+          - op: emit_intent
+            intent:
+              kind: deal_group_damage
+              source: {kind: self}
+              targets:
+                kind: zone_members
+                zone: {kind: entity_zone, entity: {kind: self}}
+                filter:
+                  kind: all
+                  filters:
+                    - {kind: card_type, card_type: unit}
+                    - {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+              amount: {kind: constant, value: 2}
+        else: []
+  - kind: triggered
+    id: rules-move-draw
+    active_zones: [base, battlefield]
+    event: {event: move, player: {kind: actor}, subject: {kind: entity, entity: {kind: self}}}
+    capture: modal
+    body: *draw
+  - kind: triggered
+    id: rules-move-damage
+    active_zones: [base, battlefield]
+    event: {event: move, player: {kind: actor}, subject: {kind: entity, entity: {kind: self}}}
+    capture: modal
+    body: *damage
