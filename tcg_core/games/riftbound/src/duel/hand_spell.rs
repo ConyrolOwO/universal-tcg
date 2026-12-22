@@ -127,6 +127,16 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let Window::Resolving(id) = self.turn.priority().window() else {
             return Err(VmError::InvalidChoice.into());
         };
+        // A whole-hand effect never asks the caster to choose or see an
+        // opponent's private cards. Authenticate the complete ordered hand.
+        if origin.chain_item == Some(id.get())
+            && let Some(other) = self.opponent(origin.actor)
+            && self.zones().owned(other, SeatZone::Trash) == Some(trash)
+            && let Some(hand) = self.zones().owned(other, SeatZone::Hand)
+            && self.zone_members(hand).as_deref() == Some(cards)
+        {
+            return self.discard_hand_cards(other, cards, trash);
+        }
         if origin.chain_item != Some(id.get()) || cards.is_empty() {
             return Err(VmError::InvalidChoice.into());
         }

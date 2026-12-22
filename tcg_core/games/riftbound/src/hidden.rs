@@ -214,6 +214,16 @@ impl<'p> HiddenCards<'p> {
         window: &HideWindow<'_, T>,
         viewer: SeatId,
     ) -> Vec<HideOption> {
+        self.priced_options(context, window, viewer, false)
+    }
+
+    pub(crate) fn priced_options<T>(
+        &self,
+        context: &HideContext<'_>,
+        window: &HideWindow<'_, T>,
+        viewer: SeatId,
+        energy: bool,
+    ) -> Vec<HideOption> {
         if !placement_window(window.priority, viewer) {
             return Vec::new();
         }
@@ -242,10 +252,10 @@ impl<'p> HiddenCards<'p> {
                         source,
                         site,
                     };
-                    if self.plan(context, window, choice).is_ok() {
+                    if self.plan(context, window, choice, energy).is_ok() {
                         options.push(HideOption {
                             choice,
-                            power: window.price(site),
+                            power: if energy { 0 } else { window.price(site) },
                         });
                     }
                 }
@@ -254,13 +264,23 @@ impl<'p> HiddenCards<'p> {
         options
     }
 
+    pub(crate) fn can_pay_price<T>(
+        &self,
+        context: &HideContext<'_>,
+        window: &HideWindow<'_, T>,
+        choice: HideChoice,
+        energy: bool,
+    ) -> bool {
+        self.plan(context, window, choice, energy).is_ok()
+    }
+
     pub fn quote<T>(
         &self,
         context: &HideContext<'_>,
         window: &HideWindow<'_, T>,
         choice: HideChoice,
     ) -> Result<HideOption, HideError> {
-        self.plan(context, window, choice)?;
+        self.plan(context, window, choice, false)?;
         Ok(HideOption {
             choice,
             power: window.price(choice.site),
@@ -276,12 +296,23 @@ impl<'p> HiddenCards<'p> {
         choice: HideChoice,
         previous_opponent: Option<&ObservationCache>,
     ) -> Result<HideReceipt, HideError> {
+        self.commit_priced(context, window, choice, previous_opponent, false)
+    }
+
+    pub(crate) fn commit_priced<T>(
+        &mut self,
+        context: &mut HideContext<'_>,
+        window: &HideWindow<'_, T>,
+        choice: HideChoice,
+        previous_opponent: Option<&ObservationCache>,
+        energy: bool,
+    ) -> Result<HideReceipt, HideError> {
         let next = self
             .sequence
             .checked_add(1)
             .and_then(NonZeroU32::new)
             .ok_or(HideError::SequenceExhausted)?;
-        let (request, policy) = self.plan(context, window, choice)?;
+        let (request, policy) = self.plan(context, window, choice, energy)?;
         let back = previous_opponent
             .filter(|observer| observer.observe_view().viewer != choice.actor)
             .and_then(|observer| previous_handle(observer, context.world, choice.source))
@@ -428,6 +459,7 @@ impl<'p> HiddenCards<'p> {
         context: &HideContext<'r>,
         window: &HideWindow<'_, T>,
         choice: HideChoice,
+        energy: bool,
     ) -> Result<(PlayRequest, HidePayment<'r>), HideError> {
         let HideChoice {
             actor,
@@ -506,9 +538,9 @@ impl<'p> HiddenCards<'p> {
                 context.pools,
                 actor,
                 &BoxCost {
-                    energy: 0,
+                    energy: if energy { window.price(site) } else { 0 },
                     power: PowerRequirement::OneOf {
-                        amount: window.price(site),
+                        amount: if energy { 0 } else { window.price(site) },
                         domains: domains.to_vec(),
                     },
                 },

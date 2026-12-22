@@ -338,6 +338,8 @@ struct PendingToken {
     definition: CardDefId,
     object: EntityRef,
     destination: Option<ZoneId>,
+    // A zone-kind Gear request elects one field for its entire batch.
+    placement_count: u16,
     producer: ChainId,
     requested_ready: bool,
     kind: DeploymentKind,
@@ -537,9 +539,8 @@ impl TokenPlays {
             .iter()
             .find(|(mode, _)| *mode as u16 == flags)
             .map(|(_, cost)| cost.clone());
-        let pending = self.pending.front_mut().ok_or(stale)?;
-        pending.destination = Some(destination);
-        pending.requested_ready |= payment.is_some();
+        self.bind_destination(Some(destination));
+        self.pending.front_mut().ok_or(stale)?.requested_ready |= payment.is_some();
         Ok(payment)
     }
 
@@ -600,10 +601,14 @@ impl TokenPlays {
     }
 
     fn bind_destination(&mut self, destination: Option<ZoneId>) {
-        self.pending
-            .front_mut()
+        let count = self
+            .pending
+            .front()
             .expect("a pending token owns this placement")
-            .destination = destination;
+            .placement_count;
+        for token in self.pending.iter_mut().take(usize::from(count)) {
+            token.destination = destination;
+        }
     }
 
     fn create(
@@ -659,6 +664,11 @@ impl TokenPlays {
                 definition: batch.definition,
                 object,
                 destination,
+                placement_count: if destination.is_none() && kind == DeploymentKind::Gear {
+                    batch.count
+                } else {
+                    1
+                },
                 producer,
                 requested_ready: batch.ready,
                 kind,
@@ -898,6 +908,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             return Vec::new();
         }
         self.grant_acceleration_costs(token.actor, token.object)
+            .into_iter()
+            .map(|(choice, _, payment)| (choice, payment))
+            .collect()
     }
 
     fn finalize_token_choice(
@@ -988,6 +1001,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         if token.kind == DeploymentKind::Unit {
             self.facts.next_unit_accelerate[usize::from(actor.index())] = false;
             self.facts.next_unit_ready[usize::from(actor.index())] = false;
+            self.turn_effects.ending_units.extend(
+                self.facts.next_unit_discounts[usize::from(actor.index())]
+                    .drain(..)
+                    .map(|(donor, _, _)| (donor, entry.object)),
+            );
         }
         let sources = self
             .rules

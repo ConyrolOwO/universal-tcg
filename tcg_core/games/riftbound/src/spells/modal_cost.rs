@@ -5,7 +5,7 @@ use tcg_ir::play_spec::{RepeatCostRef, SymbolRef};
 
 use super::{
     CostBundle, EvalContext, ExprHost, PaymentRef, ResourcePools, SeatId, SpellError,
-    SpellGapReason, Spells, SpendingScope, VmError,
+    SpellGapReason, Spells, VmError,
     ordered_strikes::{ORDERED_DEFLECT_COMPONENT, OrderedCost},
 };
 use crate::resources::RuneDomain;
@@ -131,14 +131,13 @@ pub(super) fn quote_modal_cost(
     let actor = funding.actor;
     let mut printed_energy = funding.base.energy;
     let mut energy = VecDeque::new();
-    let showdown_energy = legends.resource_id(SpendingScope::Showdown);
     for payment in std::mem::take(stage) {
         match payment {
             Payment::Spend {
                 payer,
                 resource,
                 amount,
-            } if resource == funding.runes.energy() || Some(resource) == showdown_energy => {
+            } if legends.is_energy(resource) => {
                 let printed = printed_energy.min(amount);
                 printed_energy -= printed;
                 if printed != 0 {

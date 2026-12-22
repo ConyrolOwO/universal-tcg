@@ -405,6 +405,15 @@ impl<C> TurnFlow<C> {
         Ok(outcome)
     }
 
+    pub(crate) fn empty_rune_pools(&self, pools: &mut ResourcePools) -> Result<(), TurnError> {
+        for seat in SEATS {
+            for &resource in &self.temporary_resources {
+                pools.set(seat, resource, 0)?;
+            }
+        }
+        Ok(())
+    }
+
     /// Draw observers may fill the chain before the Main window is rebuilt.
     pub fn finish_draw(&mut self) -> Result<(), TurnError> {
         self.require(TurnPhase::AfterDraw)?;
@@ -433,11 +442,7 @@ impl<C> TurnFlow<C> {
             .checked_add(1)
             .ok_or(TurnError::TurnOverflow)?;
         let mut next_pools = pools.clone();
-        for seat in SEATS {
-            for &resource in &self.temporary_resources {
-                next_pools.set(seat, resource, 0)?;
-            }
-        }
+        self.empty_rune_pools(&mut next_pools)?;
         self.priority.begin_turn(next.seat)?;
         self.order = order;
         self.turn = next_turn;

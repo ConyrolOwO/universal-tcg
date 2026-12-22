@@ -518,6 +518,51 @@ impl<'p> Triggers<'p> {
         })
     }
 
+    /// A local split uses one shared damage budget. Its target count is
+    /// printed before bonuses; the VM recomputes the total after responses.
+    pub(crate) fn local_split_bonus(&self, capture: &CapturedTrigger) -> Option<u32> {
+        let program = self.declaration(capture).ok()?.program();
+        let slot = program.slot();
+        if !(0..slot.instructions.len.to_native())
+            .any(|index| program.opcode(index) == Ok(tcg_pack::Opcode::AllocateBudget))
+        {
+            return None;
+        }
+        let bonus = crate::pack_symbol(self.pack, "counter", "local_damage_bonus")?;
+        let tag = symbol_tag("counter");
+        (0..slot.nodes.len.to_native()).find_map(|index| {
+            if program.node(index).ok()?.tag.to_native() != tag {
+                return None;
+            }
+            let field = program
+                .node_fields(index)
+                .ok()?
+                .iter()
+                .find(|f| f.key.to_native() == tag)?;
+            let tcg_ir::ArchivedCellValue::Symbol(symbol) = &field.value else {
+                return None;
+            };
+            let counter = self.pack.schema.symbols.get(symbol.to_native() as usize)?;
+            (counter.id.to_native() == bonus).then_some(bonus)
+        })
+    }
+
+    fn announcement_count(
+        &self,
+        capture: &CapturedTrigger,
+        host: &impl ExprHost,
+        mut count: [u16; 2],
+    ) -> Result<[u16; 2], TriggerError> {
+        if let Some(counter) = self.local_split_bonus(capture) {
+            let bonus = host
+                .counter(capture.origin.source, counter)
+                .and_then(|n| u16::try_from(n).ok())
+                .ok_or(TriggerError::InvalidTargets)?;
+            count[1] = count[1].saturating_add(bonus);
+        }
+        Ok(count)
+    }
+
     pub fn declaration(
         &self,
         capture: &CapturedTrigger,
@@ -1148,9 +1193,8 @@ impl<'p> Triggers<'p> {
                 .targets
                 .get(&target.bind.index)
                 .map_or(&[][..], Vec::as_slice);
-            if !(usize::from(target.count[0])..=usize::from(target.count[1]))
-                .contains(&selected.len())
-            {
+            let [min, max] = self.announcement_count(&captured, host, target.count)?;
+            if !(usize::from(min)..=usize::from(max)).contains(&selected.len()) {
                 return Err(TriggerError::InvalidTargets);
             }
             for (index, &entity) in selected.iter().enumerate() {
@@ -1315,7 +1359,7 @@ impl<'p> Triggers<'p> {
                 }
                 Ok(TriggerTargetOffer {
                     bind: group.bind.index,
-                    count: group.count,
+                    count: self.announcement_count(capture, host, group.count)?,
                     candidates,
                     group_constraint: group.group_constraint.map(|group| group.index),
                 })

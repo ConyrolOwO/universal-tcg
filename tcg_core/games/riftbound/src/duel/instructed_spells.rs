@@ -10,6 +10,7 @@ use tcg_ir::{
 };
 
 use super::*;
+use crate::deployment::InstructedPayment;
 use crate::spells::{InstructedSpellPermission, SpellError, SpellOption, SpellOrigin};
 
 pub const SELECT_INSTRUCTED_SPELL: u16 = 0x292;
@@ -143,6 +144,8 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             source: request.origin.source,
             exit: deck,
             energy_reduction,
+            waive_energy: false,
+            total_discount: 0,
             staged: false,
         };
         let mut actions = Vec::new();
@@ -210,7 +213,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         actor: SeatId,
         source: EntityRef,
     ) -> Result<InstructedSpellPermission> {
-        let Window::Resolving(parent) = self.turn.priority().window() else {
+        let (Window::Resolving(parent) | Window::CleaningUp(parent)) =
+            self.turn.priority().window()
+        else {
             return Err(VmError::InvalidChoice.into());
         };
         Ok(InstructedSpellPermission {
@@ -223,6 +228,8 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 .owned(actor, SeatZone::Trash)
                 .ok_or(VmError::InvalidChoice)?,
             energy_reduction: 0,
+            waive_energy: false,
+            total_discount: 0,
             staged: false,
         })
     }
@@ -242,7 +249,48 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         actor: SeatId,
         source: EntityRef,
     ) -> Result<()> {
-        let permission = self.revealed_spell_permission(actor, source)?;
+        self.stage_banished_spell(parent, actor, source, InstructedPayment::Printed)
+    }
+
+    fn banished_permission(
+        &self,
+        parent: ChainId,
+        actor: SeatId,
+        source: EntityRef,
+        payment: InstructedPayment,
+    ) -> Result<InstructedSpellPermission> {
+        let mut permission = self.revealed_spell_permission(actor, source)?;
+        if permission.parent != parent {
+            return Err(VmError::InvalidChoice.into());
+        }
+        match payment {
+            InstructedPayment::Printed => {}
+            InstructedPayment::WaiveEnergy => permission.waive_energy = true,
+            InstructedPayment::ReduceEnergy(amount) => permission.total_discount = amount,
+            _ => return Err(VmError::InvalidChoice.into()),
+        }
+        Ok(permission)
+    }
+
+    pub(super) fn preview_banished_spell(
+        &mut self,
+        parent: ChainId,
+        actor: SeatId,
+        source: EntityRef,
+        payment: InstructedPayment,
+    ) -> Result<Option<SpellOption>> {
+        let permission = self.banished_permission(parent, actor, source, payment)?;
+        self.preview_scoped_spell(permission)
+    }
+
+    pub(super) fn stage_banished_spell(
+        &mut self,
+        parent: ChainId,
+        actor: SeatId,
+        source: EntityRef,
+        payment: InstructedPayment,
+    ) -> Result<()> {
+        let permission = self.banished_permission(parent, actor, source, payment)?;
         if permission.parent != parent
             || self.facts.instructed_spell.is_some()
             || !self.is_live(source)
@@ -426,7 +474,16 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         if self.facts.instructed_spell.is_some_and(|permission| {
             permission.actor == actor && self.world().same_object(source, permission.source)
         }) {
-            self.facts.instructed_spell = None;
+            let permission = self
+                .facts
+                .instructed_spell
+                .take()
+                .expect("validated announcement");
+            if self.pending_after_spell(permission.parent) {
+                self.turn
+                    .priority_mut()
+                    .continue_instructed_batch(permission.parent);
+            }
             self.instructed_spells = InstructedSpells::default();
         }
     }

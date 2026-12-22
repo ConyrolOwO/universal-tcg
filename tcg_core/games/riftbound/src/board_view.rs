@@ -120,7 +120,12 @@ pub(crate) struct TextCopy {
 pub struct BoardFacts {
     pub(crate) play_permissions: BTreeSet<(SeatId, EntityRef)>,
     pub(crate) named_tags: BTreeMap<EntityRef, String>,
+    pub(crate) max_spell_energy: [u32; 2],
     pub(crate) spell_locks: [bool; 2],
+    pub(crate) unit_locks: [bool; 2],
+    pub(crate) selected_gear_discounts: Vec<EntityRef>,
+    pub(crate) used_gear_discounts: BTreeSet<EntityRef>,
+    pub(crate) gear_locks: [bool; 2],
     pub(crate) fury_spell_targets: BTreeMap<u32, (SeatId, Vec<EntityRef>)>,
     counters: BTreeMap<(EntityRef, u32), i32>,
     associated: BTreeMap<(EntityRef, u32), ZoneId>,
@@ -134,6 +139,7 @@ pub struct BoardFacts {
     runtime_stats: BTreeSet<(EntityRef, u32)>,
     traits: BTreeMap<(EntityRef, u32), bool>,
     keyword_grants: Vec<ActiveKeywordGrant>,
+    pub(crate) assault_from_shield: BTreeMap<EntityRef, u32>,
     temporary_target_protection: BTreeSet<EntityRef>,
     copied_tokens: BTreeSet<EntityRef>,
     combat_site: Option<(ZoneId, SeatId)>,
@@ -143,9 +149,10 @@ pub struct BoardFacts {
     pub(crate) beginning_player: Option<SeatId>,
     pub(crate) attached_this_turn: BTreeSet<EntityRef>,
     pub(crate) sacrifice_recalls_this_turn: BTreeSet<EntityRef>,
-    pub(crate) unit_scoring_this_turn: BTreeSet<(EntityRef, u32)>,
+    pub(crate) unit_events_this_turn: BTreeSet<(EntityRef, u32)>,
     pub(crate) enter_ready_this_turn: [bool; 2],
     pub(crate) next_unit_ready: [bool; 2],
+    pub(crate) next_unit_discounts: [Vec<(EntityRef, u32, u32)>; 2],
     pub(crate) site_events_this_turn: BTreeSet<(SeatId, ZoneId, u32)>,
     pub(crate) buff_layers: BTreeMap<EntityRef, u64>,
     pub(crate) buff_bonus: [u32; 2],
@@ -249,7 +256,15 @@ impl BoardFacts {
         self.next_card_discounts[usize::from(seat.index())] = (0, 0);
     }
 
+    pub(crate) fn discount_unit(&self, actor: SeatId, price: &mut BoxCost) {
+        for &(_, energy, power) in &self.next_unit_discounts[usize::from(actor.index())] {
+            price.energy = price.energy.saturating_sub(energy);
+            price.power.reduce(power);
+        }
+    }
+
     pub(crate) fn expire_next_card_discounts(&mut self) {
+        self.next_unit_discounts = Default::default();
         self.next_card_discounts = [(0, 0); 2];
     }
 
@@ -277,6 +292,7 @@ impl BoardFacts {
     pub(crate) fn expire_keywords(&mut self, turn: u64) {
         self.keyword_grants
             .retain(|grant| !matches!(grant.expires, KeywordExpiry::Turn(end) if turn >= end));
+        self.assault_from_shield.clear();
     }
 
     pub(crate) fn protect_from_opponent_targeting(&mut self, target: EntityRef) {
@@ -460,6 +476,7 @@ pub(crate) struct BoardCatalog<'p> {
     unit_stats: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
     unit_keywords: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
     power_spent: Option<u32>,
+    max_spell_energy: Option<u32>,
     experience: Option<ResourceId>,
     power_resources: Vec<ResourceId>,
     entry_rules: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
@@ -467,6 +484,7 @@ pub(crate) struct BoardCatalog<'p> {
     scoring_rules: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
     destination_rules: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
     extra_energy: Option<u32>,
+    optional_play_costs: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
     unit_cost_rules: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
     showdown_cost_rules: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
     self_keywords: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
@@ -555,6 +573,7 @@ impl<'p> BoardCatalog<'p> {
         let mut resource_rules = BTreeMap::<_, Vec<_>>::new();
         let mut scoring_rules = BTreeMap::<_, Vec<_>>::new();
         let mut destination_rules = BTreeMap::<_, Vec<_>>::new();
+        let mut optional_play_costs = BTreeMap::<_, Vec<_>>::new();
         let mut unit_cost_rules = BTreeMap::<_, Vec<_>>::new();
         let mut showdown_cost_rules = BTreeMap::<_, Vec<_>>::new();
         let mut self_keywords = BTreeMap::<_, Vec<_>>::new();
@@ -589,6 +608,7 @@ impl<'p> BoardCatalog<'p> {
                         "resource_policy" => &mut resource_rules,
                         "scoring_policy" => &mut scoring_rules,
                         "destination_policy" => &mut destination_rules,
+                        "optional_play_cost" => &mut optional_play_costs,
                         "unit_cost" => &mut unit_cost_rules,
                         "showdown_cost" => &mut showdown_cost_rules,
                         "self_keywords" => &mut self_keywords,
@@ -659,6 +679,7 @@ impl<'p> BoardCatalog<'p> {
             self_stats,
             unit_stats,
             unit_keywords,
+            max_spell_energy: crate::pack_symbol(pack, "metric", "turn_max_spell_energy"),
             power_spent: crate::pack_symbol(pack, "metric", "turn_power_spent"),
             experience: crate::pack_symbol(pack, "resource", "experience")
                 .and_then(|id| u8::try_from(id).ok())
@@ -675,6 +696,7 @@ impl<'p> BoardCatalog<'p> {
             destination_rules,
             extra_energy: crate::pack_symbol(pack, "trait", "golden_income"),
             unit_cost_rules,
+            optional_play_costs,
             showdown_cost_rules,
             self_keywords,
             local_keywords,
@@ -1218,6 +1240,29 @@ impl<'p> BoardView<'_, 'p> {
         self.world
     }
 
+    pub(crate) fn extra_exhausted_runes(&self, actor: SeatId) -> u16 {
+        let catalog = &self.model.catalog;
+        let Some(id) = crate::pack_symbol(catalog.pack, "trait", "additional_exhausted_rune")
+        else {
+            return 0;
+        };
+        self.public_permanents()
+            .filter(|&source| self.controller(source) == Some(actor))
+            .filter_map(|source| {
+                Some((
+                    source,
+                    catalog.resource_rules.get(&self.card_definition(source)?)?,
+                ))
+            })
+            .filter(|(source, rules)| {
+                rules.iter().any(|rule| {
+                    rule.modifiers_for_actor(self, *source, *source, actor)
+                        .is_ok_and(|changes| changes.contains(&VmModifier::AddTrait(id)))
+                })
+            })
+            .count() as u16
+    }
+
     pub(crate) fn scoring_rule(&self, actor: SeatId, source: EntityRef, name: &str) -> bool {
         let catalog = &self.model.catalog;
         let Some(rules) = self
@@ -1446,6 +1491,14 @@ impl<'p> BoardView<'_, 'p> {
     }
 
     fn with_self_stats(&self, entity: EntityRef) -> Option<DerivedEntity> {
+        self.with_stat_reductions(entity, |_, _| {})
+    }
+
+    pub(crate) fn with_stat_reductions(
+        &self,
+        entity: EntityRef,
+        reduction: impl FnMut(EntityRef, i32),
+    ) -> Option<DerivedEntity> {
         let mut entry = self.model.derived(self.world, entity)?;
         if let Some(&bonus) = self.services.facts.combat_might_bonuses.get(&entity) {
             let might = self.model.catalog.combat.might_index()?;
@@ -1484,7 +1537,7 @@ impl<'p> BoardView<'_, 'p> {
                 self_layers: false,
                 ..*self
             };
-            lower.apply_unit_stats(entity, &mut entry)?;
+            lower.apply_unit_stats(entity, &mut entry, reduction)?;
             lower.add_combat_stats(entity, &mut entry)?;
         }
         Some(entry)
@@ -1558,6 +1611,23 @@ impl<'p> BoardView<'_, 'p> {
                 }
             }
         }
+        // The granted ability reads the current Shield, including grants made
+        // later. Sum this layer directly to avoid re-entering live_keywords.
+        if let Some(&copies) = self.services.facts.assault_from_shield.get(&entity) {
+            let shield = crate::pack_symbol(catalog.pack, "keyword", "Shield")?;
+            let printed = catalog
+                .combat
+                .printed_amount(entry.definition, shield)?
+                .checked_add(self.copied_keyword_amount(entity, shield)?)?;
+            let value = result
+                .iter()
+                .filter(|&&(id, _)| id == shield)
+                .try_fold(printed, |total, &(_, n)| total.checked_add(n))?;
+            if value > 0 {
+                let assault = crate::pack_symbol(catalog.pack, "keyword", "Assault")?;
+                result.push((assault, value.checked_mul(copies)?));
+            }
+        }
         Some(result)
     }
 
@@ -1621,8 +1691,7 @@ impl<'p> BoardView<'_, 'p> {
         Some(())
     }
 
-    pub(crate) fn extra_keyword_amount(&self, entity: EntityRef, keyword: u32) -> Option<u32> {
-        let entry = self.model.derived(self.world, entity)?;
+    fn copied_keyword_amount(&self, entity: EntityRef, keyword: u32) -> Option<u32> {
         let mut copied = 0u32;
         for grant in self.text_copies(entity) {
             if !self
@@ -1653,6 +1722,12 @@ impl<'p> BoardView<'_, 'p> {
             };
             copied = copied.checked_add(amount)?;
         }
+        Some(copied)
+    }
+
+    pub(crate) fn extra_keyword_amount(&self, entity: EntityRef, keyword: u32) -> Option<u32> {
+        let entry = self.model.derived(self.world, entity)?;
+        let copied = self.copied_keyword_amount(entity, keyword)?;
         self.live_keywords(entity, entry)?
             .into_iter()
             .filter(|&(id, _)| id == keyword)
@@ -1861,6 +1936,9 @@ impl ExprHost for BoardView<'_, '_> {
         if self.model.catalog.moves_this_turn == Some(counter) {
             return Some(self.services.history.move_count(entity));
         }
+        if self.model.catalog.combat.local_damage_bonus == Some(counter) {
+            return self.local_damage_bonus(entity);
+        }
         if self.model.catalog.shield_value == Some(counter) {
             let keyword = crate::pack_symbol(self.model.catalog.pack, "keyword", "Shield")?;
             let printed = self
@@ -1958,12 +2036,20 @@ impl ExprHost for BoardView<'_, '_> {
         Some(
             self.services
                 .facts
-                .unit_scoring_this_turn
+                .unit_events_this_turn
                 .contains(&(entity, event)),
         )
     }
 
     fn player_metric(&self, player: SeatId, metric: u32) -> Option<i32> {
+        if Some(metric) == self.model.catalog.max_spell_energy {
+            let spent = self
+                .services
+                .facts
+                .max_spell_energy
+                .get(usize::from(player.index()))?;
+            return Some(i32::try_from(*spent).unwrap_or(i32::MAX));
+        }
         if Some(metric) == self.model.catalog.power_spent {
             if let Some(readings) = self.play_snapshot {
                 return Some(readings.get(usize::from(player.index()))?.power_spent);

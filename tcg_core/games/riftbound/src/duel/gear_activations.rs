@@ -305,6 +305,7 @@ enum BodyProfile {
     StrengthenSelf,
     DisempowerTarget,
     ReplayLinkedUnit,
+    DestroyAndInspect,
     ReplayBoundCards,
     BanishReplaySelf,
     Equip,
@@ -321,6 +322,7 @@ enum BodyProfile {
     OrientTarget,
     OrientGroup,
     PlayModifier,
+    UnitDiscount,
 }
 
 impl BodyProfile {
@@ -328,6 +330,7 @@ impl BodyProfile {
         matches!(
             self,
             Self::Granted { targeted: true }
+                | Self::DestroyAndInspect
                 | Self::ExchangePositions
                 | Self::RelocateFromLegend
                 | Self::Equip
@@ -361,6 +364,7 @@ impl BodyProfile {
         matches!(
             self,
             Self::DisempowerTarget
+                | Self::ReturnObject
                 | Self::RestrictTarget
                 | Self::Granted { targeted: true }
                 | Self::GrantKeywords
@@ -399,6 +403,18 @@ fn body_profile(pack: &ArchivedGamePack, spec: &ActivationSpecRef<'_>) -> Option
             || matches!(prior,[op] if emits_on_self(*op, "set_orientation") == Some(true)))
     {
         return Some(BodyProfile::StrengthenSelf);
+    }
+    if let [destroy, bind, look, decision, recycle] = spec.body.as_slice()
+        && program.opcode(*bind).ok()? == Opcode::Bind
+        && program.opcode(*decision).ok()? == Opcode::Branch
+        && [(*destroy, "destroy"), (*look, "reveal"), (*recycle, "move_to_owner")]
+            .into_iter().all(|(op, tag)| {
+                program.opcode(op).ok() == Some(Opcode::EmitIntent)
+                    && matches!(program.instruction_fields(op).ok().and_then(|fields| archived_field(fields, "intent")),
+                        Some(ArchivedCellValue::Node(node)) if program.node(node.to_native()).is_ok_and(|value| value.tag.to_native() == symbol_tag(tag)))
+            })
+    {
+        return Some(BodyProfile::DestroyAndInspect);
     }
     if let [inspect, draw, credit] = spec.body.as_slice()
         && spec.allow_consumed_source
@@ -502,6 +518,10 @@ fn body_profile(pack: &ArchivedGamePack, spec: &ActivationSpecRef<'_>) -> Option
             };
             let operation = u32::try_from(id.to_native()).ok()?;
             return [
+                (
+                    super::turn_effects::NEXT_UNIT_DISCOUNT,
+                    BodyProfile::UnitDiscount,
+                ),
                 (
                     super::linked_banish::REPLAY_OPERATION,
                     BodyProfile::ReplayLinkedUnit,
@@ -762,7 +782,7 @@ fn signature(spec: &ActivationSpecRef<'_>, body: BodyProfile) -> bool {
         }
         && spec.condition.is_some()
         && matches!(spec.timing, TimingRef::Named(timing) if timing.name ==
-            if body == BodyProfile::ReactiveDraw { "reaction" } else if body.is_legend_action() || matches!(body,BodyProfile::BanishReplaySelf | BodyProfile::RelocateSelf | BodyProfile::RelocateToDonor | BodyProfile::RestrictTarget | BodyProfile::ExchangePositions) { "action" } else { "own_main_priority" })
+            if body == BodyProfile::ReactiveDraw { "reaction" } else if body.is_legend_action() || matches!(body,BodyProfile::BanishReplaySelf | BodyProfile::RelocateSelf | BodyProfile::RelocateToDonor | BodyProfile::ExchangePositions) || (body == BodyProfile::RestrictTarget && !matches!(spec.active_zones.as_slice(), [zone] if zone.name == "legend")) { "action" } else { "own_main_priority" })
         && spec
             .active_zones
             .iter()
@@ -796,7 +816,7 @@ fn signature(spec: &ActivationSpecRef<'_>, body: BodyProfile) -> bool {
                 || matches!(payment, PaymentRef::Object {
                     action: ObjectCostActionRef::RemoveCounter { counter, .. },
                     count: [1, 1], bind: None, ..
-                } if matches!(body, BodyProfile::GrantKeywords | BodyProfile::DiscardThenDraw | BodyProfile::DisempowerTarget) && counter.name == "empowered")
+                } if matches!(body, BodyProfile::GrantKeywords | BodyProfile::DiscardThenDraw | BodyProfile::DisempowerTarget | BodyProfile::UnitDiscount) && counter.name == "empowered")
         }))
 }
 
@@ -949,6 +969,7 @@ impl<'p> GearActivations<'p> {
                             BodyProfile::EmpowerSelf
                                 | BodyProfile::StrengthenSelf
                                 | BodyProfile::DisempowerTarget
+                                | BodyProfile::UnitDiscount
                                 | BodyProfile::ReactiveDraw
                                 | BodyProfile::RelocateSelf
                                 | BodyProfile::RelocateOther
@@ -1616,6 +1637,12 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         ) == Some(true)
         {
             SpendPurpose::GearAbility
+        } else if self.has_card_type(
+            source,
+            pack_symbol(self.pack, "card_type", "unit").unwrap_or(u32::MAX),
+        ) == Some(true)
+        {
+            SpendPurpose::UnitAbility
         } else {
             SpendPurpose::Other
         };
@@ -2440,6 +2467,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 BodyProfile::GrantKeywords
                     | BodyProfile::DiscardThenDraw
                     | BodyProfile::DisempowerTarget
+                    | BodyProfile::UnitDiscount
             )
             .then(|| EmpowerRules::from_pack(self.pack).map(|rules| (rules, self.pack)))
             .transpose()

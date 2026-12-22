@@ -389,6 +389,12 @@ impl Predict {
         positions
     }
 
+    /// Private reordering invalidates old positions only for the inspected cards.
+    pub(crate) fn forget_cards(&mut self, zone: ZoneId, objects: &[EntityRef]) {
+        self.known
+            .retain(|r| r.zone != zone || !objects.contains(&r.object));
+    }
+
     /// Call after a private permutation such as a shuffle. Shuffling may
     /// retain the same physical card at the top and still breaks knowledge.
     pub fn forget_zone(&mut self, zone: ZoneId) {

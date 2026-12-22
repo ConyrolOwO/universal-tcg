@@ -184,3 +184,68 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         Ok(out)
     }
 }
+
+impl<R: RngSource + Clone> Duel<'_, R> {
+    pub(super) fn gear_discount_masks(&self, actor: SeatId) -> Result<std::ops::Range<u16>> {
+        // The low four Gear flags encode timing and the independent energy waiver.
+        let count = self.view().gear_discount_sources(actor).len();
+        if count > 12 {
+            return Err(BallotError::TooManyChoices.into());
+        }
+        Ok(1..(1 << count))
+    }
+
+    pub(super) fn select_gear_discounts(&mut self, actor: SeatId, mask: u16) -> Result<()> {
+        let available = self.view().gear_discount_sources(actor);
+        if available.len() > 12 || mask == 0 || usize::from(mask) >= 1 << available.len() {
+            return Err(BallotError::StaleRequest.into());
+        }
+        self.facts.selected_gear_discounts = available
+            .into_iter()
+            .enumerate()
+            .filter_map(|(i, source)| (mask & (1 << i) != 0).then_some(source))
+            .collect();
+        Ok(())
+    }
+
+    // Keep each source optional. Only successful finalization consumes selected sources.
+    pub(super) fn append_discounted_gear(
+        &mut self,
+        actor: SeatId,
+        ballot: &mut PriorityBallot,
+    ) -> Result<()> {
+        for mask in self.gear_discount_masks(actor)? {
+            self.select_gear_discounts(actor, mask)?;
+            let board = DeploymentBoard {
+                board: &self.board,
+                fields: &self.fields[..2 + usize::from(self.additional_battlefield.is_some())],
+                services: BoardServices {
+                    history: self.turn.history(),
+                    resources: None,
+                    facts: &self.facts,
+                },
+            };
+            let gear = self.rules.deployment.options(
+                &DeploymentContext {
+                    world: &mut self.entry.world,
+                    pools: &mut self.resources,
+                    runes: &self.rules.runes,
+                    board: &board,
+                },
+                self.turn.priority(),
+                actor,
+            );
+            let reveals = self.discover_revealed_gear(actor);
+            self.facts.selected_gear_discounts.clear();
+            for option in gear {
+                if option.kind == DeploymentKind::Gear {
+                    ballot.push(PriorityAction::DiscountedGear(option, mask))?;
+                }
+            }
+            for option in reveals {
+                ballot.push(PriorityAction::DiscountedReveal(option, mask))?;
+            }
+        }
+        Ok(())
+    }
+}

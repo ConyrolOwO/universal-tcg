@@ -568,10 +568,13 @@ impl<'p, R: RngSource + Clone> RiftboundSession<'p, R> {
                         if let Some(progress) = self.publish_native(native)? {
                             return Ok(progress);
                         }
-                        if self.duel.turn().priority().window() == window
-                            && self.duel.pending_triggers().is_empty()
-                        {
-                            return Err(MatchError::Window(window).into());
+                        if self.duel.turn().priority().window() == window {
+                            if self.duel.pending_triggers().is_empty() {
+                                return Err(MatchError::Window(window).into());
+                            }
+                            // No choice remains on this item. A captured trigger
+                            // must enter placement before cleanup can progress.
+                            self.duel.begin_trigger_placement()?;
                         }
                     }
                 }

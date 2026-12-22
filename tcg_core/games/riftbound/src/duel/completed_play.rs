@@ -41,6 +41,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         announced: &AnnouncedDeployment,
         entered: EnteredDeployment,
     ) -> Result<()> {
+        self.bind_ending_unit(id, entered.object);
         let actor = entered.actor;
         let index = usize::from(actor.index());
         let ordinal = self.completed_ordinals[index]
@@ -177,19 +178,24 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             && deployment_kind.is_none()
             && let Some(symbol) = pack_symbol(self.pack, "play_fact", "paid_four_energy")
         {
-            let scoped = self
+            let spent = self
                 .rules
                 .deployment
                 .legend_resources()
-                .resource_id(crate::legend_resources::SpendingScope::Showdown);
-            let spent = payment
-                .spent_amount(actor, self.rules.runes.energy())
-                .saturating_add(scoped.map_or(0, |id| payment.spent_amount(actor, id)));
+                .spent_energy(payment, actor);
             if spent >= 4
                 && let Some(known) = facts.with(symbol)
             {
                 facts = known;
             }
+        }
+        if let Some(symbol) = pack_symbol(self.pack, "play_fact", "no_experience_paid")
+            && let Some(xp) = pack_symbol(self.pack, "resource", "experience")
+            && !matches!(play.kind, CompletedPlayKind::Card { payment, .. }
+                if payment.spent_amount(actor, ResourceId(xp as u8)) > 0)
+            && let Some(known) = facts.with(symbol)
+        {
+            facts = known;
         }
         if disclosed
             && let Some(symbol) =

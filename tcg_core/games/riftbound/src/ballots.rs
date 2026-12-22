@@ -75,11 +75,14 @@ pub struct DeferredAction {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum PriorityAction {
     Deploy(DeploymentOption),
+    DiscountedGear(DeploymentOption, u16),
+    DiscountedReveal(HiddenPermanentOption, u16),
     Spell(SpellOption),
     Move(MoveCommand),
     Rune(RuneAction),
     LegendResource(LegendResourceAction),
     Hide(HideOption),
+    HideForEnergy(HideOption),
     RevealUnit(HiddenUnitOption),
     RevealGear(HiddenPermanentOption),
     ActivateGear(GearActivationOption),
@@ -163,12 +166,15 @@ impl PriorityBallot {
         u16::try_from(buffers.actions.len()).map_err(|_| BallotError::TooManyChoices)?;
         let mut projected = action.spec();
         let priced = match action {
-            PriorityAction::Deploy(deployment) => Some((deployment.energy, deployment.power)),
+            PriorityAction::Deploy(deployment) | PriorityAction::DiscountedGear(deployment, _) => {
+                Some((deployment.energy, deployment.power))
+            }
             PriorityAction::Spell(spell) => Some((spell.energy, spell.power)),
             PriorityAction::Hide(hide) => Some((0, hide.power)),
-            PriorityAction::RevealUnit(option) | PriorityAction::RevealGear(option) => {
-                Some((option.energy, option.power))
-            }
+            PriorityAction::HideForEnergy(_) => Some((1, 0)),
+            PriorityAction::RevealUnit(option)
+            | PriorityAction::RevealGear(option)
+            | PriorityAction::DiscountedReveal(option, _) => Some((option.energy, option.power)),
             PriorityAction::ActivateGear(activation) => Some((activation.energy, activation.power)),
             _ => None,
         };
@@ -267,6 +273,16 @@ impl PriorityAction {
 
     fn spec(self) -> ActionSpec {
         match self {
+            Self::DiscountedGear(option, mask) => {
+                let mut result = Self::Deploy(option).spec();
+                result.flags |= mask << 4;
+                result
+            }
+            Self::DiscountedReveal(option, mask) => {
+                let mut result = Self::RevealGear(option).spec();
+                result.flags |= mask << 4;
+                result
+            }
             Self::Deploy(option) => ActionSpec {
                 kind: match option.kind {
                     DeploymentKind::Unit => PriorityActionKind::PlayUnit,
@@ -315,8 +331,9 @@ impl PriorityAction {
                 ..ActionSpec::default()
             },
             Self::LegendResource(action) => action.projection(),
-            Self::Hide(option) => ActionSpec {
+            Self::Hide(option) | Self::HideForEnergy(option) => ActionSpec {
                 kind: PriorityActionKind::Hide as u16,
+                flags: u16::from(matches!(self, Self::HideForEnergy(_))),
                 subject: Some(option.choice.source),
                 aux: u16::from(option.choice.site.0),
                 ..ActionSpec::default()

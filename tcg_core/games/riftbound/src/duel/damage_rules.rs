@@ -18,8 +18,6 @@ use super::*;
 
 pub(super) struct DamageRules<'p> {
     by_card: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
-    spell_bonus: Option<u32>,
-    bonus_stat: Option<u32>,
     prevent_damage: Option<u32>,
     chosen_penalty: Option<u32>,
     opposing_damage_lethal: Option<u32>,
@@ -57,8 +55,6 @@ impl<'p> DamageRules<'p> {
         }
         Ok(Self {
             by_card,
-            spell_bonus: pack_symbol(pack, "trait", "spell_damage_bonus"),
-            bonus_stat: pack_symbol(pack, "stat", "bonus_damage"),
             prevent_damage: pack_symbol(pack, "trait", "prevent_damage"),
             chosen_penalty: pack_symbol(pack, "trait", "chosen_might_penalty"),
             opposing_damage_lethal: pack_symbol(pack, "trait", "lethal_opposing_damage"),
@@ -104,57 +100,6 @@ impl<'p> DamageRules<'p> {
         source: EntityRef,
     ) -> bool {
         self.self_trait(board, source, self.chosen_penalty)
-    }
-
-    fn attached_bonus(&self, board: &BoardView<'_, '_>, actor: SeatId) -> Option<u32> {
-        let Some(stat_id) = self.bonus_stat else {
-            return Some(0);
-        };
-        let mut bonus = 0u32;
-        for (gear, host) in board.attachments() {
-            if board.controller(host) != Some(actor) {
-                continue;
-            }
-            let Some(rules) = board
-                .card_definition(gear)
-                .and_then(|definition| self.by_card.get(&definition))
-            else {
-                continue;
-            };
-            for rule in rules {
-                for modifier in rule.modifiers_for(board, gear, host).ok()? {
-                    if let VmModifier::AddStat { stat, amount } = modifier
-                        && stat == stat_id
-                    {
-                        bonus = bonus.checked_add(u32::try_from(amount).ok()?)?;
-                    }
-                }
-            }
-        }
-        Some(bonus)
-    }
-
-    fn bonus_at(
-        &self,
-        board: &BoardView<'_, '_>,
-        field: SelectedBattlefield,
-        hit: &DamageDraft,
-    ) -> Option<u32> {
-        let mut bonus = 0;
-        if let Some(rules) = self.by_card.get(&field.definition) {
-            for rule in rules {
-                for modifier in rule
-                    .modifiers_for_actor(board, field.card, hit.target.lki.entity, hit.actor)
-                    .ok()?
-                {
-                    if matches!(modifier, VmModifier::AddTrait(id) if self.spell_bonus == Some(id))
-                    {
-                        bonus += 1;
-                    }
-                }
-            }
-        }
-        Some(bonus)
     }
 
     pub(super) fn lethal_controllers(&self, board: &BoardView<'_, '_>, zones: Zones) -> u8 {
@@ -316,6 +261,7 @@ pub(super) struct SpellDamagePolicy<'a, 'p> {
     pub(super) rules: &'a DamageRules<'p>,
     pub(super) fields: [Option<SelectedBattlefield>; 3],
     pub(super) effect_source: Option<EntityRef>,
+    pub(super) bonus_already_allocated: bool,
     pub(super) shields: RefCell<Vec<DamageShield>>,
     pub(super) global: &'a [PreventionSource],
     pub(super) answers: &'a [PreventionAnswer],
@@ -337,22 +283,28 @@ impl BattlefieldPolicy for SpellDamagePolicy<'_, '_> {
                 }
                 let mut amount = hit.amount;
                 if amount > 0
+                    && !self.bonus_already_allocated
                     && let Some(source) = self.effect_source
                     && hit.source.is_none_or(|actual| actual == source)
                 {
-                    amount = amount.checked_add(self.rules.attached_bonus(board, hit.actor)?)?;
+                    amount = amount.checked_add(board.attached_damage_bonus(hit.actor)?)?;
                     amount = amount.checked_add(board.spell_damage_bonus(source))?;
                 }
-                if self
-                    .effect_source
-                    .is_some_and(|source| hit.source.is_none_or(|actual| actual == source))
+                if !self.bonus_already_allocated
+                    && self
+                        .effect_source
+                        .is_some_and(|source| hit.source.is_none_or(|actual| actual == source))
                     && let Some(field) = self
                         .fields
                         .iter()
                         .flatten()
                         .find(|field| field.site == hit.target.lki.location.zone)
                 {
-                    amount = amount.checked_add(self.rules.bonus_at(board, *field, hit)?)?;
+                    amount = amount.checked_add(board.field_damage_bonus(
+                        field.card,
+                        hit.target.lki.entity,
+                        hit.actor,
+                    )?)?;
                 }
                 amount = amount.checked_mul(board.damage_multiplier(hit.target.lki.entity)?)?;
                 if self.global.is_empty()

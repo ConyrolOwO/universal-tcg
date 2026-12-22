@@ -7,7 +7,7 @@ use tcg_ir::{
 };
 use tcg_pack::symbol_tag;
 
-/// Recognize an `InZone(Owned(Actor))` requirement by itself or as a direct
+/// Recognize a fixed actor or opponent roster by itself or as a direct
 /// conjunct. A choice, negation, or target-dependent zone cannot open a roster.
 pub(super) fn requires_owned_zone(
     eval: &EvalContext<'_, '_, impl ExprHost + ?Sized>,
@@ -49,7 +49,14 @@ fn required_actor_zone(program: RuleProgram<'_>, filter: u32) -> Option<u32> {
     let ArchivedCellValue::Node(owner) = field(program, zone, "owner")? else {
         return None;
     };
-    (tag(program, owner.to_native())? == symbol_tag("actor")).then_some(zone)
+    let owner = owner.to_native();
+    if tag(program, owner)? == symbol_tag("opponent") {
+        let ArchivedCellValue::Node(player) = field(program, owner, "player")? else {
+            return None;
+        };
+        return (tag(program, player.to_native())? == symbol_tag("actor")).then_some(zone);
+    }
+    (tag(program, owner)? == symbol_tag("actor")).then_some(zone)
 }
 
 fn tag(program: RuleProgram<'_>, index: u32) -> Option<u32> {

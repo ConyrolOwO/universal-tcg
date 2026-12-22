@@ -264,9 +264,13 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 IncarnationChange::Preserve,
             )
         };
+        // CR 417.5: simultaneously recycled cards go under the deck in random order.
+        let mut rng = self.entry.rng.clone();
+        let mut recycled = prediction.recycled.clone();
+        tcg_core::random::shuffle(&mut recycled, &mut rng)?;
         let mark = world.begin()?;
         let result = (|| {
-            for &card in &prediction.recycled {
+            for &card in &recycled {
                 place(world, card, bottom)?;
             }
             for &card in prediction.kept.iter().rev() {
@@ -279,7 +283,15 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             return Err(error.into());
         }
         world.commit(mark)?;
-        for &card in &prediction.original {
+        self.entry.rng = rng;
+        self.predict
+            .forget_cards(prediction.deck, &prediction.original);
+        // A single card has a known bottom position. Shuffled groups do not.
+        if let [card] = recycled.as_slice() {
+            self.predict
+                .mark_private_deck_card(prediction.origin.actor, *card, prediction.deck);
+        }
+        for &card in &prediction.kept {
             self.predict
                 .mark_private_deck_card(prediction.origin.actor, card, prediction.deck);
         }

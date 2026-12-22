@@ -386,6 +386,12 @@ impl<T> Priority<T> {
         Ok(id)
     }
 
+    /// Keep settling a batch of instructed plays before the first response window.
+    pub(crate) fn continue_instructed_batch(&mut self, parent: ChainId) {
+        debug_assert!(matches!(self.window, Window::SpellPriority(_)));
+        self.open(Window::CleaningUp(parent));
+    }
+
     /// Freeze priority while the host orders, targets and pays for captured
     /// triggers. A standalone trigger Chain saves its exact return window.
     pub fn begin_trigger_placement(&mut self) -> Result<(), PriorityError> {

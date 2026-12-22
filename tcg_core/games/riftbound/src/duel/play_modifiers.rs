@@ -1,7 +1,36 @@
 use super::*;
 use tcg_ir::vm::VmPlayModifier;
 
+impl BoardFacts {
+    pub(super) fn permits_permanent(&self, player: SeatId, kind: DeploymentKind) -> bool {
+        let index = usize::from(player.index());
+        match kind {
+            DeploymentKind::Unit => !self.unit_locks[index],
+            DeploymentKind::Gear => !self.gear_locks[index],
+        }
+    }
+}
+
 impl<R: RngSource + Clone> Duel<'_, R> {
+    pub(super) fn restrict_card_type(
+        &mut self,
+        player: SeatId,
+        card_type: u32,
+    ) -> std::result::Result<(), VmError> {
+        let is = |name| pack_symbol(self.pack, "card_type", name) == Some(card_type);
+        let locks = if is("spell") {
+            &mut self.facts.spell_locks
+        } else if is("unit") {
+            &mut self.facts.unit_locks
+        } else if is("gear") {
+            &mut self.facts.gear_locks
+        } else {
+            return Err(VmError::Malformed("unsupported play restriction"));
+        };
+        locks[usize::from(player.index())] = true;
+        Ok(())
+    }
+
     pub(super) fn grant_play_modifier(
         &mut self,
         player: SeatId,

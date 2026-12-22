@@ -16,7 +16,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         &self,
         actor: SeatId,
         source: EntityRef,
-    ) -> Vec<(DeploymentAcceleration, tcg_core::play::CostBundle)> {
+    ) -> Vec<(
+        DeploymentAcceleration,
+        crate::resources::BoxCost,
+        tcg_core::play::CostBundle,
+    )> {
         use crate::legend_resources::{SpendContext, SpendPurpose};
         let Some(definition) = self.card_definition(source) else {
             return Vec::new();
@@ -34,18 +38,17 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         self.rules.deployment.granted_acceleration_costs(
             definition,
             view.optional_cost_rebates(actor),
-            &self.rules.runes,
-            |cost| {
-                let mut price = cost.clone();
+            |price| {
                 if tax != 0 {
                     price.power.adjust_rainbow(tax, 0);
                 }
+                self.facts.discount_unit(actor, price);
                 self.rules.deployment.legend_resources().quote_box_for(
                     &self.rules.runes,
                     self.world(),
                     &self.resources,
                     actor,
-                    &price,
+                    price,
                     scope,
                     Some(source),
                 )
@@ -150,11 +153,13 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .deployment
             .select_payment_group(&context, priority, ballot, cache, request, options)?
         else {
+            let previous = priority.window();
             let id = self.rules.deployment.announce_skipped_deployment_object(
                 &mut context,
                 priority,
                 ballot,
             )?;
+            self.continue_after_deployment(previous, id);
             self.record_announced(actor, id, ordinal)?;
             self.invalidate_priority_ballot();
             return Ok(PrioritySubmission::Deployment(id));
@@ -250,6 +255,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 facts: &self.facts,
             },
         };
+        let previous = priority.window();
         let id = self.rules.deployment.complete_deployment_move(
             &mut DeploymentContext {
                 world: &mut self.entry.world,
@@ -261,6 +267,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             &paid,
             returned,
         )?;
+        self.continue_after_deployment(previous, id);
         self.record_announced(choice.actor, id, ordinal)?;
         self.invalidate_priority_ballot();
         self.rebuild_observers(None)?;
@@ -284,6 +291,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 facts: &self.facts,
             },
         };
+        let previous = priority.window();
         let id = self.rules.deployment.complete_deployment_destroy(
             &mut DeploymentContext {
                 world: &mut self.entry.world,
@@ -295,6 +303,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             paid,
             receipt,
         )?;
+        self.continue_after_deployment(previous, id);
         self.record_announced(actor, id, ordinal)?;
         Ok(id)
     }

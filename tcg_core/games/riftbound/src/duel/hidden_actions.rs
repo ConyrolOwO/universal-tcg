@@ -71,6 +71,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     pub(super) fn hide_resource_activations(
         &self,
         actor: SeatId,
+        energy: bool,
     ) -> Result<Vec<LegendResourceAction>> {
         if !matches!(self.turn.priority().window(), Window::Main(seat) if seat == actor) {
             return Ok(Vec::new());
@@ -90,13 +91,20 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             legends.expand_amounts(self.world(), &self.resources, actor, false, actions, false);
         actions.retain(|&action| {
             action.scope == SpendingScope::Board
-                && legends.useful(self.world(), action, false, true)
+                && legends.useful(self.world(), action, energy, !energy)
         });
         Ok(actions)
     }
 
-    pub(super) fn discover_hide_placements(&mut self, actor: SeatId) -> Result<Vec<HideOption>> {
+    pub(super) fn discover_hide_placements(
+        &mut self,
+        actor: SeatId,
+        energy: bool,
+    ) -> Result<Vec<HideOption>> {
         if !placement_window(self.turn.priority(), actor)
+            || energy
+                && (self.facts.free_hiding[usize::from(actor.index())]
+                    || !self.view().permits_energy_hide(actor))
             || !self
                 .battlefield_control()
                 .iter()
@@ -107,7 +115,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let sites = self.hidden_sites();
         let sites = &sites[..self.field_count()];
         let legends = self.rules.deployment.legend_resources();
-        let actions = self.hide_resource_activations(actor)?;
+        let actions = self.hide_resource_activations(actor, energy)?;
         let mut preview =
             legends.preview_credits(self.world(), &self.resources, actor, &actions)?;
         if let Some(pools) = &mut preview
@@ -120,12 +128,16 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         {
             // The placement requires one flexible resource. A quoted one-unit
             // conversion witnesses affordability, but still needs election.
-            let wild = self.rules.runes.wild();
+            let wild = if energy {
+                self.rules.runes.energy()
+            } else {
+                self.rules.runes.wild()
+            };
             if pools.amount(actor, wild) == Some(0) {
                 pools.set(actor, wild, 1)?;
             }
         }
-        Ok(self.hidden.options(
+        Ok(self.hidden.priced_options(
             &HideContext {
                 world: &mut self.entry.world,
                 pools: preview.as_mut().unwrap_or(&mut self.resources),
@@ -137,14 +149,15 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 sites,
             },
             actor,
+            energy,
         ))
     }
 
-    pub(super) fn can_hide(&mut self, choice: HideChoice) -> bool {
+    pub(super) fn can_hide(&mut self, choice: HideChoice, energy: bool) -> bool {
         let sites = self.hidden_sites();
         let sites = &sites[..self.field_count()];
-        self.hidden
-            .quote(
+        (!energy || self.view().permits_energy_hide(choice.actor))
+            && self.hidden.can_pay_price(
                 &HideContext {
                     world: &mut self.entry.world,
                     pools: &mut self.resources,
@@ -156,18 +169,26 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     sites,
                 },
                 choice,
+                energy,
             )
-            .is_ok()
     }
 
+    #[cfg(test)]
     pub(super) fn hide(&mut self, choice: HideChoice) -> Result<HideReceipt> {
+        self.hide_priced(choice, false)
+    }
+
+    pub(super) fn hide_priced(&mut self, choice: HideChoice, energy: bool) -> Result<HideReceipt> {
+        if energy && !self.view().permits_energy_hide(choice.actor) {
+            return Err(BallotError::InvalidOption.into());
+        }
         let sites = self.hidden_sites();
         let sites = &sites[..self.field_count()];
         let opponent = self
             .entry
             .observers
             .get(usize::from(choice.actor.index() ^ 1));
-        let receipt = self.hidden.commit(
+        let receipt = self.hidden.commit_priced(
             &mut HideContext {
                 world: &mut self.entry.world,
                 pools: &mut self.resources,
@@ -180,6 +201,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             },
             choice,
             opponent,
+            energy,
         )?;
         self.rebuild_observers(None)?;
         if let Some(kind) = self.event_kind(HIDE_AT_BATTLEFIELD)
@@ -265,11 +287,16 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     ) -> Option<(u32, tcg_core::play::CostBundle)> {
         use crate::legend_resources::{SpendContext, SpendPurpose};
         use crate::resources::{BoxCost, PowerRequirement};
+        if !self.facts.permits_permanent(choice.actor, kind) {
+            return None;
+        }
         let tax = self
             .view()
             .showdown_cost_increase(choice.actor, choice.source)
             .ok()?;
-        if tax == 0 {
+        if tax == 0
+            && (kind == DeploymentKind::Unit || self.facts.selected_gear_discounts.is_empty())
+        {
             return Some((0, Default::default()));
         }
         let purpose = match kind {
@@ -278,16 +305,24 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         };
         let mut power = PowerRequirement::None;
         power.adjust_rainbow(tax, 0);
+        let mut price = BoxCost { energy: 0, power };
+        if kind == DeploymentKind::Unit {
+            self.facts.discount_unit(choice.actor, &mut price);
+        } else {
+            self.view()
+                .discount_gear(choice.actor, choice.source, &mut price)
+                .ok()?;
+        }
         let bundle = self.rules.deployment.legend_resources().quote_box_for(
             &self.rules.runes,
             self.world(),
             &self.resources,
             choice.actor,
-            &BoxCost { energy: 0, power },
+            &price,
             SpendContext::from_priority(purpose, self.turn.priority()),
             Some(choice.source),
         )?;
-        Some((tax, bundle))
+        Some((price.power.total(), bundle))
     }
 
     fn price_reveals(&self, options: &mut Vec<HiddenPermanentOption>, kind: DeploymentKind) {
@@ -320,14 +355,12 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         self.price_reveals(&mut options, DeploymentKind::Unit);
         for index in 0..options.len() {
             let choice = options[index].choice;
-            let tax = options[index].power;
-            for (acceleration, _) in self.grant_acceleration_costs(actor, choice.source) {
-                let [energy, power] = acceleration.rebated_price().unwrap_or([1, 1]);
+            for (acceleration, price, _) in self.grant_acceleration_costs(actor, choice.source) {
                 options.push(HiddenUnitOption {
                     choice,
                     acceleration,
-                    energy,
-                    power: power.saturating_add(tax),
+                    energy: price.energy,
+                    power: price.power.total(),
                 });
             }
         }
@@ -386,10 +419,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let allowed = |world: &WorldState, choice| !restricted && has_capacity(world, choice);
         let window = unit_window(self.turn.turn(), &sites[..self.field_count()], &allowed);
         let route = if acceleration.elected() {
-            let (_, bundle) = self
+            let (_, _, bundle) = self
                 .grant_acceleration_costs(choice.actor, choice.source)
                 .into_iter()
-                .find(|(option, _)| *option == acceleration)
+                .find(|(option, _, _)| *option == acceleration)
                 .ok_or(DeploymentError::UnavailableAccelerate)?;
             RevealRoute::Paid {
                 kind,

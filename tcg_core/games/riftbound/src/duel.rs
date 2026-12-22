@@ -53,6 +53,9 @@ mod optional_spell_cost;
 mod ordered_spells;
 #[cfg(test)]
 mod performance;
+#[cfg(test)]
+#[allow(non_snake_case)]
+mod phaseB_wave1_tests;
 mod play_modifiers;
 mod player_information;
 mod prediction;
@@ -2231,7 +2234,8 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         let spells = self.discover_spells(actor)?;
         let mut gear_activations = self.discover_gear_activations(actor)?;
         gear_activations.extend(self.discover_granted_equipment(actor)?);
-        let hides = self.discover_hide_placements(actor)?;
+        let hides = self.discover_hide_placements(actor, false)?;
+        let energy_hides = self.discover_hide_placements(actor, true)?;
         let revealed_units = self.discover_revealed_units(actor);
         let revealed_gear = self.discover_revealed_gear(actor);
         let board = DeploymentBoard {
@@ -2257,7 +2261,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         } else {
             (None, Vec::new(), layers::MoveLimits::default())
         };
-        let ballot = choices.populate_ballot(
+        let mut ballot = choices.populate_ballot(
             &DeploymentContext {
                 world: &mut self.entry.world,
                 pools: &mut self.resources,
@@ -2289,6 +2293,10 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             },
             deferred,
         )?;
+        self.append_discounted_gear(actor, &mut ballot)?;
+        for option in energy_hides {
+            ballot.push(PriorityAction::HideForEnergy(option))?;
+        }
         self.rebuild_observers(Some(ballot.projection()))?;
         let actor = ballot.actor();
         self.priority_sequence = request.get();
@@ -2321,10 +2329,24 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             actor,
             response,
         )?;
+        let action = match action {
+            PriorityAction::DiscountedGear(option, mask) => {
+                self.select_gear_discounts(actor, mask)?;
+                PriorityAction::Deploy(option)
+            }
+            PriorityAction::DiscountedReveal(option, mask) => {
+                self.select_gear_discounts(actor, mask)?;
+                PriorityAction::RevealGear(option)
+            }
+            other => other,
+        };
         if let Some(submission) = self.offer_show_off(action)? {
             return Ok(submission);
         }
         let result = match action {
+            PriorityAction::DiscountedGear(..) | PriorityAction::DiscountedReveal(..) => {
+                unreachable!()
+            }
             PriorityAction::Deploy(option) => {
                 return self.select_deployment(option.choice, Some(option.acceleration));
             }
@@ -2360,7 +2382,8 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                     )
                 }
             }
-            PriorityAction::Hide(option) => return self.select_hide(option.choice),
+            PriorityAction::Hide(option) => return self.select_hide(option.choice, false),
+            PriorityAction::HideForEnergy(option) => return self.select_hide(option.choice, true),
             PriorityAction::RevealUnit(option) => {
                 PrioritySubmission::RevealUnit(self.reveal_unit(option)?)
             }
@@ -2799,7 +2822,13 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         self.facts.play_permissions.retain(|&(owner, object)| {
             owner != actor && self.entry.world.resolve_entity(object).is_some()
         });
+        // Ordinary ending effects have no subject. Equipment with an attached
+        // subject must still capture its own host in the dedicated pass below.
+        if let Some(kind) = self.event_kind("ending_step") {
+            self.capture_event(&board_event(kind, actor, None), |_, _| 0)?;
+        }
         self.capture_attached_ending(actor)?;
+        self.capture_ending_units()?;
         self.recall_borrowed_units()?;
         self.invalidate_priority_ballot();
         for field in self.fields.into_iter().take(self.field_count()) {
@@ -2819,15 +2848,22 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         self.facts
             .play_permissions
             .retain(|&(_, object)| self.entry.world.resolve_entity(object).is_some());
+        self.facts.max_spell_energy = [0; 2];
         self.facts.spell_locks = [false; 2];
+        self.facts.unit_locks = [false; 2];
+        self.facts.gear_locks = [false; 2];
+        self.facts.used_gear_discounts.clear();
+        self.facts.selected_gear_discounts.clear();
         self.facts.attached_this_turn.clear();
         self.facts.sacrifice_recalls_this_turn.clear();
-        self.facts.unit_scoring_this_turn.clear();
+        self.facts.unit_events_this_turn.clear();
         self.facts.next_unit_ready = [false; 2];
         self.facts.enter_ready_this_turn = [false; 2];
         self.facts.site_events_this_turn.clear();
         self.show_off.begin_turn();
         self.turn_effects.movement_locks.clear();
+        self.turn_effects.discounted_plays.clear();
+        self.turn_effects.ending_units.clear();
         self.turn_effects.death_watchers.clear();
         self.expire_information()?;
         self.clear_legend_resources()?;
@@ -3051,7 +3087,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                     && self.has_card_type(object, unit) == Some(true)
                 {
                     self.facts
-                        .unit_scoring_this_turn
+                        .unit_events_this_turn
                         .insert((object, u32::from(kind.0)));
                     let mut event =
                         self.caused_board_event(kind, score.actor, Some(object), Some(object));
@@ -3236,6 +3272,8 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
     }
 
     pub fn channel(&mut self, ready_count: u16, exhausted_bonus: u16) -> Result<RuneChannel> {
+        let bonus = self.view().extra_exhausted_runes(self.turn.active());
+        let exhausted_bonus = exhausted_bonus.saturating_add(bonus);
         Ok(self
             .turn
             .channel(&mut self.entry.world, ready_count, exhausted_bonus)?)
@@ -3256,6 +3294,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
     pub fn finish_draw(&mut self) -> Result<()> {
         self.require_no_pending_triggers()?;
         self.turn.finish_draw()?;
+        // Both pools empty before any main-phase-start abilities add resources.
+        self.turn.empty_rune_pools(&mut self.resources)?;
+        self.clear_legend_resources()?;
         if let Some(kind) = self.event_kind("immediate_main_phase_start") {
             self.capture_delayed_event(&board_event(kind, self.turn.active(), None))?;
         }
@@ -3838,7 +3879,11 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                             self.entity_zone(target).is_none_or(|zone| {
                                 !self.is_board_zone(zone)
                                     && !(activation.allows_concealed_targets
-                                        && self.zones().is_concealed(self.world(), zone))
+                                        && (self.zones().is_concealed(self.world(), zone)
+                                            || self
+                                                .zones()
+                                                .owned(activation.paid.actor, SeatZone::Champion)
+                                                == Some(zone)))
                             })
                         }) || !self.valid_declared_mover(&activation)?)
                 {
@@ -4068,8 +4113,18 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         }
         // A staged play still belongs to this item. Trigger placement leaves
         // the cleanup window, so complete that play before yielding to triggers.
-        if let Some(window) = self.open_scoped_spell_after_cleanup(id)? {
-            return Ok(window);
+        loop {
+            if self.open_pending_play(id)? {
+                return Ok(Window::CleaningUp(id));
+            }
+            let Some(window) = self.open_scoped_spell_after_cleanup(id)? else {
+                break;
+            };
+            if window != Window::CleaningUp(id) || self.facts.instructed_spell.is_some() {
+                return Ok(window);
+            }
+            // A no-choice spell was finalized immediately. Continue the batch
+            // before opening responses to any of its spells.
         }
         if self.open_replay_after_cleanup(id)?
             || self.open_linked_replay(id)?
@@ -4367,6 +4422,14 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         {
             Item::Spell(spell) => {
                 spell.announcement_facts = announcement_facts;
+                // Count a single finalized spell's actual payment, even if later countered.
+                let spent = self
+                    .rules
+                    .deployment
+                    .legend_resources()
+                    .spent_energy(&spell.paid.receipt, actor);
+                let prior = &mut self.facts.max_spell_energy[usize::from(actor.index())];
+                *prior = (*prior).max(spent);
                 if matches!(spell.origin(), crate::spells::SpellOrigin::Concealed { .. })
                     && let Some(counter) = pack_symbol(self.pack, "counter", "played_face_down")
                 {
@@ -4385,13 +4448,23 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 let index = usize::from(actor.index());
                 if deployment.kind == DeploymentKind::Unit {
                     self.facts.next_unit_accelerate[index] = false;
+                    self.turn_effects.discounted_plays.extend(
+                        self.facts.next_unit_discounts[index]
+                            .drain(..)
+                            .map(|(donor, _, _)| (id, donor)),
+                    );
                     // Reserve a one-shot grant on the paid play. Reactions can
                     // enter first without taking it from the earlier announcement.
                     if std::mem::take(&mut self.facts.next_unit_ready[index]) {
                         deployment.grant_ready_entry();
                     }
-                } else if deployment.waived_gear_energy {
-                    self.facts.gear_waivers[index].pop();
+                } else {
+                    self.facts
+                        .used_gear_discounts
+                        .extend(self.facts.selected_gear_discounts.drain(..));
+                    if deployment.waived_gear_energy {
+                        self.facts.gear_waivers[index].pop();
+                    }
                 }
             }
             _ => unreachable!("only cards use the paid announcement path"),
@@ -4577,6 +4650,14 @@ struct DeploymentBoard<'a, 'p> {
 }
 
 impl DeploymentState for DeploymentBoard<'_, '_> {
+    fn discount_unit(&self, actor: SeatId, price: &mut crate::resources::BoxCost) {
+        self.services.facts.discount_unit(actor, price);
+    }
+
+    fn permits_permanent(&self, actor: SeatId, kind: DeploymentKind) -> bool {
+        self.services.facts.permits_permanent(actor, kind)
+    }
+
     fn permits_banished(&self, actor: SeatId, source: EntityRef) -> bool {
         self.services
             .facts
@@ -5051,14 +5132,29 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             return Err(MatchError::MissingSymbol("rune channel zones").into());
         }
         let orientation = Self::native_orientation(orientation)?;
+        let bonus = if count > 0 {
+            usize::from(self.view().extra_exhausted_runes(player))
+        } else {
+            0
+        };
         let world = &mut self.entry.world;
         let available = world.members(from).ok_or(WorldError::NoZone(from))?;
-        let objects = available[..available.len().min(count as usize)].to_vec();
+        // Only the requested runes count for follow-up conditions. All
+        // replacements share the same transaction and consume the next runes.
+        let original = available.len().min(count as usize);
+        let objects = available[..available.len().min(original + bonus)].to_vec();
         let bottom = world.members(to).ok_or(WorldError::NoZone(to))?.len();
         let mark = world.begin()?;
         let result = (|| {
             for (index, &entity) in objects.iter().enumerate() {
-                world.set_orientation(entity, orientation)?;
+                world.set_orientation(
+                    entity,
+                    if index < original {
+                        orientation
+                    } else {
+                        crate::turn::EXHAUSTED
+                    },
+                )?;
                 world.move_entity(
                     entity,
                     Location {
@@ -5075,7 +5171,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             return Err(error.into());
         }
         world.commit(mark)?;
-        Ok(applied(objects.len() as i32, Some(to)))
+        Ok(applied(original as i32, Some(to)))
     }
 }
 
@@ -5195,12 +5291,22 @@ impl<R: RngSource + Clone> tcg_ir::vm::VmHost for Duel<'_, R> {
             }
             return Ok(HostStep::Complete(result));
         }
+        if matches!(grant.origin_zones.as_slice(), [zone] if zone.name == "banish")
+            && matches!(
+                grant.duration,
+                tcg_ir::play_spec::GrantDurationRef::OneShotImmediate
+            )
+        {
+            return self
+                .queue_banished_play(request, grant, registers, inputs, targets)
+                .map_err(|error| VmError::HostFailure(error.to_string()));
+        }
         // A discounted trash spell carries its own exit replacement. Preserve
         // that grant for the spell pipeline, including target and payment checks.
         if matches!(grant.origin_zones.as_slice(), [zone] if zone.name == "hand"
             || (zone.name == "trash"
                 && grant.exit_replacement.is_none()
-                && matches!(grant.cost_override, tcg_ir::play_spec::CostOverrideRef::Discount(_))))
+                && matches!(grant.cost_override, tcg_ir::play_spec::CostOverrideRef::Discount(_) | tcg_ir::play_spec::CostOverrideRef::Free)))
         {
             self.offer_filtered_unit(request, grant, registers, inputs, targets)
                 .map_err(|error| VmError::HostFailure(error.to_string()))
@@ -5435,10 +5541,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             return self.begin_resolution_payment(origin, resources);
         }
         if let VmIntent::RestrictPlayUntilTurnEnd { player, card_type } = intent {
-            if pack_symbol(self.pack, "card_type", "spell") != Some(card_type) {
-                return Err(VmError::Malformed("unsupported play restriction"));
-            }
-            self.facts.spell_locks[usize::from(player.index())] = true;
+            self.restrict_card_type(player, card_type)?;
             return Ok(HostStep::Complete(applied(1, None)));
         }
         if let VmIntent::WinGame { player } = intent {
@@ -5477,6 +5580,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 (PrefixSelection::LookThenOptionalDrawOne, PrefixRemainder::ToZone(trash)) => {
                     Some(deck_inspection::InspectionRoute::DrawAndTrash(*trash))
                 }
+                (PrefixSelection::LookThenChooseOne, PrefixRemainder::RandomizedBottom) => {
+                    Some(deck_inspection::InspectionRoute::DrawOneAndRecycle)
+                }
                 (PrefixSelection::LookThenOptionalRevealOne, PrefixRemainder::RandomizedBottom) => {
                     Some(deck_inspection::InspectionRoute::RevealAndRecycle)
                 }
@@ -5502,9 +5608,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         }
         if let VmIntent::ReturnToOwner { cards, zone_kind } = &intent
             && let [card] = cards.as_slice()
-            && self
-                .entity_zone(*card)
-                .is_some_and(|zone| self.zones().is_concealed(self.world(), zone))
+            && self.entity_zone(*card).is_some_and(|zone| {
+                self.zones().is_concealed(self.world(), zone)
+                    || self.zones().owned(origin.actor, SeatZone::Champion) == Some(zone)
+            })
             && pack_symbol(self.pack, "zone", "hand") == Some(*zone_kind)
         {
             if let Some(target_card) = self.entity_card_def(*card)
@@ -5575,6 +5682,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 cards,
                 audience: tcg_ir::vm::Audience::All,
             } => self.reveal_deck_prefix(origin, &cards),
+            VmIntent::Reveal {
+                cards,
+                audience: tcg_ir::vm::Audience::Players(viewers),
+            } => self.look_at_deck_prefix(&viewers, &cards),
             VmIntent::RevealZoneForResolution { .. }
             | VmIntent::GrantControlledZoneVisibilityUntilTurnEnd { .. } => {
                 self.apply_information(origin, &intent)

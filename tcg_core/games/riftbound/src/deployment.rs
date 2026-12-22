@@ -53,6 +53,7 @@ const CLOCKWORK_KEEPER: &str = "riftbound:clockwork-keeper";
 const OPTIONAL_CALM: &str = "optional_calm";
 const OPTIONAL_ENERGY: &str = "optional_energy";
 const OPTIONAL_POWER: &str = "optional_power";
+const OPTIONAL_EXPERIENCE: &str = "optional_experience";
 // Address the V2 archive's projected gameplay identity.
 const CLOCKWORK_GAMEPLAY: [u8; 32] = [
     0x92, 0xfd, 0xf0, 0xb4, 0xfd, 0x83, 0x2f, 0xac, 0x3c, 0x3e, 0x32, 0x4b, 0x15, 0x70, 0x83, 0x74,
@@ -64,6 +65,12 @@ pub trait DeploymentState {
     fn permits_banished(&self, _actor: SeatId, _source: EntityRef) -> bool {
         false
     }
+    fn discount_unit(&self, _actor: SeatId, _price: &mut BoxCost) {}
+
+    fn permits_permanent(&self, _actor: SeatId, _kind: DeploymentKind) -> bool {
+        true
+    }
+
     fn next_unit_accelerate(&self, _actor: SeatId) -> bool {
         false
     }
@@ -597,13 +604,12 @@ impl<'p> Deployments<'p> {
         &self,
         definition: CardDefId,
         rebates: u32,
-        runes: &RuneRules,
-        quote: impl Fn(&BoxCost) -> Option<CostBundle>,
-    ) -> Vec<(DeploymentAcceleration, CostBundle)> {
+        quote: impl Fn(&mut BoxCost) -> Option<CostBundle>,
+    ) -> Vec<(DeploymentAcceleration, BoxCost, CostBundle)> {
         let Some(card) = self.pack.cards.get(definition.0 as usize) else {
             return Vec::new();
         };
-        let showdown = self.legends.resource_id(SpendingScope::Showdown);
+
         DeploymentAcceleration::choices(rebates)
             .iter()
             .filter_map(|&choice| {
@@ -616,10 +622,10 @@ impl<'p> Deployments<'p> {
                     power: PowerRequirement::None,
                 };
                 fee.add_to(&mut cost).ok()?;
-                let mut bundle = quote(&cost)?;
-                fee.mark_payment(&mut bundle, runes.energy(), showdown)
-                    .ok()?;
-                Some((choice, bundle))
+                let mut bundle = quote(&mut cost)?;
+                fee.cap_at_payment(&cost).ok()?;
+                fee.mark_payment(&mut bundle, &self.legends).ok()?;
+                Some((choice, cost, bundle))
             })
             .collect()
     }
@@ -755,7 +761,7 @@ impl<'p> Deployments<'p> {
                     .take(1 + usize::from(can_accelerate || can_waive))
                 {
                     let mut extra_destinations = Vec::new();
-                    let accelerations = if accelerate && !can_waive {
+                    let accelerations: &[DeploymentAcceleration] = if accelerate && !can_waive {
                         self.entry_choices(definition, rebates)
                     } else {
                         &[DeploymentAcceleration::Declined]
@@ -773,10 +779,21 @@ impl<'p> Deployments<'p> {
                                 .board
                                 .destination_surcharge(context.world, actor, source, destination)
                                 .is_some();
-                        for acceleration in accelerations.iter().copied().flat_map(|mode| {
-                            std::iter::once(mode)
-                                .chain(paid_route.then(|| mode.with_destination_fee()))
-                        }) {
+                        // A replacement for the printed box may still pay optional entry costs.
+                        let alternate = profile.kind == DeploymentKind::Unit
+                            && spec.is_some_and(|spec| !spec.alt_routes.is_empty());
+                        for acceleration in accelerations
+                            .iter()
+                            .copied()
+                            .flat_map(|mode| {
+                                std::iter::once(mode)
+                                    .chain(alternate.then(|| mode.with_alternate()))
+                            })
+                            .flat_map(|mode| {
+                                std::iter::once(mode)
+                                    .chain(paid_route.then(|| mode.with_destination_fee()))
+                            })
+                        {
                             if let Ok(plan) = self.prepare_scoped(
                                 context,
                                 priority,
@@ -928,7 +945,8 @@ impl<'p> Deployments<'p> {
             if matches!(
                 action.credit,
                 crate::legend_resources::ActivationCredit::Exchange(_)
-            ) {
+            ) || action.scope == SpendingScope::UnitEnergy
+            {
                 let mut world = context.world.clone();
                 let mut pools = context.pools.clone();
                 self.legends.commit_activation(
@@ -1231,6 +1249,16 @@ impl<'p> Deployments<'p> {
         })
     }
 
+    pub(crate) fn offers_experience(&self, card: CardDefId) -> bool {
+        self.profile(card)
+            .and_then(|profile| profile.spec.as_ref())
+            .is_some_and(|spec| {
+                spec.repeat_costs
+                    .iter()
+                    .any(|fee| fee.id.value == OPTIONAL_EXPERIENCE)
+            })
+    }
+
     pub(crate) fn quote_instructed_unit<T>(
         &self,
         context: &DeploymentContext<'_, impl DeploymentState>,
@@ -1381,6 +1409,8 @@ impl<'p> Deployments<'p> {
             | ScopedQuote::Listing { .. } => None,
         };
         let instructed = instruction.is_some();
+        let elect_optional = elect_optional
+            || instructed && quote.acceleration() == Some(DeploymentAcceleration::Experience);
         let world = &*context.world;
         let entity = world
             .resolve_entity(source)
@@ -1417,6 +1447,9 @@ impl<'p> Deployments<'p> {
             },
             |profile| profile.kind,
         );
+        if !context.board.permits_permanent(actor, kind) {
+            return Err(DeploymentError::InvalidSource);
+        }
         let permitted = Some(origin) == self.zones.owned(actor, SeatZone::Banish)
             && context.board.permits_banished(actor, source);
         let (owns_origin, owner, controller) = if let Some((instruction, staged)) = instruction {
@@ -1650,6 +1683,59 @@ impl<'p> Deployments<'p> {
             };
             timing = validate_default(spec, origin_kind, &eval, instructed || permitted)?;
             let grant = spec.default.as_ref().expect("validated default route");
+            if quote
+                .acceleration()
+                .is_some_and(|choice| choice as u16 & DeploymentAcceleration::Alternate as u16 != 0)
+            {
+                let [route] = spec.alt_routes.as_slice() else {
+                    return Err(DeploymentError::InvalidSource);
+                };
+                if instructed
+                    || kind != DeploymentKind::Unit
+                    || !matches!(route.timing, TimingRef::Inherit)
+                    || !matches!(route.duration, GrantDurationRef::Static)
+                    || route.exit_replacement.is_some()
+                    || route.target_filter.is_some()
+                    || !route
+                        .origin_zones
+                        .iter()
+                        .any(|zone| zone.id == u32::from(origin_kind))
+                    || !eval
+                        .bool(route.condition.ok_or(DeploymentError::InvalidSource)?.index)
+                        .map_err(VmError::from)?
+                {
+                    return Err(DeploymentError::InvalidSource);
+                }
+                let CostOverrideRef::Alternative(bundle) = &route.cost_override else {
+                    return Err(DeploymentError::Unsupported(id));
+                };
+                let [stage] = bundle.stages.as_slice() else {
+                    return Err(DeploymentError::Unsupported(id));
+                };
+                let [
+                    PaymentRef::Resource {
+                        payer: None,
+                        resource,
+                        amount,
+                    },
+                ] = stage.payments.as_slice()
+                else {
+                    return Err(DeploymentError::Unsupported(id));
+                };
+                let domain = RuneDomain::ALL
+                    .into_iter()
+                    .find(|d| u32::from(context.runes.power(*d).0) == resource.id)
+                    .ok_or(DeploymentError::Unsupported(id))?;
+                let amount = u32::try_from(eval.int(amount.index).map_err(VmError::from)?)
+                    .map_err(|_| DeploymentError::Unsupported(id))?;
+                cost = BoxCost {
+                    energy: 0,
+                    power: PowerRequirement::OneOf {
+                        amount,
+                        domains: vec![domain],
+                    },
+                };
+            }
             if spec.additional_cost.is_some() {
                 if kind != DeploymentKind::Unit
                     || elect_optional
@@ -1692,11 +1778,11 @@ impl<'p> Deployments<'p> {
                 .strings
                 .get(archived.card_id.to_native() as usize)
                 .map(|key| key.as_str());
-            if !instructed
+            if (!instructed || elect_optional)
                 && spec.repeat_costs.iter().any(|fee| {
                     matches!(
                         fee.id.value,
-                        OPTIONAL_CALM | OPTIONAL_POWER | OPTIONAL_ENERGY
+                        OPTIONAL_CALM | OPTIONAL_POWER | OPTIONAL_ENERGY | OPTIONAL_EXPERIENCE
                     )
                 })
             {
@@ -1768,9 +1854,7 @@ impl<'p> Deployments<'p> {
                 } else {
                     rebates
                 };
-                acceleration
-                    .without_destination_fee()
-                    .adjust(rebates, fee)?;
+                acceleration.entry_fee().adjust(rebates, fee)?;
             }
             fee.add_to(&mut cost)?;
         }
@@ -1814,7 +1898,10 @@ impl<'p> Deployments<'p> {
             Timing::Main => self.main_timing,
             Timing::Resource => return Err(DeploymentError::Unsupported(id)),
         };
-        let mut optional_payment = if elect_optional {
+        let experience = optional_fee
+            .filter(|_| elect_optional)
+            .and_then(|fee| fee.experience.map(|id| (fee, id)));
+        let mut optional_payment = if elect_optional && experience.is_none() {
             let elected = optional_fee.ok_or(DeploymentError::InvalidOptionalPayment)?;
             let payment = elected.payment();
             payment
@@ -1846,6 +1933,9 @@ impl<'p> Deployments<'p> {
             )?;
             if let Some(amount) = additional {
                 price.power.adjust_rainbow(amount, 0);
+            }
+            if kind == DeploymentKind::Unit {
+                context.board.discount_unit(actor, &mut price);
             }
             let ordinary = |world: &WorldState, pools: &ResourcePools| {
                 self.legends.quote_box_for(
@@ -1911,17 +2001,34 @@ impl<'p> Deployments<'p> {
                     .ok_or(DeploymentError::Unaffordable)?;
                 (cost, costs, scoped, None)
             };
-        let showdown_energy = self.legends.resource_id(SpendingScope::Showdown);
+
+        // Non-standard costs follow the final discounted box, even for a
+        // free instructed play. Keep the signed component in the receipt.
+        if let Some((fee, resource)) = experience {
+            if context.pools.amount(actor, resource).unwrap_or_default() < fee.remaining {
+                return Err(DeploymentError::Unaffordable);
+            }
+            costs.stages.push(vec![Payment::Component {
+                id: fee.component,
+                bundle: CostBundle {
+                    stages: vec![vec![Payment::Spend {
+                        payer: actor,
+                        resource,
+                        amount: fee.remaining,
+                    }]],
+                },
+            }]);
+        }
         if let Some(mut fee) = acceleration {
             fee.cap_at_payment(&cost)?;
-            fee.mark_payment(&mut costs, context.runes.energy(), showdown_energy)?;
+            fee.mark_payment(&mut costs, &self.legends)?;
         }
         if let Some(fee) = optional_payment.as_mut() {
             fee.cap_at_payment(&cost)
                 .map_err(|_| DeploymentError::InvalidOptionalPayment)?;
         }
         if let Some(fee) = optional_payment {
-            fee.mark_payment(&mut costs, context.runes.energy(), showdown_energy)
+            fee.mark_payment(&mut costs, &self.legends)
                 .map_err(|_| DeploymentError::InvalidOptionalPayment)?;
         }
         let chain = self
@@ -2256,10 +2363,25 @@ impl<'a> ScopedQuote<'a> {
 #[repr(u16)]
 pub enum DeploymentAcceleration {
     Declined = 0,
+    Experience = 1 << 13,
     Printed = crate::ballots::ACCELERATE,
     RebateEnergy = crate::ballots::ACCELERATE | (1 << 4),
     RebatePower = crate::ballots::ACCELERATE | (1 << 5),
     RebateBoth = crate::ballots::ACCELERATE | (1 << 4) | (1 << 5),
+    Alternate = 1 << 7,
+    AlternatePrinted = Self::Alternate as u16 | Self::Printed as u16,
+    AlternateRebateEnergy = Self::Alternate as u16 | Self::RebateEnergy as u16,
+    AlternateRebatePower = Self::Alternate as u16 | Self::RebatePower as u16,
+    AlternateRebateBoth = Self::Alternate as u16 | Self::RebateBoth as u16,
+    DestinationAlternatePrinted =
+        crate::ballots::UNIT_DESTINATION_FEE | Self::AlternatePrinted as u16,
+    DestinationAlternateRebateEnergy =
+        crate::ballots::UNIT_DESTINATION_FEE | Self::AlternateRebateEnergy as u16,
+    DestinationAlternateRebatePower =
+        crate::ballots::UNIT_DESTINATION_FEE | Self::AlternateRebatePower as u16,
+    DestinationAlternateRebateBoth =
+        crate::ballots::UNIT_DESTINATION_FEE | Self::AlternateRebateBoth as u16,
+    DestinationAlternate = crate::ballots::UNIT_DESTINATION_FEE | Self::Alternate as u16,
     Destination = crate::ballots::UNIT_DESTINATION_FEE,
     DestinationPrinted = crate::ballots::UNIT_DESTINATION_FEE | Self::Printed as u16,
     DestinationRebateEnergy = crate::ballots::UNIT_DESTINATION_FEE | Self::RebateEnergy as u16,
@@ -2278,7 +2400,15 @@ impl DeploymentAcceleration {
 
     pub const fn from_flags(flags: u16) -> Option<Self> {
         let mode = match flags & !crate::ballots::UNIT_DESTINATION_FEE {
+            flags if flags == Self::Alternate as u16 => Some(Self::Alternate),
+            flags if flags == Self::AlternatePrinted as u16 => Some(Self::AlternatePrinted),
+            flags if flags == Self::AlternateRebateEnergy as u16 => {
+                Some(Self::AlternateRebateEnergy)
+            }
+            flags if flags == Self::AlternateRebatePower as u16 => Some(Self::AlternateRebatePower),
+            flags if flags == Self::AlternateRebateBoth as u16 => Some(Self::AlternateRebateBoth),
             flags if flags == Self::Declined as u16 => Some(Self::Declined),
+            flags if flags == Self::Experience as u16 => Some(Self::Experience),
             flags if flags == Self::Printed as u16 => Some(Self::Printed),
             flags if flags == Self::RebateEnergy as u16 => Some(Self::RebateEnergy),
             flags if flags == Self::RebatePower as u16 => Some(Self::RebatePower),
@@ -2297,8 +2427,24 @@ impl DeploymentAcceleration {
         self as u16 & crate::ballots::UNIT_DESTINATION_FEE != 0
     }
 
+    const fn with_alternate(self) -> Self {
+        match self {
+            Self::Declined => Self::Alternate,
+            Self::Printed => Self::AlternatePrinted,
+            Self::RebateEnergy => Self::AlternateRebateEnergy,
+            Self::RebatePower => Self::AlternateRebatePower,
+            Self::RebateBoth => Self::AlternateRebateBoth,
+            mode => mode,
+        }
+    }
+
     const fn with_destination_fee(self) -> Self {
         match self {
+            Self::Alternate => Self::DestinationAlternate,
+            Self::AlternatePrinted => Self::DestinationAlternatePrinted,
+            Self::AlternateRebateEnergy => Self::DestinationAlternateRebateEnergy,
+            Self::AlternateRebatePower => Self::DestinationAlternateRebatePower,
+            Self::AlternateRebateBoth => Self::DestinationAlternateRebateBoth,
             Self::Declined => Self::Destination,
             Self::Printed => Self::DestinationPrinted,
             Self::RebateEnergy => Self::DestinationRebateEnergy,
@@ -2308,8 +2454,15 @@ impl DeploymentAcceleration {
         }
     }
 
-    const fn without_destination_fee(self) -> Self {
+    const fn entry_fee(self) -> Self {
         match self {
+            Self::Alternate | Self::DestinationAlternate => Self::Declined,
+            Self::AlternatePrinted | Self::DestinationAlternatePrinted => Self::Printed,
+            Self::AlternateRebateEnergy | Self::DestinationAlternateRebateEnergy => {
+                Self::RebateEnergy
+            }
+            Self::AlternateRebatePower | Self::DestinationAlternateRebatePower => Self::RebatePower,
+            Self::AlternateRebateBoth | Self::DestinationAlternateRebateBoth => Self::RebateBoth,
             Self::Destination => Self::Declined,
             Self::DestinationPrinted => Self::Printed,
             Self::DestinationRebateEnergy => Self::RebateEnergy,
@@ -2324,7 +2477,7 @@ impl DeploymentAcceleration {
     }
 
     pub const fn rebated_price(self) -> Option<[u32; 2]> {
-        match self.without_destination_fee() {
+        match self.entry_fee() {
             Self::RebateEnergy => Some([0, 1]),
             Self::RebatePower => Some([1, 0]),
             Self::RebateBoth => Some([0, 0]),
@@ -2465,6 +2618,7 @@ fn orientation_code(orientation: Orientation, card: CardDefId) -> Result<u8, Dep
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct OptionalUnitFee {
     component: u32,
+    experience: Option<ResourceId>,
     remaining: u32,
     domain: Option<RuneDomain>,
 }
@@ -2523,6 +2677,7 @@ fn read_optional_unit_fee(
         .into_iter()
         .find(|&domain| resource.id == u32::from(runes.power(domain).0));
     let remaining = match fee.id.value {
+        OPTIONAL_EXPERIENCE if resource.name == "experience" && signed > 0 => signed,
         OPTIONAL_CALM if domain == Some(RuneDomain::Calm) && signed == 1 && remaining <= 1 => {
             remaining
         }
@@ -2532,6 +2687,7 @@ fn read_optional_unit_fee(
     };
     Ok(OptionalUnitFee {
         component: fee.id.index,
+        experience: (fee.id.value == OPTIONAL_EXPERIENCE).then_some(ResourceId(resource.id as u8)),
         remaining,
         domain,
     })
@@ -2671,9 +2827,12 @@ impl DeploymentFee {
             };
             match &cost.power {
                 PowerRequirement::None => *taken = 0,
-                PowerRequirement::OneOf { amount, domains } if domains.as_slice() == [*domain] => {
-                    *taken = (*taken).min(*amount)
-                }
+                PowerRequirement::OneOf { amount, domains }
+                | PowerRequirement::Adjusted {
+                    printed: amount,
+                    domains,
+                    ..
+                } if domains.as_slice() == [*domain] => *taken = (*taken).min(*amount),
                 _ => return Err(DeploymentError::UnavailableAccelerate),
             }
         }
@@ -2683,8 +2842,7 @@ impl DeploymentFee {
     fn mark_payment(
         self,
         bundle: &mut CostBundle,
-        resource_energy: ResourceId,
-        showdown_energy: Option<ResourceId>,
+        legends: &LegendResources<'_>,
     ) -> Result<(), DeploymentError> {
         if bundle.stages.is_empty() && self.energy == 0 && self.power.is_none() {
             bundle.stages.push(Vec::new());
@@ -2704,7 +2862,7 @@ impl DeploymentFee {
             else {
                 continue;
             };
-            let remaining = if *resource == resource_energy || Some(*resource) == showdown_energy {
+            let remaining = if legends.is_energy(*resource) {
                 &mut energy
             } else {
                 &mut power

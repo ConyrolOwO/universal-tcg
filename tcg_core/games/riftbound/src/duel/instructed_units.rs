@@ -13,6 +13,7 @@ use crate::{
 };
 
 mod banish;
+mod deck_plays;
 mod revealed;
 
 const OFFER_UNIT: &str = "offer_instructed_unit";
@@ -76,6 +77,7 @@ pub enum InstructedUnitStep {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum InstructedUnitSubmission {
+    PaymentDecision,
     Effect(ChainProgress),
     ShowOff(NonZeroU32),
     Object(NonZeroU32),
@@ -109,6 +111,7 @@ pub(super) struct InstructedDestination {
     pub zone: ZoneId,
     pub cost: ActionCost,
     pub acceleration: DeploymentAcceleration,
+    pub discount_mask: u16,
 }
 
 #[derive(Clone, Default)]
@@ -116,6 +119,8 @@ pub(super) struct InstructedUnits {
     selected: Option<UnitSelection>,
     staged: Option<StagedUnit>,
     bound: Vec<(ChainId, SeatId, EntityRef)>,
+    pending: Vec<deck_plays::PendingPlay>,
+    payment: Option<(NonZeroU32, deck_plays::PendingPlay, Vec<ActionSpec>)>,
 }
 
 impl InstructedUnits {
@@ -128,6 +133,9 @@ impl InstructedUnits {
     }
 
     pub(super) fn prompt(&self) -> Option<(NonZeroU32, SeatId, InstructedUnitStep)> {
+        if let Some((request, play, _)) = &self.payment {
+            return Some((*request, play.rules.player, InstructedUnitStep::Card));
+        }
         self.selected
             .as_ref()
             .and_then(|choice| {
@@ -807,7 +815,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 kind: SELECT_INSTRUCTED_UNIT_DESTINATION,
                 subject: Some(child.source),
                 aux: u16::from(choice.zone.0),
-                flags: choice.acceleration as u16,
+                flags: if choice.discount_mask == 0 {
+                    choice.acceleration as u16
+                } else {
+                    0x8000 | choice.discount_mask
+                },
                 ..ActionSpec::default()
             })
             .collect();
@@ -861,6 +873,32 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         instruction: UnitPlayInstruction,
         staged: bool,
     ) -> Result<Vec<InstructedDestination>> {
+        let mut result = self.priced_destinations(actor, source, instruction, staged)?;
+        if self.has_card_type(
+            source,
+            self.rules.deployment.play_card_type(DeploymentKind::Gear),
+        ) == Some(true)
+        {
+            for mask in self.gear_discount_masks(actor)? {
+                self.select_gear_discounts(actor, mask)?;
+                let discounted = self.priced_destinations(actor, source, instruction, staged);
+                self.facts.selected_gear_discounts.clear();
+                result.extend(discounted?.into_iter().map(|mut option| {
+                    option.discount_mask = mask;
+                    option
+                }));
+            }
+        }
+        Ok(result)
+    }
+
+    fn priced_destinations(
+        &mut self,
+        actor: SeatId,
+        source: EntityRef,
+        instruction: UnitPlayInstruction,
+        staged: bool,
+    ) -> Result<Vec<InstructedDestination>> {
         let zones = self.zones();
         let base = zones
             .owned(actor, SeatZone::Base)
@@ -902,6 +940,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     zone: destination,
                     cost: ActionCost { energy, power },
                     acceleration: DeploymentAcceleration::Declined,
+                    discount_mask: 0,
                 });
             }
         }
@@ -913,12 +952,24 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 .ok_or(VmError::InvalidChoice)?
                 .definition;
             for destination in destinations {
-                for &acceleration in self.rules.deployment.entry_choices(card, rebates) {
+                let experience = self
+                    .rules
+                    .deployment
+                    .offers_experience(card)
+                    .then_some(DeploymentAcceleration::Experience);
+                for acceleration in self
+                    .rules
+                    .deployment
+                    .entry_choices(card, rebates)
+                    .iter()
+                    .copied()
+                    .chain(experience)
+                {
                     let choice = DeploymentChoice {
                         actor,
                         source,
                         destination,
-                        accelerate: true,
+                        accelerate: acceleration.elected(),
                     };
                     if let Some((energy, power)) =
                         self.rules.deployment.quote_instructed_acceleration(
@@ -933,6 +984,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                             zone: destination,
                             cost: ActionCost { energy, power },
                             acceleration,
+                            discount_mask: 0,
                         });
                     }
                 }
@@ -956,32 +1008,36 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         if request != response.request {
             return Err(BallotError::StaleRequest.into());
         }
-        let (actions, ticket) = match step {
-            InstructedUnitStep::Card => {
-                let selection = self
-                    .instructed_units
-                    .selected
-                    .as_ref()
-                    .ok_or(BallotError::StaleRequest)?;
-                (
-                    &selection.actions,
-                    selection.ballot.map(|(_, ticket)| ticket),
-                )
-            }
-            InstructedUnitStep::Destination => {
-                let child = self
-                    .instructed_units
-                    .staged
-                    .as_ref()
-                    .ok_or(BallotError::StaleRequest)?;
-                (
-                    &child.ballot.as_ref().ok_or(BallotError::StaleRequest)?.1,
-                    None,
-                )
+        let (actions, ticket) = if let Some((_, _, actions)) = &self.instructed_units.payment {
+            (actions, None)
+        } else {
+            match step {
+                InstructedUnitStep::Card => {
+                    let selection = self
+                        .instructed_units
+                        .selected
+                        .as_ref()
+                        .ok_or(BallotError::StaleRequest)?;
+                    (
+                        &selection.actions,
+                        selection.ballot.map(|(_, ticket)| ticket),
+                    )
+                }
+                InstructedUnitStep::Destination => {
+                    let child = self
+                        .instructed_units
+                        .staged
+                        .as_ref()
+                        .ok_or(BallotError::StaleRequest)?;
+                    (
+                        &child.ballot.as_ref().ok_or(BallotError::StaleRequest)?.1,
+                        None,
+                    )
+                }
             }
         };
         let index = usize::from(response.option);
-        let expected = actions.get(index).ok_or(BallotError::InvalidOption)?;
+        let expected = *actions.get(index).ok_or(BallotError::InvalidOption)?;
         let observer = &self.entry.observers[usize::from(actor.index())];
         let projected = observer
             .observe_view()
@@ -1003,6 +1059,13 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         {
             return Err(BallotError::StaleProjection.into());
         }
+        if let Some((_, play, _)) = self.instructed_units.payment.take() {
+            if source.is_some() {
+                self.stage_pending_play(play)?;
+            }
+            self.rebuild_observers(None)?;
+            return Ok(InstructedUnitSubmission::PaymentDecision);
+        }
         if let Some(ticket) = ticket {
             return self
                 .run_effect(|vm, host| {
@@ -1017,8 +1080,12 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         }
         let source = source.ok_or(BallotError::StaleProjection)?;
         let destination = ZoneId(u8::try_from(expected.aux)?);
-        let acceleration =
-            DeploymentAcceleration::from_flags(expected.flags).ok_or(BallotError::InvalidOption)?;
+        let acceleration = if expected.flags & 0x8000 != 0 {
+            self.select_gear_discounts(actor, expected.flags & 0x7fff)?;
+            DeploymentAcceleration::Declined
+        } else {
+            DeploymentAcceleration::from_flags(expected.flags).ok_or(BallotError::InvalidOption)?
+        };
         if let Some(PrioritySubmission::ShowOff(request)) =
             self.offer_instructed_show_off(actor, source, destination, acceleration)?
         {
@@ -1108,15 +1175,29 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 return Ok(PrioritySubmission::DeploymentObject(request));
             }
         };
+        self.continue_after_deployment(Window::CleaningUp(parent), id);
+        self.record_announced(actor, id, ordinal)?;
+        self.invalidate_priority_ballot();
+        self.rebuild_observers(None)?;
+        Ok(PrioritySubmission::Deployment(id))
+    }
+
+    // The committed permanent replaces its parent in the cleanup window. Carry
+    // later plays of the same instruction across all object-payment branches.
+    pub(super) fn continue_after_deployment(&mut self, window: Window, id: ChainId) {
+        let Window::CleaningUp(parent) = window else {
+            return;
+        };
+        for play in &mut self.instructed_units.pending {
+            if play.rules.parent == parent {
+                play.rules.parent = id;
+            }
+        }
         for (waiting, _, _) in &mut self.instructed_units.bound {
             if *waiting == parent {
                 *waiting = id;
             }
         }
-        self.record_announced(actor, id, ordinal)?;
-        self.invalidate_priority_ballot();
-        self.rebuild_observers(None)?;
-        Ok(PrioritySubmission::Deployment(id))
     }
 }
 

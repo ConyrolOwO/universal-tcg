@@ -499,6 +499,23 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             self.record_sweep_cause();
             return Ok(applied(count, None));
         }
+        if let VmModifier::AddTrait(id) = modifier
+            && pack_symbol(self.pack, "trait", "assault_equals_shield") == Some(id)
+            && duration == Duration::UntilEndOfTurn
+        {
+            let mut granted = Vec::new();
+            for &target in targets {
+                if self.is_live(target) && !granted.contains(&target) {
+                    let count = self.facts.assault_from_shield.entry(target).or_default();
+                    *count = count
+                        .checked_add(1)
+                        .ok_or(VmError::Malformed("grant overflow"))?;
+                    granted.push(target);
+                }
+            }
+            self.observe_causal_modify_targets(&granted);
+            return Ok(applied(i32::try_from(granted.len())?, None));
+        }
         if modifier == VmModifier::RestrictOpponentTargeting {
             if duration != Duration::UntilEndOfTurn {
                 return Err(VmError::Malformed("unsupported target restriction duration").into());
@@ -564,9 +581,39 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 .iter()
                 .any(|rule| !causal::is_positive_layer_op(&rule.operation));
             self.install_board_layers(self.runtime_layers.iter().chain(&rules).cloned())?;
+            // Ahri/Leona ruling: a new negative modifier counts even if another
+            // continuous effect keeps the resulting Might unchanged.
+            let reductions = if let LayerOp::AddStat { index, amount } = operation
+                && amount < 0
+                && Some(u32::from(index)) == pack_symbol(self.pack, "stat", "might")
+                && let Some(kind) = self.event_kind("might_reduced")
+                && let Some(cause) = self.current_event_cause()
+            {
+                rules
+                    .iter()
+                    .filter_map(|rule| {
+                        let LayerPredicate::Entity(target) = rule.predicate else {
+                            return None;
+                        };
+                        let mut event = self.caused_board_event(
+                            kind,
+                            cause.actor,
+                            Some(target),
+                            Some(cause.source),
+                        );
+                        event.payload.subject.as_mut()?.controller = self.controller(target)?;
+                        Some(event)
+                    })
+                    .collect::<Vec<_>>()
+            } else {
+                Vec::new()
+            };
             self.runtime_layers.extend(rules);
             self.layer_sequence = sequence;
             self.board_resolution.affects_lethality(self.turn.active());
+            for event in reductions {
+                self.capture_event(&event, |_, _| 0)?;
+            }
             if !positive_targets.is_empty() {
                 self.record_stat_change_cause();
             }

@@ -28,6 +28,7 @@ pub const RETURN_TRIGGER_FEE: u16 = 0x2d7;
 pub const BANISH_SOURCE_TRIGGER_FEE: u16 = 0x2b3;
 const EXHAUST_SOURCE: u16 = 0x39;
 const RECYCLE_SOURCE: u16 = 0x3a;
+const BURN_TOP: u16 = 0x3b;
 
 struct TriggerFee {
     price: BoxCost,
@@ -556,6 +557,14 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             if objects.candidates.is_empty() {
                 return Err(BallotError::StaleRequest.into());
             }
+            if objects.action == BURN_TOP {
+                return self.commit_trigger_fee(
+                    index,
+                    announcement,
+                    deflect,
+                    Some((BURN_TOP, objects.candidates[0])),
+                );
+            }
             if objects.action == BANISH_SOURCE_TRIGGER_FEE {
                 return self.commit_trigger_fee(
                     index,
@@ -772,6 +781,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             }
             let actor = capture.origin.actor;
             match action {
+                BURN_TOP => {
+                    next.take_cards(actor, DeckAction::Burn, 1)?;
+                }
                 DISCARD_TRIGGER_FEE => {
                     let trash = next
                         .zones()
@@ -1027,6 +1039,31 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                         available &= !legal.is_empty();
                         objects = Some(TriggerFeeObjects {
                             action: RECYCLE_SOURCE,
+                            candidates: legal,
+                        });
+                        continue;
+                    }
+                    if self.zones().owned(actor, SeatZone::Trash) == Some(to) {
+                        // Burn as a cost must already be payable. Never offer a
+                        // hidden object ballot or burn out to finance a fee.
+                        let deck = self
+                            .zones()
+                            .owned(actor, SeatZone::Deck)
+                            .ok_or(BallotError::WrongSeat)?;
+                        let top = self
+                            .world()
+                            .members(deck)
+                            .and_then(|cards| cards.first())
+                            .and_then(|&id| self.world().bind_entity(id));
+                        let mut legal = Vec::new();
+                        if let Some(card) = top
+                            && eval.filter(candidates.index, card)?
+                        {
+                            legal.push(card);
+                        }
+                        available &= !legal.is_empty();
+                        objects = Some(TriggerFeeObjects {
+                            action: BURN_TOP,
                             candidates: legal,
                         });
                         continue;

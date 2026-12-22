@@ -1475,11 +1475,11 @@ impl<'p> Spells<'p> {
         eval: &EvalContext<'_, '_, impl ExprHost>,
         rule: &tcg_ir::play_spec::TargetSpecRef<'_>,
     ) -> Option<ZoneId> {
-        self.zones
-            .owned(eval.actor, SeatZone::Trash)
-            .filter(|&trash| {
-                target_origin::requires_owned_zone(eval, rule.item_filter.index, trash)
-            })
+        [Some(eval.actor), eval.host.opponent(eval.actor)]
+            .into_iter()
+            .flatten()
+            .filter_map(|seat| self.zones.owned(seat, SeatZone::Trash))
+            .find(|&trash| target_origin::requires_owned_zone(eval, rule.item_filter.index, trash))
     }
 
     fn matching_targets(
@@ -2282,6 +2282,11 @@ impl<'p> Spells<'p> {
                 (true, _) => SeatZone::Chain,
                 (false, SpellOrigin::InstructedTrash) => SeatZone::Trash,
                 // Preview before the chosen card is banished and staged.
+                (false, SpellOrigin::InstructedBanish)
+                    if self.zones.owned(actor, SeatZone::Banish) == Some(origin) =>
+                {
+                    SeatZone::Banish
+                }
                 (false, SpellOrigin::InstructedBanish) => SeatZone::Deck,
                 _ => return Err(SpellError::InvalidSource),
             };
@@ -2488,6 +2493,10 @@ impl<'p> Spells<'p> {
             CostOverrideRef::Alternative(cost) => self.alternate_box(context, eval, card, cost)?,
             _ => self.printed_cost(card)?,
         };
+        let permission = context.board.instructed_spell(eval.actor, eval.source);
+        if permission.is_some_and(|grant| grant.waive_energy) {
+            cost.energy = 0;
+        }
         context
             .board
             .apply_combat_spell_cost(context.world, eval.actor, eval.source, &mut cost)?;
@@ -2511,7 +2520,11 @@ impl<'p> Spells<'p> {
             }
             _ => return Err(SpellError::Unsupported(card)),
         }
-        self.include_base_repeats(context, eval.source, card, cost)
+        let mut cost = self.include_base_repeats(context, eval.source, card, cost)?;
+        if let Some(grant) = permission {
+            cost.energy = cost.energy.saturating_sub(grant.total_discount);
+        }
+        Ok(cost)
     }
 
     fn effect_slot(&self, card: CardDefId, slots: Range<u32>) -> Result<u32, SpellError> {

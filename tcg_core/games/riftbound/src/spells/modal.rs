@@ -31,6 +31,7 @@ pub struct SpellModalBallot {
     fee_indices: Vec<u16>,
     selected: Vec<ModePick>,
     target_mode: Option<u16>,
+    target_count: [u16; 2],
     names: Vec<String>,
     actions: Vec<ActionSpec>,
 }
@@ -41,7 +42,9 @@ impl SpellModalBallot {
     }
 
     pub(crate) fn selected_targets(&self) -> impl Iterator<Item = EntityRef> + '_ {
-        self.selected.iter().filter_map(|pick| pick.target)
+        self.selected
+            .iter()
+            .flat_map(|pick| pick.targets.iter().copied())
     }
 
     pub const fn request(&self) -> NonZeroU32 {
@@ -77,7 +80,10 @@ impl SpellModalBallot {
                 max: self.actions.len() as u16,
             },
             SpellModalStage::Mode => ChoiceSchema::Option,
-            SpellModalStage::Target => ChoiceSchema::Set { min: 1, max: 1 },
+            SpellModalStage::Target => ChoiceSchema::Set {
+                min: self.target_count[0],
+                max: self.target_count[1].min(self.actions.len() as u16),
+            },
         }
     }
 
@@ -138,10 +144,10 @@ impl SpellModalBallot {
     }
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct ModePick {
     index: u16,
-    target: Option<EntityRef>,
+    targets: Vec<EntityRef>,
 }
 
 pub enum SpellModalProgress {
@@ -162,6 +168,7 @@ impl PreparedModalSpell {
 pub(super) struct ModalOptions {
     fees: Vec<ModalFee>,
     modes: Vec<ModeOptions>,
+    required: usize,
     waivers: Vec<EntityRef>,
     base_repeats: usize,
 }
@@ -169,28 +176,27 @@ pub(super) struct ModalOptions {
 struct ModeOptions {
     name: String,
     fee: Option<play::Payment>,
-    targeted: bool,
+    count: [u16; 2],
     targets: Vec<(EntityRef, u16)>,
 }
 
 impl ModeOptions {
     fn minimum_tax(&self) -> Option<u16> {
-        if self.targeted {
+        if self.count[0] > 0 {
             self.targets.iter().map(|&(_, tax)| tax).min()
         } else {
             Some(0)
         }
     }
 
-    fn tax(&self, target: Option<EntityRef>) -> Option<u16> {
-        match target {
-            None if !self.targeted => Some(0),
-            Some(target) => self
-                .targets
-                .iter()
-                .find_map(|&(object, tax)| (object == target).then_some(tax)),
-            None => None,
+    fn tax(&self, selected: &[EntityRef]) -> Option<u32> {
+        if !(self.count[0]..=self.count[1]).contains(&u16::try_from(selected.len()).ok()?) {
+            return None;
         }
+        selected.iter().try_fold(0_u32, |total, target| {
+            let (_, tax) = self.targets.iter().find(|(object, _)| object == target)?;
+            total.checked_add(u32::from(*tax))
+        })
     }
 }
 
@@ -198,7 +204,7 @@ impl ModalOptions {
     fn waived(&self, selected: &[ModePick]) -> bool {
         selected
             .iter()
-            .filter_map(|pick| pick.target)
+            .flat_map(|pick| pick.targets.iter().copied())
             .any(|target| self.waivers.contains(&target))
     }
 
@@ -262,6 +268,7 @@ impl ModalOptions {
             fee_indices: Vec::new(),
             selected: Vec::new(),
             target_mode: None,
+            target_count: [0, 0],
             names: Vec::new(),
             actions: offered_fees,
         }
@@ -279,12 +286,12 @@ impl ModalOptions {
             .iter()
             .try_fold(0u32, |total, pick| {
                 self.modes[usize::from(pick.index)]
-                    .tax(pick.target)
-                    .map(|tax| total + u32::from(tax))
+                    .tax(&pick.targets)
+                    .map(|tax| total + tax)
             })
             .ok_or(SpellError::StaleDeclaration)?;
         let waived = self.waived(&ballot.selected);
-        let original = ballot.fee_indices.len() + 1;
+        let original = ballot.fee_indices.len() + self.required;
         let remaining = original + self.base_repeats - ballot.selected.len();
         if remaining == 0 {
             return if affordable(if waived { 0 } else { committed }) {
@@ -356,6 +363,17 @@ impl ModalOptions {
             }
         }
         if ballot.actions.is_empty() {
+            // A zero-target mode remains legal when every possible target is taxed
+            // beyond the remaining budget. Do not issue an empty choice ballot.
+            if ballot.target_count[0] == 0
+                && let Some(index) = ballot.target_mode.take()
+            {
+                ballot.selected.push(ModePick {
+                    index,
+                    targets: Vec::new(),
+                });
+                return self.publish_choices(ballot, affordable);
+            }
             return Err(SpellError::WrongTargetShape);
         }
         Ok(())
@@ -373,14 +391,16 @@ impl<'p> Spells<'p> {
             .modes
             .as_ref()
             .ok_or(SpellError::Unsupported(spec.card))?;
-        if modes.count != [1, 1]
+        if modes.count[0] == 0
+            || modes.count[0] != modes.count[1]
             || !modes.distinct
             || modes.options.is_empty()
             || modes.options.len() > usize::from(u16::MAX)
-            || spec.repeat_costs.len() >= modes.options.len()
+            || spec.repeat_costs.len() + usize::from(modes.count[0]) > modes.options.len()
         {
             return Err(SpellError::Unsupported(spec.card));
         }
+        let required = usize::from(modes.count[0]);
         let fees = spec
             .repeat_costs
             .iter()
@@ -437,20 +457,25 @@ impl<'p> Spells<'p> {
                     });
                 }
                 let mut targets = Vec::new();
-                let targeted = match mode.targets.as_slice() {
-                    [] => false,
+                let count = match mode.targets.as_slice() {
+                    [] => [0, 0],
                     [rule]
-                        if rule.count == [1, 1]
+                        if matches!(rule.count, [1, 1] | [0, 1..=u16::MAX])
                             && rule.stat_budget.is_none()
                             && rule.group_constraint.is_none() =>
                     {
                         let world = &*context.world;
+                        let trash = self.fixed_trash(eval, rule);
                         for object in self
-                            .matching_targets(world, eval, rule, None)?
+                            .matching_targets(world, eval, rule, trash)?
                             .into_iter()
                             .filter(|_| available)
                         {
-                            let (tax, waives) = self.target_deflect(context, eval, object)?;
+                            let (tax, waives) = if trash.is_some() {
+                                (0, false)
+                            } else {
+                                self.target_deflect(context, eval, object)?
+                            };
                             if waives {
                                 waivers.push(object);
                             }
@@ -459,19 +484,20 @@ impl<'p> Spells<'p> {
                         if targets.len() > usize::from(u16::MAX) {
                             return Err(SpellError::WrongTargetShape);
                         }
-                        true
+                        rule.count
                     }
                     _ => return Err(SpellError::Unsupported(spec.card)),
                 };
                 Ok(ModeOptions {
                     name: mode.id.value.to_owned(),
                     fee,
-                    targeted,
+                    count,
                     targets,
                 })
             })
             .collect::<Result<_, _>>()?;
         Ok(ModalOptions {
+            required,
             fees,
             modes,
             waivers,
@@ -490,7 +516,7 @@ impl<'p> Spells<'p> {
     ) -> Result<SpellPreview, SpellError> {
         let options = self.modal_options(context, spec, eval)?;
         let min = options
-            .minimum_remaining_tax(&[], None, 1)
+            .minimum_remaining_tax(&[], None, options.required)
             .ok_or(SpellError::WrongTargetShape)?;
         let funding = self.modal_funding(context, priority, option.actor, cost);
         let payment =
@@ -550,12 +576,14 @@ impl<'p> Spells<'p> {
                 }
                 SpellModalStage::Mode => {
                     let index = actions[0].aux;
-                    if options.modes[usize::from(index)].targeted {
+                    let mode = &options.modes[usize::from(index)];
+                    if mode.count[1] > 0 && !mode.targets.is_empty() {
                         next.target_mode = Some(index);
+                        next.target_count = mode.count;
                     } else {
                         next.selected.push(ModePick {
                             index,
-                            target: None,
+                            targets: Vec::new(),
                         });
                     }
                 }
@@ -564,11 +592,14 @@ impl<'p> Spells<'p> {
                         .target_mode
                         .take()
                         .ok_or(SpellError::StaleDeclaration)?;
-                    let target = actions[0].subject;
-                    if options.modes[usize::from(index)].tax(target) != Some(actions[0].cost_ref) {
+                    let targets: Vec<_> =
+                        actions.iter().filter_map(|action| action.subject).collect();
+                    if options.modes[usize::from(index)].tax(&targets)
+                        != Some(actions.iter().map(|a| u32::from(a.cost_ref)).sum())
+                    {
                         return Err(SpellError::StaleDeclaration);
                     }
-                    next.selected.push(ModePick { index, target });
+                    next.selected.push(ModePick { index, targets });
                 }
             }
             let fees = options.fees(&next.fee_indices)?;
@@ -662,19 +693,15 @@ impl<'p> Spells<'p> {
                 .ok_or(SpellError::Unsupported(spec.card))?;
             for pick in &ballot.selected {
                 let index = usize::from(pick.index);
-                tax += u32::from(
-                    options.modes[index]
-                        .tax(pick.target)
-                        .ok_or(SpellError::StaleDeclaration)?,
-                );
-                if let (Some(target), [rule]) =
-                    (pick.target, modes.options[index].targets.as_slice())
-                {
+                tax += options.modes[index]
+                    .tax(&pick.targets)
+                    .ok_or(SpellError::StaleDeclaration)?;
+                if let [rule] = modes.options[index].targets.as_slice() {
                     targets.push(TargetSelection {
                         spec: rule.into(),
-                        objects: vec![target],
+                        objects: pick.targets.clone(),
                     });
-                    announced.insert(rule.bind.index, vec![target]);
+                    announced.insert(rule.bind.index, pick.targets.clone());
                 }
             }
             if options.waived(&ballot.selected) {
@@ -728,7 +755,13 @@ impl<'p> Spells<'p> {
             context,
             priority,
             &plan,
-            ballot.fee_indices.len() as u16 + 1,
+            ballot.fee_indices.len() as u16
+                + plan
+                    .spec
+                    .modes
+                    .as_ref()
+                    .ok_or(SpellError::StaleDeclaration)?
+                    .count[0],
         )
     }
 
@@ -777,6 +810,14 @@ impl<'p> Spells<'p> {
                 .targets
                 .get(offset)
                 .ok_or(SpellError::WrongTargetShape)?;
+            if announced.objects.is_empty() && rule.count[0] == 0 {
+                targets.insert(rule.bind.index, Vec::new());
+                return Ok(SpellExecutionStart::Ready(PreparedSpellExecution {
+                    mode: Some(mode.id.index),
+                    targets,
+                    chain_index: index,
+                }));
+            }
             let policy = SpellPolicy {
                 rules: self,
                 board: context.board,

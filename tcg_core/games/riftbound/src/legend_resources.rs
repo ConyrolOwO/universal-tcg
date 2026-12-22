@@ -47,10 +47,19 @@ pub enum SpendingScope {
     Showdown,
     Board,
     UnitOrGear,
+    SpellEnergy,
+    UnitEnergy,
 }
 
 impl SpendingScope {
-    pub(crate) const RESTRICTED: [Self; 3] = [Self::Spell, Self::Gear, Self::Showdown];
+    pub(crate) const RESTRICTED: [Self; 5] = [
+        Self::Spell,
+        Self::Gear,
+        Self::Showdown,
+        Self::SpellEnergy,
+        Self::UnitEnergy,
+    ];
+    const ENERGY: [Self; 3] = [Self::Showdown, Self::SpellEnergy, Self::UnitEnergy];
 
     #[cfg(test)]
     const fn card(self) -> Option<&'static str> {
@@ -59,6 +68,8 @@ impl SpendingScope {
             Self::Gear => Some("riftbound:fire-below-the-mountain"),
             Self::Showdown => Some("riftbound:scorn-of-the-moon"),
             Self::UnitOrGear => Some("riftbound:iron-revenant"),
+            Self::SpellEnergy => Some("riftbound:lux-crownguard"),
+            Self::UnitEnergy => Some("riftbound:butcher-of-the-sands"),
             Self::Board => None,
         }
     }
@@ -68,13 +79,19 @@ impl SpendingScope {
             Self::Spell => "power_spell",
             Self::Gear | Self::UnitOrGear => "power_gear",
             Self::Showdown => "energy_showdown",
+            Self::SpellEnergy => "energy_spell",
+            Self::UnitEnergy => "energy_unit",
             Self::Board => "power",
         }
     }
 
     pub const fn permits(self, context: SpendContext) -> bool {
         match self {
-            Self::Spell => matches!(context.purpose, SpendPurpose::Spell),
+            Self::Spell | Self::SpellEnergy => matches!(context.purpose, SpendPurpose::Spell),
+            Self::UnitEnergy => matches!(
+                context.purpose,
+                SpendPurpose::UnitPlay | SpendPurpose::UnitAbility
+            ),
             Self::Gear => matches!(
                 context.purpose,
                 SpendPurpose::GearPlay | SpendPurpose::GearAbility
@@ -93,6 +110,7 @@ impl SpendingScope {
 pub enum SpendPurpose {
     Spell,
     UnitPlay,
+    UnitAbility,
     GearPlay,
     GearAbility,
     Other,
@@ -202,6 +220,7 @@ impl From<EvalError> for LegendResourceError {
 
 #[derive(Clone)]
 struct SignedActivation<'p> {
+    power_price: Option<u32>,
     exchange: Option<Exchange>,
     destroy: Option<u32>,
     spec: ActivationSpecRef<'p>,
@@ -282,7 +301,7 @@ impl SignedActivation<'_> {
             ActivationCredit::Exchange(0)
         } else {
             let amount = eval.int(self.credit_amount)?;
-            if amount <= 0 || self.scope != SpendingScope::Board && amount != 1 {
+            if amount <= 0 {
                 return Err(LegendResourceError::InvalidActivation(self.spec.card));
             }
             if self.consume.is_some()
@@ -392,11 +411,11 @@ impl<'p> LegendResources<'p> {
                 }) else {
                     continue;
                 };
-                let timing = if unit {
+                let timing = if unit && spec.allow_consumed_source {
                     let TimingRef::ImmediateNamed(symbol) = spec.timing else {
                         continue;
                     };
-                    if symbol.name != "action" || !spec.allow_consumed_source {
+                    if symbol.name != "action" {
                         continue;
                     }
                     u16::try_from(symbol.id)
@@ -404,13 +423,17 @@ impl<'p> LegendResources<'p> {
                 } else {
                     timing
                 };
-                let (scope, resource) = if legend {
-                    let Some(PaymentRef::Credit { resource, .. }) = spec
-                        .cost
-                        .stages
-                        .last()
-                        .and_then(|stage| stage.payments.last())
-                    else {
+                let payment = spec
+                    .cost
+                    .stages
+                    .last()
+                    .and_then(|stage| stage.payments.last());
+                let restricted_unit_credit = unit
+                    && !spec.allow_consumed_source
+                    && matches!(payment, Some(PaymentRef::Credit { resource, .. })
+                        if resource.name == SpendingScope::SpellEnergy.resource());
+                let (scope, resource) = if legend || restricted_unit_credit {
+                    let Some(PaymentRef::Credit { resource, .. }) = payment else {
                         continue;
                     };
                     let Some(scope) = SpendingScope::RESTRICTED
@@ -483,7 +506,23 @@ impl<'p> LegendResources<'p> {
         board: &impl DeploymentState,
         payment: Option<SpendContext>,
     ) -> Result<Vec<LegendResourceAction>, LegendResourceError> {
-        let actions = self.options(world, priority, actor, board, payment)?;
+        let mut actions = self.options(world, priority, actor, board, payment)?;
+        actions.retain(|action| {
+            if action.scope != SpendingScope::UnitEnergy {
+                return true;
+            }
+            let mut world = world.clone();
+            let mut pools = pools.clone();
+            self.commit_activation(
+                &mut world,
+                &mut pools,
+                actor,
+                *action,
+                board,
+                priority.showdown().is_some(),
+            )
+            .is_ok()
+        });
         Ok(self.expand_amounts(
             world,
             pools,
@@ -707,6 +746,42 @@ impl<'p> LegendResources<'p> {
         } else {
             self.timing
         };
+        if let Some(index) = activation.power_price {
+            let view = board.expressions(world);
+            let eval = EvalContext {
+                program: activation.spec.program(),
+                pack: self.pack,
+                host: &view,
+                registers: &EMPTY_BINDINGS,
+                inputs: &EMPTY_BINDINGS,
+                targets: &EMPTY_TARGETS,
+                actor,
+                source: action.source,
+            };
+            let amount = u32::try_from(eval.int(index)?)
+                .map_err(|_| LegendResourceError::InvalidActivation(activation.spec.card))?;
+            let price = BoxCost {
+                energy: 0,
+                power: PowerRequirement::OneOf {
+                    amount,
+                    domains: RuneDomain::ALL.to_vec(),
+                },
+            };
+            let quote = self
+                .quote_box(
+                    &self.runes,
+                    world,
+                    pools,
+                    actor,
+                    &price,
+                    SpendContext {
+                        purpose: SpendPurpose::Other,
+                        during_showdown: showdown,
+                    },
+                )
+                .ok_or(PlayError::IllegalTarget(action.source))?;
+            stage.splice(0..0, quote.stages.into_iter().flatten());
+        }
         let amount = if let Some(exchange) = activation.exchange {
             let ActivationCredit::Exchange(amount) = action.credit else {
                 return Err(PlayError::IllegalTarget(action.source).into());
@@ -826,8 +901,9 @@ impl<'p> LegendResources<'p> {
         energy: bool,
         power: bool,
     ) -> bool {
-        let grants_energy = action.scope == SpendingScope::Showdown
-            || self.action_resource(world, action) == Some(self.runes.energy());
+        let grants_energy = self
+            .action_resource(world, action)
+            .is_some_and(|id| self.is_energy(id));
         if action.credit == ActivationCredit::WithEnergy {
             energy || power
         } else if grants_energy {
@@ -853,7 +929,7 @@ impl<'p> LegendResources<'p> {
         let mut preview = pools.clone();
         let mut previous = None;
         for &action in actions {
-            if previous == Some(action.source) {
+            if previous == Some(action.source) || action.scope == SpendingScope::UnitEnergy {
                 continue;
             }
             previous = Some(action.source);
@@ -893,7 +969,9 @@ impl<'p> LegendResources<'p> {
         can_pay: impl Fn(&WorldState, &ResourcePools) -> Option<T>,
     ) -> Result<Option<T>, LegendResourceError> {
         for &action in actions {
-            if !matches!(action.credit, ActivationCredit::Exchange(1..)) {
+            if !matches!(action.credit, ActivationCredit::Exchange(1..))
+                && action.scope != SpendingScope::UnitEnergy
+            {
                 continue;
             }
             let mut world = world.clone();
@@ -942,14 +1020,16 @@ impl<'p> LegendResources<'p> {
         source: Option<EntityRef>,
     ) -> Option<CostBundle> {
         let mut remaining = cost.clone();
-        let mut restricted_energy = None;
+        let mut restricted_energy = Vec::new();
         let mut restricted_power = Vec::new();
-        if context.during_showdown {
-            let spend =
-                self.restricted_spend(pools, actor, SpendingScope::Showdown, remaining.energy);
-            if let Some((_, amount)) = spend {
+        for scope in SpendingScope::ENERGY {
+            if remaining.energy != 0
+                && scope.permits(context)
+                && let Some(credit @ (_, amount)) =
+                    self.restricted_spend(pools, actor, scope, remaining.energy)
+            {
                 remaining.energy -= amount;
-                restricted_energy = spend;
+                restricted_energy.push(credit);
             }
         }
         for scope in [SpendingScope::Spell, SpendingScope::Gear] {
@@ -969,18 +1049,24 @@ impl<'p> LegendResources<'p> {
             resource,
             amount,
         };
-        if let Some(credit) = restricted_energy {
+        if !restricted_energy.is_empty() {
             let energy_index = stage
                 .iter()
                 .position(|entry| matches!(entry, Payment::Spend { .. }))
                 .unwrap_or(stage.len());
-            stage.insert(energy_index, spend(credit));
+            stage.splice(
+                energy_index..energy_index,
+                restricted_energy.into_iter().map(spend),
+            );
         }
         if !restricted_power.is_empty() {
-            let power_index = stage.iter().position(|entry| {
-                matches!(entry, Payment::Spend { resource, .. }
-                    if *resource != runes.energy() && Some(*resource) != self.resource_id(SpendingScope::Showdown))
-            }).unwrap_or(stage.len());
+            let power_index = stage
+                .iter()
+                .position(|entry| {
+                    matches!(entry, Payment::Spend { resource, .. }
+                    if !self.is_energy(*resource))
+                })
+                .unwrap_or(stage.len());
             stage.splice(
                 power_index..power_index,
                 restricted_power.into_iter().map(spend),
@@ -1038,7 +1124,10 @@ impl<'p> LegendResources<'p> {
         }
         let activation = self.activations.get(&state.definition)?;
         let location = world.locate(source.entity)?;
-        let source_allowed = if activation.scope == SpendingScope::Board {
+        let source_allowed = if matches!(
+            activation.scope,
+            SpendingScope::Board | SpendingScope::SpellEnergy
+        ) {
             self.zones.owned(state.controller, SeatZone::Base) == Some(location.zone)
                 || self
                     .zones
@@ -1058,6 +1147,23 @@ impl<'p> LegendResources<'p> {
             return None;
         }
         Some(activation)
+    }
+
+    pub(crate) fn is_energy(&self, id: ResourceId) -> bool {
+        id == self.runes.energy()
+            || SpendingScope::ENERGY
+                .into_iter()
+                .any(|scope| self.resource_id(scope) == Some(id))
+    }
+
+    pub(crate) fn spent_energy(&self, payment: &PaymentReceipt, actor: SeatId) -> u32 {
+        SpendingScope::ENERGY
+            .into_iter()
+            .filter_map(|scope| self.resource_id(scope))
+            .fold(
+                payment.spent_amount(actor, self.runes.energy()),
+                |total, id| total.saturating_add(payment.spent_amount(actor, id)),
+            )
     }
 
     fn restricted_spend(
@@ -1136,15 +1242,16 @@ fn checked_activation(
     timing: u16,
 ) -> Result<SignedActivation<'_>, LegendResourceError> {
     let invalid = LegendResourceError::InvalidActivation(spec.card);
-    let active_zones_supported = if scope == SpendingScope::Board {
-        !spec.active_zones.is_empty()
-            && spec
-                .active_zones
-                .iter()
-                .all(|zone| matches!(zone.name, "base" | "battlefield"))
-    } else {
-        matches!(spec.active_zones.as_slice(), [zone] if zone.name == "legend")
-    };
+    let active_zones_supported =
+        if matches!(scope, SpendingScope::Board | SpendingScope::SpellEnergy) {
+            !spec.active_zones.is_empty()
+                && spec
+                    .active_zones
+                    .iter()
+                    .all(|zone| matches!(zone.name, "base" | "battlefield"))
+        } else {
+            matches!(spec.active_zones.as_slice(), [zone] if zone.name == "legend")
+        };
     if spec.objects_before_targets
         || spec.usage_limit.is_some()
         || !spec.body.is_empty()
@@ -1176,7 +1283,26 @@ fn checked_activation(
         return Err(invalid);
     };
     let mut exchange = None;
+    let mut power_price = None;
     let (consume, banish) = match middle {
+        [
+            PaymentRef::AnyResource {
+                payer: None,
+                resources,
+                amount,
+            },
+        ] if scope == SpendingScope::UnitEnergy
+            && !spec.allow_consumed_source
+            && resources.len() == RuneDomain::ALL.len()
+            && RuneDomain::ALL.into_iter().all(|domain| {
+                resources
+                    .iter()
+                    .any(|r| r.name.strip_prefix("power_") == Some(domain.name()))
+            }) =>
+        {
+            power_price = Some(amount.index);
+            (None, None)
+        }
         [PaymentRef::VariableResource { resources, bind }]
             if !spec.allow_consumed_source && scope == SpendingScope::Board =>
         {
@@ -1203,7 +1329,7 @@ fn checked_activation(
             });
             (None, None)
         }
-        [] if !spec.allow_consumed_source => (None, None),
+        [] if !spec.allow_consumed_source && scope != SpendingScope::UnitEnergy => (None, None),
         [
             PaymentRef::Object {
                 action: ObjectCostActionRef::Destroy,
@@ -1237,6 +1363,7 @@ fn checked_activation(
     }
     let (candidates, credit_player, credit_amount) = (candidates.index, player.index, amount.index);
     Ok(SignedActivation {
+        power_price,
         exchange,
         destroy: None,
         spec,

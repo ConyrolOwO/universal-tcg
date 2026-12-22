@@ -16,14 +16,14 @@ pub const CONTINUE_DEPLOYMENT_PAYMENT: u16 = 0x261;
 #[derive(Clone, Copy)]
 enum PendingPermanentResources {
     Deploy(PendingDeploymentResources),
-    Hide(HideChoice),
+    Hide(HideChoice, bool),
 }
 
 impl PendingPermanentResources {
     fn actor(self) -> SeatId {
         match self {
             Self::Deploy(pending) => pending.actor(),
-            Self::Hide(choice) => choice.actor,
+            Self::Hide(choice, _) => choice.actor,
         }
     }
 }
@@ -44,7 +44,7 @@ impl DeploymentResourceBallot {
                 let choice = pending.choice();
                 (choice.source, choice.destination)
             }
-            PendingPermanentResources::Hide(choice) => (choice.source, choice.site),
+            PendingPermanentResources::Hide(choice, _) => (choice.source, choice.site),
         }
     }
 
@@ -400,14 +400,24 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         Ok(Some(request))
     }
 
-    pub(super) fn select_hide(&mut self, choice: HideChoice) -> Result<PrioritySubmission> {
-        if self.hide_resource_activations(choice.actor)?.is_empty() {
-            let receipt = self.hide(choice)?;
+    pub(super) fn select_hide(
+        &mut self,
+        choice: HideChoice,
+        energy: bool,
+    ) -> Result<PrioritySubmission> {
+        if self
+            .hide_resource_activations(choice.actor, energy)?
+            .is_empty()
+        {
+            let receipt = self.hide_priced(choice, energy)?;
             self.invalidate_priority_ballot();
             return Ok(PrioritySubmission::Hide(receipt));
         }
         let request = self.next_priority_request()?;
-        self.project_deployment_resources(PendingPermanentResources::Hide(choice), request)?;
+        self.project_deployment_resources(
+            PendingPermanentResources::Hide(choice, energy),
+            request,
+        )?;
         Ok(PrioritySubmission::DeploymentResources(request))
     }
 
@@ -447,13 +457,13 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     ) -> Result<Vec<DeploymentResourceOption>> {
         let pending = match pending {
             PendingPermanentResources::Deploy(pending) => pending,
-            PendingPermanentResources::Hide(choice) => {
-                let activations = self.hide_resource_activations(actor)?;
+            PendingPermanentResources::Hide(choice, energy) => {
+                let activations = self.hide_resource_activations(actor, energy)?;
                 let mut options: Vec<_> = activations
                     .into_iter()
                     .map(DeploymentResourceOption::Activate)
                     .collect();
-                if self.can_hide(choice) {
+                if self.can_hide(choice, energy) {
                     options.push(DeploymentResourceOption::Continue);
                 }
                 return Ok(options);
@@ -536,8 +546,8 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 PendingPermanentResources::Deploy(pending) => {
                     self.complete_deployment_selection(pending.choice(), pending.acceleration())
                 }
-                PendingPermanentResources::Hide(choice) => {
-                    let receipt = self.hide(choice)?;
+                PendingPermanentResources::Hide(choice, energy) => {
+                    let receipt = self.hide_priced(choice, energy)?;
                     self.invalidate_priority_ballot();
                     Ok(PrioritySubmission::Hide(receipt))
                 }

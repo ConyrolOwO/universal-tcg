@@ -69,6 +69,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         if placed > 0
             && let Some(kind) = self.event_kind("unit_damaged")
         {
+            // Mark the damaged incarnation, even when cleanup later heals it.
+            self.facts
+                .unit_events_this_turn
+                .insert((before.lki.entity, u32::from(kind.0)));
             self.observe_intent_event_kind(kind);
             if self.reflexive_play.queue.delayed_len() != 0 {
                 let event = self.caused_board_event(

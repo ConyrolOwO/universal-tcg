@@ -89,6 +89,9 @@ pub(super) struct Resolution {
     card_cost: Option<PaidCardDestroy>,
     trigger_cost: Option<Box<PaidTriggerDestroy>>,
     needs_sweep: Option<SeatId>,
+    // CR 429.5.c: damage must belong to the resolution immediately
+    // preceding cleanup, not merely to an earlier effect this turn.
+    spell_damage: Vec<(EntityRef, EventCause)>,
     combat_choice: Option<Box<CombatChoice>>,
 }
 
@@ -625,7 +628,16 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     )
             }))
         .then_some(origin.source);
+        // An allocated split retains the normal prevention/replacement path,
+        // but the total has already included its bonus (CR 715.3).
+        let bonus_already_allocated = matches!(intent, VmIntent::DealAllocatedDamage { .. })
+            && self.turn.priority().chain().last().is_some_and(|entry| {
+                matches!(&entry.payload, Item::Trigger { prepared, .. }
+                    if origin.chain_item == Some(entry.id.get())
+                        && self.rules.triggers.local_split_bonus(&prepared.capture).is_some())
+            });
         let damage = super::damage_rules::SpellDamagePolicy {
+            bonus_already_allocated,
             rules: &self.rules.damage,
             fields: self.damage_fields(),
             effect_source,
@@ -661,6 +673,13 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .retain(|shield| shield.has_remaining());
         for mark in &receipt.marks {
             if mark.placed > 0 {
+                if let Some(cause) = self.spell_kill_cause()
+                    && mark.draft.source.is_none_or(|unit| unit == cause.source)
+                {
+                    self.board_resolution
+                        .spell_damage
+                        .push((mark.draft.target.lki.entity, cause));
+                }
                 self.observe_causal_answer(
                     "deal_damage",
                     None,
@@ -782,6 +801,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 DeathProgress::Applied(receipt) => {
                     if receipt.original.departures.is_empty() && receipt.replacements.is_empty() {
                         self.board_resolution.needs_sweep = None;
+                        self.board_resolution.spell_damage.clear();
                         self.causal.sweep_cause = None;
                         return Ok(true);
                     }
@@ -898,6 +918,15 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         Ok(())
     }
 
+    fn spell_kill_cause(&self) -> Option<EventCause> {
+        let active = self.causal.active?;
+        let card = active
+            .cause_card
+            .or_else(|| self.entity_card_def(active.cause.source))?;
+        let spell = pack_symbol(self.pack, "card_type", "spell")?;
+        crate::has_type(&self.pack.cards[card.0 as usize], spell).then_some(active.cause)
+    }
+
     fn capture_death_events(&mut self, receipt: &BoardEffectReceipt) -> Result<()> {
         let mut casualties = tcg_core::SeatMask::EMPTY;
         for event in receipt.death_events() {
@@ -940,6 +969,32 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             self.capture_death_event(&captured, before)?;
             if event.payload.draft.kind == crate::battlefield_effects::PermanentKind::Unit {
                 casualties = casualties.union(tcg_core::SeatMask::one(before.controller()));
+                use crate::battlefield_effects::DepartureKind;
+                let cause = match event.payload.draft.cause {
+                    DepartureKind::Destroy => self.spell_kill_cause(),
+                    DepartureKind::LethalDamage => self
+                        .board_resolution
+                        .spell_damage
+                        .iter()
+                        .rev()
+                        .find(|(object, _)| *object == before.lki.entity)
+                        .map(|(_, cause)| *cause),
+                    DepartureKind::Return => None,
+                };
+                if let Some(cause) = cause
+                    && let Some(kind) = self.event_kind("unit_killed_by_spell")
+                {
+                    // CR 383.2.c.1 observes the post-death world, including
+                    // the new trash incarnation of the killed unit itself.
+                    let killed = Event {
+                        kind,
+                        intent_kind: IntentKind(kind.0),
+                        actor: Some(cause.actor),
+                        cause: Some(cause),
+                        ..captured.clone()
+                    };
+                    self.capture_event(&killed, |_, _| 0)?;
+                }
             }
             // A death belongs to the last controller, while a deliberate kill
             // belongs to the player resolving the instruction (including a

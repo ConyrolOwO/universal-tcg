@@ -934,9 +934,7 @@ pub(super) fn mark_repeat_payment(
                 *amount -= paid;
             }
         };
-        if *resource == runes.energy()
-            || legends.resource_id(SpendingScope::Showdown) == Some(*resource)
-        {
+        if legends.is_energy(*resource) {
             pick(&mut remaining_energy, *resource);
         } else if Some(*resource) == power
             || *resource == runes.wild()

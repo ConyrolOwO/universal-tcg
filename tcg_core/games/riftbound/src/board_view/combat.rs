@@ -15,6 +15,10 @@ pub(super) struct CombatLayers<'p> {
     assign_damage: Option<u32>,
     assault: Option<u32>,
     shield: Option<u32>,
+    bonus_stat: Option<u32>,
+    spell_bonus: Option<u32>,
+    pub(super) local_damage_bonus: Option<u32>,
+    damage: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
     stats: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
     restrictions: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
 }
@@ -53,6 +57,10 @@ impl<'p> CombatLayers<'p> {
             assign_damage: symbol("action", "assign_combat_damage"),
             assault: symbol("keyword", "Assault"),
             shield: symbol("keyword", "Shield"),
+            bonus_stat: symbol("stat", "bonus_damage"),
+            spell_bonus: symbol("trait", "spell_damage_bonus"),
+            local_damage_bonus: symbol("counter", "local_damage_bonus"),
+            damage: BTreeMap::new(),
             stats: BTreeMap::new(),
             restrictions: BTreeMap::new(),
         }
@@ -60,6 +68,7 @@ impl<'p> CombatLayers<'p> {
 
     pub(super) fn register(&mut self, spec: StaticSpecRef<'p>) {
         let table = match spec.layer.name {
+            "damage_policy" => &mut self.damage,
             "combat_stats" => &mut self.stats,
             "combat_restrictions" => &mut self.restrictions,
             _ => return,
@@ -69,6 +78,67 @@ impl<'p> CombatLayers<'p> {
 }
 
 impl<'p> BoardView<'_, 'p> {
+    pub(crate) fn attached_damage_bonus(&self, actor: SeatId) -> Option<u32> {
+        let Some(stat_id) = self.model.catalog.combat.bonus_stat else {
+            return Some(0);
+        };
+        let mut bonus = 0u32;
+        for (gear, host) in self.attachments() {
+            if self.controller(host) != Some(actor) {
+                continue;
+            }
+            let Some(rules) = self
+                .card_definition(gear)
+                .and_then(|definition| self.model.catalog.combat.damage.get(&definition))
+            else {
+                continue;
+            };
+            for rule in rules {
+                for modifier in rule.modifiers_for(self, gear, host).ok()? {
+                    if let VmModifier::AddStat { stat, amount } = modifier
+                        && stat == stat_id
+                    {
+                        bonus = bonus.checked_add(u32::try_from(amount).ok()?)?;
+                    }
+                }
+            }
+        }
+        Some(bonus)
+    }
+
+    pub(crate) fn field_damage_bonus(
+        &self,
+        field: EntityRef,
+        target: EntityRef,
+        actor: SeatId,
+    ) -> Option<u32> {
+        let rules = &self.model.catalog.combat;
+        let mut bonus = 0;
+        if let Some(declarations) = rules.damage.get(&self.card_definition(field)?) {
+            for rule in declarations {
+                for modifier in rule.modifiers_for_actor(self, field, target, actor).ok()? {
+                    if matches!(modifier, VmModifier::AddTrait(id) if rules.spell_bonus == Some(id))
+                    {
+                        bonus += 1;
+                    }
+                }
+            }
+        }
+        Some(bonus)
+    }
+
+    /// CR 715.3. For a split restricted to enemies here, all recipients
+    /// share the same battlefield bonus. Count it once, before assignment.
+    pub(super) fn local_damage_bonus(&self, source: EntityRef) -> Option<i32> {
+        let actor = self.controller(source)?;
+        let attached = self.attached_damage_bonus(actor)?;
+        let field = match self.site_card(self.entity_zone(source)?) {
+            Some(card) => self.field_damage_bonus(card, source, actor)?,
+            None => 0,
+        };
+        i32::try_from(attached.checked_add(field)?).ok()
+    }
+
     /// Only public, live units at the currently contested site can supply
     /// combat cost modifiers. Reuse the same archived rules as the price path.
     pub(crate) fn combat_cost_rules(&self, source: EntityRef) -> &[StaticSpecRef<'p>] {

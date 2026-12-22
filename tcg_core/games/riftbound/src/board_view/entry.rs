@@ -22,6 +22,25 @@ impl BoardView<'_, '_> {
             .filter_map(|&id| self.world.bind_entity(id))
     }
 
+    pub(crate) fn permits_energy_hide(&self, actor: SeatId) -> bool {
+        let catalog = &self.model.catalog;
+        let Some(id) = pack_symbol(catalog.pack, "trait", "hide_for_energy") else {
+            return false;
+        };
+        self.public_permanents()
+            .filter(|&source| self.controller(source) == Some(actor))
+            .any(|source| {
+                self.card_definition(source)
+                    .and_then(|card| catalog.resource_rules.get(&card))
+                    .into_iter()
+                    .flatten()
+                    .any(|rule| {
+                        rule.modifiers_for_actor(self, source, source, actor)
+                            .is_ok_and(|changes| changes.contains(&VmModifier::AddTrait(id)))
+                    })
+            })
+    }
+
     fn has_entry_rule(&self, actor: SeatId, predicate: impl Fn(VmModifier) -> bool) -> bool {
         let table = &self.model.catalog.entry_rules;
         !table.is_empty()
@@ -86,6 +105,7 @@ impl BoardView<'_, '_> {
         &self,
         target: EntityRef,
         entry: &mut DerivedEntity,
+        mut reduction: impl FnMut(EntityRef, i32),
     ) -> Option<()> {
         let catalog = &self.model.catalog;
         if catalog.unit_stats.is_empty()
@@ -116,6 +136,9 @@ impl BoardView<'_, '_> {
                     };
                     let value = entry.stats.get_mut(stat as usize)?;
                     *value = value.checked_add(amount)?;
+                    if stat as usize == might && amount < 0 {
+                        reduction(source, amount);
+                    }
                 }
             }
         }
@@ -168,6 +191,71 @@ impl BoardView<'_, '_> {
         Ok(increase)
     }
 
+    pub(crate) fn gear_discount_sources(&self, actor: SeatId) -> Vec<EntityRef> {
+        let catalog = &self.model.catalog;
+        if catalog.optional_play_costs.is_empty() {
+            return Vec::new();
+        }
+        self.public_permanents()
+            .filter(|&source| {
+                self.card_definition(source)
+                    .is_some_and(|card| catalog.optional_play_costs.contains_key(&card))
+                    && self.controller(source) == Some(actor)
+                    && self
+                        .entity_zone(source)
+                        .and_then(|zone| self.zone_kind(zone))
+                        == catalog.battlefield_kind
+                    && !self.services.facts.used_gear_discounts.contains(&source)
+            })
+            .collect()
+    }
+
+    pub(crate) fn discount_gear(
+        &self,
+        actor: SeatId,
+        card: EntityRef,
+        price: &mut BoxCost,
+    ) -> Result<(), VmError> {
+        let catalog = &self.model.catalog;
+        for source in &self.services.facts.selected_gear_discounts {
+            let rules = self
+                .card_definition(*source)
+                .and_then(|id| catalog.optional_play_costs.get(&id))
+                .ok_or(VmError::InvalidChoice)?;
+            if self.services.facts.used_gear_discounts.contains(source) {
+                return Err(VmError::InvalidChoice);
+            }
+            for rule in rules {
+                let changes = rule.modifiers_for_actor(self, *source, card, actor)?;
+                if changes.is_empty() {
+                    return Err(VmError::InvalidChoice);
+                }
+                for modifier in changes {
+                    let VmModifier::PlayCostDiscount {
+                        resource,
+                        discount,
+                        destination: None,
+                        active_turn_only: false,
+                        first_matching_play_each_turn: true,
+                    } = modifier
+                    else {
+                        return Err(VmError::Malformed("invalid optional play cost"));
+                    };
+                    if Some(resource) == pack_symbol(catalog.pack, "resource", "energy") {
+                        price.energy = discount.apply(price.energy);
+                    } else if Some(resource) == pack_symbol(catalog.pack, "resource", "power_wild")
+                        && discount.floor == 0
+                    {
+                        price.power.reduce(discount.amount);
+                    } else {
+                        return Err(VmError::Malformed("unknown optional discount resource"));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn adjust_permanent_cost(
         &self,
         actor: SeatId,
@@ -180,7 +268,10 @@ impl BoardView<'_, '_> {
         if increase != 0 {
             cost.power.adjust_rainbow(increase, 0);
         }
-        if !unit || catalog.unit_cost_rules.is_empty() {
+        if !unit {
+            return self.discount_gear(actor, card, cost);
+        }
+        if catalog.unit_cost_rules.is_empty() {
             return Ok(());
         }
         let energy = pack_symbol(catalog.pack, "resource", "energy");

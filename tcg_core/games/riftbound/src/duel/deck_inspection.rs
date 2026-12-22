@@ -26,6 +26,7 @@ pub(super) struct DeckInspection {
 pub(super) enum InspectionRoute {
     DrawAndTrash(ZoneId),
     RevealAndRecycle,
+    DrawOneAndRecycle,
     RevealAutomaticAndRecycle,
     RevealAutomaticAndTrash(ZoneId),
 }
@@ -81,6 +82,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 return Err(VmError::InvalidChoice.into());
             }
             InspectionRoute::RevealAndRecycle => PrefixSelection::LookThenOptionalRevealOne,
+            InspectionRoute::DrawOneAndRecycle => PrefixSelection::LookThenChooseOne,
             InspectionRoute::RevealAutomaticAndRecycle => PrefixSelection::RevealThenAutomatic,
         };
         let Some(captured) = PrefixInspection::capture(
@@ -101,7 +103,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 self.apply_deck_inspection(origin, resolved, route)?,
             ));
         };
-        let ChoiceKind::Entities { candidates, .. } = &request.kind else {
+        let (ChoiceKind::Entities { candidates, .. } | ChoiceKind::Entity { candidates, .. }) =
+            &request.kind
+        else {
             return Err(VmError::InvalidChoice.into());
         };
         let actions = candidates
@@ -172,7 +176,13 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let candidates = view.candidates.ok_or(BallotError::StaleProjection)?;
         if response.options.len() > 1
             || candidates.len() != pending.actions.len()
-            || view.choice_schema != Some(ChoiceSchema::Set { min: 0, max: 1 })
+            || view.choice_schema
+                != pending
+                    .captured
+                    .request()
+                    .map(|request| request.kind.schema())
+            || matches!(pending.route, InspectionRoute::DrawOneAndRecycle)
+                && response.options.len() != 1
         {
             return Err(BallotError::InvalidOption.into());
         }
@@ -237,6 +247,32 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         self.apply_immediate_adds(captures)
     }
 
+    /// Inspect privately without firing reveal reactions or publishing identities.
+    pub(super) fn look_at_deck_prefix(
+        &mut self,
+        viewers: &[SeatId],
+        cards: &[EntityRef],
+    ) -> Result<VmOutcome> {
+        let [player] = viewers else {
+            return Err(VmError::InvalidChoice.into());
+        };
+        let deck = self
+            .zones()
+            .owned(*player, SeatZone::Deck)
+            .ok_or(VmError::InvalidChoice)?;
+        if !self
+            .view()
+            .zone_members(deck)
+            .is_some_and(|members| members.starts_with(cards))
+        {
+            return Err(VmError::InvalidChoice.into());
+        }
+        for &object in cards {
+            self.predict.mark_private_deck_card(*player, object, deck);
+        }
+        Ok(applied(i32::try_from(cards.len())?, None))
+    }
+
     pub(super) fn reveal_deck_prefix(
         &mut self,
         origin: Origin,
@@ -263,6 +299,8 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         for &object in cards {
             let card = self.card_definition(object).ok_or(VmError::InvalidChoice)?;
             self.apply_deck_reveal(player, object)?;
+            self.predict
+                .mark_public_deck_card(&self.entry.world, object, deck);
             self.information_events
                 .push(InformationEvent::InspectedDeckCardRevealed { item, player, card });
         }
@@ -303,7 +341,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .ok_or(VmError::InvalidChoice)?;
         let randomized = matches!(
             route,
-            InspectionRoute::RevealAndRecycle | InspectionRoute::RevealAutomaticAndRecycle
+            InspectionRoute::RevealAndRecycle
+                | InspectionRoute::DrawOneAndRecycle
+                | InspectionRoute::RevealAutomaticAndRecycle
         );
         let automatic = matches!(
             route,
@@ -326,7 +366,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let (remainder, destination) = match route {
             InspectionRoute::DrawAndTrash(trash)
             | InspectionRoute::RevealAutomaticAndTrash(trash) => (result.remainder, trash),
-            InspectionRoute::RevealAndRecycle | InspectionRoute::RevealAutomaticAndRecycle => (
+            InspectionRoute::RevealAndRecycle
+            | InspectionRoute::DrawOneAndRecycle
+            | InspectionRoute::RevealAutomaticAndRecycle => (
                 result.randomized_bottom(&mut rng)?,
                 zones
                     .owned(player, SeatZone::Deck)

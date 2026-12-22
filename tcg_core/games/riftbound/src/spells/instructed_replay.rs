@@ -12,6 +12,8 @@ pub struct InstructedSpellPermission {
     pub(crate) origin: SpellOrigin,
     pub(crate) exit: ZoneId,
     pub(crate) energy_reduction: u32,
+    pub(crate) waive_energy: bool,
+    pub(crate) total_discount: u32,
     pub(crate) staged: bool,
 }
 

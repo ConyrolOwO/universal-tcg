@@ -1,4 +1,4 @@
-//! Observe live Unit Might crossing the Riftbound Mighty threshold.
+//! Observe live Might thresholds and non-zero reductions from continuous abilities.
 
 use std::collections::BTreeMap;
 
@@ -13,6 +13,8 @@ pub(super) struct Mighty {
     might: u32,
     combat_might: u32,
     previous: BTreeMap<EntityRef, i32>,
+    reduction: Option<EventKind>,
+    penalties: BTreeMap<(EntityRef, EntityRef), i32>,
 }
 
 impl Mighty {
@@ -31,7 +33,15 @@ impl Mighty {
                     .then_some((value, event))
             })
             .collect::<Vec<_>>();
-        if thresholds.is_empty() {
+        let reduction = pack_symbol(pack, "event", "might_reduced")
+            .and_then(|id| u16::try_from(id).ok())
+            .map(EventKind)
+            .filter(|&event| {
+                world
+                    .entities()
+                    .any(|(_, object)| triggers.has_event(object.definition, event))
+            });
+        if thresholds.is_empty() && reduction.is_none() {
             return None;
         }
         Some(Self {
@@ -40,6 +50,8 @@ impl Mighty {
             might: pack_symbol(pack, "stat", "might")?,
             combat_might: pack_symbol(pack, "stat", "combat_might")?,
             previous: BTreeMap::new(),
+            reduction,
+            penalties: BTreeMap::new(),
         })
     }
 }
@@ -53,6 +65,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let world = self.world();
         let mut values = BTreeMap::new();
         let mut crossings = Vec::new();
+        let mut penalties = BTreeMap::new();
         for field in (0..world.zone_count())
             .map(ZoneId)
             .filter(|&zone| self.is_board_zone(zone))
@@ -62,6 +75,16 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     continue;
                 };
                 if view.has_card_type(unit, tracker.unit) != Some(true) {
+                    continue;
+                }
+                if tracker.reduction.is_some() {
+                    // A floor can absorb an entire increase (Ahri / Leona FAQ).
+                    // Observe the penalty itself, not just the resulting Might.
+                    view.with_stat_reductions(unit, |source, amount| {
+                        *penalties.entry((source, unit)).or_insert(0) += amount;
+                    });
+                }
+                if tracker.thresholds.is_empty() {
                     continue;
                 }
                 let Some(might) = view
@@ -86,13 +109,48 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 }
             }
         }
-        self.mighty
+        let mut events = Vec::new();
+        if let Some(kind) = tracker.reduction {
+            for (&(source, unit), &amount) in &penalties {
+                let before = tracker
+                    .penalties
+                    .get(&(source, unit))
+                    .copied()
+                    .unwrap_or_default();
+                if amount < before
+                    && let Some(actor) = view.controller(source)
+                    && let Some(controller) = view.controller(unit)
+                {
+                    let mut event = board_event_caused(
+                        kind,
+                        actor,
+                        Some(unit),
+                        Some(EventCause {
+                            actor,
+                            source,
+                            chain_item: None,
+                        }),
+                    );
+                    if let Some(subject) = &mut event.payload.subject {
+                        subject.controller = controller;
+                    }
+                    events.push(event);
+                }
+            }
+        }
+        let tracker = self
+            .mighty
             .as_mut()
-            .expect("a Mighty tracker has just been read")
-            .previous = values;
+            .expect("a Mighty tracker has just been read");
+        tracker.previous = values;
+        tracker.penalties = penalties;
+        let mut captured = 0;
+        for event in events {
+            captured += self.capture_event(&event, |_, _| 0)?;
+        }
         crossings
             .into_iter()
-            .try_fold(0, |total, (kind, controller, unit, might)| {
+            .try_fold(captured, |total, (kind, controller, unit, might)| {
                 let mut event = if self.current_event_cause().is_some() {
                     self.caused_board_event(kind, controller, Some(unit), Some(unit))
                 } else if let Some((aura_actor, aura_source)) = self.find_static_might_cause(unit) {
