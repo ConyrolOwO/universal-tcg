@@ -17,7 +17,6 @@ effects:
     event:
       event: orientation_changed
       subject: {kind: all, filters: [{kind: entity, entity: {kind: self}}, {kind: orientation, orientation: exhausted}]}
-      condition: {kind: compare, comparison: {kind: greater}, left: {kind: counter, entity: {kind: self}, counter: buff}, right: {kind: constant, value: 0}}
     capture: modal
     usage_limit: {kind: per_incarnation, count: 1, reset: {kind: per_turn}}
     targets:
@@ -57,7 +56,6 @@ effects:
     event:
       event: orientation_changed
       subject: {kind: all, filters: [{kind: entity, entity: {kind: self}}, {kind: orientation, orientation: exhausted}]}
-      condition: {kind: compare, comparison: {kind: greater}, left: {kind: counter, entity: {kind: self}, counter: buff}, right: {kind: constant, value: 0}}
     capture: modal
     usage_limit: {kind: per_incarnation, count: 1, reset: {kind: per_turn}}
     body:
