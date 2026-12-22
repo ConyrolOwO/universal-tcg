@@ -179,6 +179,26 @@ class _GraphLayer(nn.Module):
         return (flat + update / degree.clamp_min(1)).reshape_as(h)
 
 
+class _ValueResidualHead(nn.Module):
+    """带前置与隐层 RMSNorm 的公开价值宽残差旁路，末层严格零初始化以支持零漂移热启动。"""
+
+    def __init__(self, in_dim: int, hidden_dim: int) -> None:
+        super().__init__()
+        self.in_norm = nn.RMSNorm(in_dim, eps=1e-6)
+        self.fc1 = nn.Linear(in_dim, hidden_dim, bias=False)
+        self.hid_norm = nn.RMSNorm(hidden_dim, eps=1e-6)
+        self.out = nn.Linear(hidden_dim, 1)
+        nn.init.zeros_(self.out.weight)
+        nn.init.zeros_(self.out.bias)
+
+    def forward(self, features: Tensor) -> Tensor:
+        """在 FP32 下计算规范化宽残差，避开 BF16 RMSNorm 未融合路径并确保第 0 步精确为零"""
+        with torch.amp.autocast(features.device.type, enabled=False):
+            x = self.in_norm(features.float())
+            x = F.silu(self.hid_norm(self.fc1(x)))
+            return self.out(x).squeeze(-1)
+
+
 class PublicValueHead(nn.Module):
     """在唯一归属节点上执行多头单查询池化，输出当前行动席的胜率 logit。"""
 
@@ -187,6 +207,7 @@ class PublicValueHead(nn.Module):
         d = cfg.d_model
         self.q_val = nn.Parameter(torch.randn(1, cfg.nhead, 1, d // cfg.nhead) * 0.1)
         self.mlp = nn.Sequential(nn.Linear(4 * d, d // 4), nn.SiLU(), nn.Linear(d // 4, 1))
+        self.residual = _ValueResidualHead(4 * d, cfg.value_head_residual_dim) if cfg.value_head_residual_dim else None
 
     def forward(self, h: Tensor, valid: Tensor) -> Tensor:
         """拼接三个固定头和整帧池化向量，保留回传至主干的梯度"""
@@ -195,7 +216,10 @@ class PublicValueHead(nn.Module):
         query = self.q_val.to(h.dtype).expand(b, -1, -1, -1)
         pooled = F.scaled_dot_product_attention(query, kv, kv, attn_mask=valid[:, None, None, :])
         features = torch.cat((h[:, :3].reshape(b, 3 * d), pooled.reshape(b, d)), dim=1)
-        return self.mlp(features).squeeze(-1).float()
+        base = self.mlp(features).squeeze(-1).float()
+        if self.residual is not None:
+            return base + self.residual(features)
+        return base
 
 
 class V4Encoder(nn.Module):

@@ -1654,6 +1654,29 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     cli.add_argument("--reranker-lr-mult", type=float, default=3.0, help="新重排头预热期相对主干的学习率倍率")
     cli.add_argument("--reranker-warmup-updates", type=int, default=100, help="自挂载起保留倍率的策略更新数")
     cli.add_argument("--reranker-detach-z-updates", type=int, default=50, help="自挂载起隔离 STOP 表征的策略更新数")
+    cli.add_argument(
+        "--value-head-residual-dim",
+        type=int,
+        default=0,
+        help="启用公开价值头规范化宽残差旁路的隐层宽度（如 tiny 推荐 128；0 表示禁用）",
+    )
+    cli.add_argument(
+        "--value-residual-lr-mult",
+        type=float,
+        default=1.0,
+        help="公开价值残差旁路预热期相对主干的学习率倍率（默认 1.0 关闭倍率预热）",
+    )
+    cli.add_argument(
+        "--value-residual-warmup-updates",
+        type=int,
+        default=0,
+        help="自挂载公开价值残差旁路起保留学习率倍率的策略更新数（默认 0）",
+    )
+    cli.add_argument(
+        "--freeze-base-value-mlp",
+        action="store_true",
+        help="启用公开价值残差旁路时冻结旧 mlp 参数（纯 Plasticity Injection 模式）",
+    )
     cli.add_argument("--pub-vtrace-weight", type=float, default=0.5)
     cli.add_argument("--pub-value-smoothing", type=float, default=0.03)
     league_grp = cli.add_mutually_exclusive_group()
@@ -1779,6 +1802,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         cli.error("--reranker-lr-mult must be finite and positive")
     if min(args.reranker_warmup_updates, args.reranker_detach_z_updates) < 0:
         cli.error("reranker warmup and detach updates must be nonnegative")
+    if args.value_head_residual_dim < 0:
+        cli.error("--value-head-residual-dim must be nonnegative")
+    if not math.isfinite(args.value_residual_lr_mult) or args.value_residual_lr_mult <= 0:
+        cli.error("--value-residual-lr-mult must be finite and positive")
+    if args.value_residual_warmup_updates < 0:
+        cli.error("--value-residual-warmup-updates must be nonnegative")
     if (
         min(
             args.num_envs,
@@ -1870,6 +1899,8 @@ def _init_from_pt(ckpt: dict, model: V4Model, metadata: dict[str, str]) -> None:
     state = ckpt["model"]
     if model.config.transition_dim and not ckpt["model_config"].get("transition_dim"):
         state = _with_reranker(state, model)
+    if getattr(model.config, "value_head_residual_dim", 0) and not ckpt["model_config"].get("value_head_residual_dim"):
+        state = _with_value_residual(state, model)
     model.load_state_dict(state)
 
 
@@ -1900,12 +1931,16 @@ def _learner_optimizer(
     params = [*model.parameters(), *critic.parameters()]
     reranker = model.decoder.reranker
     reranker_params = list(reranker.parameters()) if reranker is not None else []
-    if reranker_params:
-        excluded = {id(p) for p in reranker_params}
+    val_res = model.encoder.value_head.residual
+    val_res_params = list(val_res.parameters()) if val_res is not None else []
+    excluded = {id(p) for p in (*reranker_params, *val_res_params)}
+    if excluded:
         params = [p for p in params if id(p) not in excluded]
     groups = [{"params": params}]
     if reranker_params:
         groups.append({"params": reranker_params, "name": "reranker", "lr": args.lr * args.reranker_lr_mult})
+    if val_res_params:
+        groups.append({"params": val_res_params, "name": "value_residual", "lr": args.lr * args.value_residual_lr_mult})
     return torch.optim.AdamW(groups, lr=args.lr, weight_decay=args.weight_decay, fused=device.type == "cuda")
 
 
@@ -1913,9 +1948,18 @@ def _schedule_learner(
     optimizer: torch.optim.Optimizer,
     lr: float,
     reranker_multiplier: float = 1.0,
+    value_residual_multiplier: float = 1.0,
 ) -> None:
     for group in optimizer.param_groups:
-        group["lr"] = lr * (reranker_multiplier if group.get("name") == "reranker" else 1.0)
+        name = group.get("name")
+        mult = (
+            reranker_multiplier
+            if name == "reranker"
+            else value_residual_multiplier
+            if name == "value_residual"
+            else 1.0
+        )
+        group["lr"] = lr * mult
 
 
 def _with_reranker(state: dict[str, torch.Tensor], model: V4Model) -> dict[str, torch.Tensor]:
@@ -1926,6 +1970,17 @@ def _with_reranker(state: dict[str, torch.Tensor], model: V4Model) -> dict[str, 
     head = model.decoder.reranker
     if head is None or torch.count_nonzero(head.out.weight):
         raise ValueError("transition warm start requires an exactly zero output projection")
+    return {**state, **{prefix + k: v for k, v in head.state_dict().items()}}
+
+
+def _with_value_residual(state: dict[str, torch.Tensor], model: V4Model) -> dict[str, torch.Tensor]:
+    # 增量挂载公开价值残差旁路时，确保输出层权重与偏置均严格为零。
+    prefix = "encoder.value_head.residual."
+    if any(k.startswith(prefix) for k in state):
+        raise ValueError("legacy checkpoint contains undeclared value residual parameters")
+    head = model.encoder.value_head.residual
+    if head is None or torch.count_nonzero(head.out.weight) or torch.count_nonzero(head.out.bias):
+        raise ValueError("value residual warm start requires strictly zero output projection")
     return {**state, **{prefix + k: v for k, v in head.state_dict().items()}}
 
 
@@ -1972,6 +2027,17 @@ def _upgrade_transition(
     for key in ("model", "reg_net"):
         ckpt[key] = _with_reranker(ckpt[key], model)
     _append_optimizer_group(ckpt["optimizer"], optimizer, "reranker")
+
+
+def _upgrade_value_residual(
+    ckpt: dict[str, Any],
+    model: V4Model,
+    optimizer: torch.optim.AdamW,
+) -> None:
+    # 续训时原地挂接零初始化的公开价值残差旁路，保留全部既有主干与重排头 AdamW 动量。
+    for key in ("model", "reg_net"):
+        ckpt[key] = _with_value_residual(ckpt[key], model)
+    _append_optimizer_group(ckpt["optimizer"], optimizer, "value_residual")
 
 
 def _check_resume_assets(ckpt: dict[str, Any], metadata: dict[str, str], pack_sha256: str) -> None:
@@ -2093,6 +2159,17 @@ def main() -> None:
             cfg = replace(cfg, transition_dim=28)
         elif cfg.transition_dim:
             raise ValueError("trans28.v1 checkpoint requires --enable-transition")
+        if args.value_head_residual_dim:
+            if base_cfg.value_head_residual_dim and base_cfg.value_head_residual_dim != args.value_head_residual_dim:
+                raise ValueError(
+                    f"--value-head-residual-dim {args.value_head_residual_dim} conflicts with checkpoint "
+                    f"value_head_residual_dim {base_cfg.value_head_residual_dim}"
+                )
+            cfg = replace(cfg, value_head_residual_dim=args.value_head_residual_dim)
+        elif base_cfg.value_head_residual_dim:
+            cfg = replace(cfg, value_head_residual_dim=base_cfg.value_head_residual_dim)
+        if args.freeze_base_value_mlp and not cfg.value_head_residual_dim:
+            raise ValueError("--freeze-base-value-mlp requires --value-head-residual-dim > 0")
         if cfg.num_syn_bits or cfg.use_deck_summary:
             raise ValueError("Stage 2 requires a plain feat4 or trans28.v1 backbone")
         args.tier = resolved_tier
@@ -2105,7 +2182,7 @@ def main() -> None:
             args.init_checkpoint is not None and args.resume is None and args.init_checkpoint.suffix == ".safetensors"
         )
         if args.init_checkpoint is not None and args.resume is None:
-            if hotstart_from_safetensors and cfg.transition_dim:
+            if hotstart_from_safetensors and (cfg.transition_dim or cfg.value_head_residual_dim):
                 parent_cfg = read_v4_config_from_safetensors(args.init_checkpoint)
                 target = replace(cfg, card_id_dropout=parent_cfg.card_id_dropout)
                 loaded_public = warm_start_with_new_modules(args.init_checkpoint, target, table)
@@ -2131,12 +2208,23 @@ def main() -> None:
 
         reg_net.load_state_dict(model.state_dict())
         optimizer = _learner_optimizer(model, critic, args, device)
+        if args.freeze_base_value_mlp:
+            model.encoder.value_head.mlp.requires_grad_(False)
 
         league: PFSPLeague | None = _league_config(args) if args.enable_league else None
         start_update = 0
         policy_version = 0
         reranker_origin = _warmup_origin(args, base_cfg.transition_dim) if args.init_checkpoint else 0
-        parent_sha256 = _sha256_file(args.init_checkpoint) if cfg.transition_dim and args.init_checkpoint else None
+        value_residual_origin = (
+            0
+            if (cfg.value_head_residual_dim and not base_cfg.value_head_residual_dim)
+            else -args.value_residual_warmup_updates
+        )
+        parent_sha256 = (
+            _sha256_file(args.init_checkpoint)
+            if (cfg.transition_dim or cfg.value_head_residual_dim) and args.init_checkpoint
+            else None
+        )
         critic_warmup_until = args.critic_warmup_updates if args.reset_priv_critic else 0
         counters = {"completed_games": 0, "error_games": 0, "cap_games": 0}
 
@@ -2160,6 +2248,14 @@ def main() -> None:
                 else:
                     reranker_origin = int(ckpt["reranker_origin"])
                     parent_sha256 = ckpt.get("parent_sha256")
+            if cfg.value_head_residual_dim:
+                if not base_cfg.value_head_residual_dim:
+                    _upgrade_value_residual(ckpt, model, optimizer)
+                    value_residual_origin = int(ckpt.get("policy_version", ckpt["update"]))
+                    if parent_sha256 is None:
+                        parent_sha256 = _sha256_file(args.resume)
+                else:
+                    value_residual_origin = int(ckpt.get("value_residual_origin", -args.value_residual_warmup_updates))
             model.load_state_dict(ckpt["model"])
             critic.load_state_dict(ckpt["critic"])
             reg_net.load_state_dict(ckpt["reg_net"])
@@ -2186,6 +2282,13 @@ def main() -> None:
                 reranker_lr_mult=args.reranker_lr_mult,
                 reranker_warmup_updates=args.reranker_warmup_updates,
                 reranker_detach_z_updates=args.reranker_detach_z_updates,
+            )
+        if cfg.value_head_residual_dim:
+            transition_metadata.update(
+                value_residual_origin=value_residual_origin,
+                value_residual_lr_mult=args.value_residual_lr_mult,
+                value_residual_warmup_updates=args.value_residual_warmup_updates,
+                freeze_base_value_mlp=bool(args.freeze_base_value_mlp),
             )
         snapshot_cache = CompiledSnapshotCache(
             cfg, table, device, gpu_cache_size=args.snapshot_gpu_cache, metadata=metadata
@@ -2416,8 +2519,14 @@ def main() -> None:
             # 策略版本只在公开网实际更新后递增，避免把父网训练和 Critic 预热计入新头预热。
             age = policy_version - reranker_origin
             reranker_mult = args.reranker_lr_mult if cfg.transition_dim and age < args.reranker_warmup_updates else 1.0
+            val_res_age = policy_version - value_residual_origin
+            val_res_mult = (
+                args.value_residual_lr_mult
+                if cfg.value_head_residual_dim and val_res_age < args.value_residual_warmup_updates
+                else 1.0
+            )
             detach_z = bool(cfg.transition_dim and age < args.reranker_detach_z_updates)
-            _schedule_learner(optimizer, lr, reranker_mult)
+            _schedule_learner(optimizer, lr, reranker_mult, val_res_mult)
             if (
                 league is not None
                 and args.external_exploiter_dir is not None

@@ -584,12 +584,20 @@ class CompiledSnapshotCache:
         self._initial_runner: V4Model | None = self._new_runner()
         self._param_shapes = {key: param.shape for key, param in self._initial_runner.named_parameters()}
         self._zero_head: dict[str, Tensor] = {}
-        if config.transition_dim:
+        self._zero_value_residual: dict[str, Tensor] = {}
+        if config.transition_dim or config.value_head_residual_dim:
             self._metadata = {"feat_abi_version": FEAT4_ABI_VERSION, **(metadata or {})}
+        if config.transition_dim:
             self._zero_head = {
                 key: param.detach().cpu().clone()
                 for key, param in self._initial_runner.named_parameters()
                 if key.startswith("decoder.reranker.")
+            }
+        if config.value_head_residual_dim:
+            self._zero_value_residual = {
+                key: param.detach().cpu().clone()
+                for key, param in self._initial_runner.named_parameters()
+                if key.startswith("encoder.value_head.residual.")
             }
 
     @property
@@ -605,15 +613,20 @@ class CompiledSnapshotCache:
             return len(self._gpu_slots)
 
     def _read_snapshot(self, path: str | Path) -> dict[str, Tensor]:
-        if not self._config.transition_dim:
+        if not self._config.transition_dim and not self._config.value_head_residual_dim:
             return load_file(str(path), device="cpu")
 
         source = read_v4_config_from_safetensors(path)
+        if source.transition_dim not in (0, self._config.transition_dim):
+            raise ValueError("snapshot transition_dim mismatch")
+        if source.value_head_residual_dim not in (0, self._config.value_head_residual_dim):
+            raise ValueError("snapshot value_head_residual_dim mismatch")
         if (
             replace(
                 source,
                 card_id_dropout=self._config.card_id_dropout,
                 transition_dim=self._config.transition_dim,
+                value_head_residual_dim=self._config.value_head_residual_dim,
             )
             != self._config
         ):
@@ -628,6 +641,11 @@ class CompiledSnapshotCache:
                 raise ValueError("legacy snapshot contains undeclared reranker")
             # 复用已装载同臂快照的槽时，旧对手必须重新获得严格为零的残差。
             state.update(self._zero_head)
+        if not source.value_head_residual_dim and self._config.value_head_residual_dim:
+            if self._zero_value_residual.keys() & state.keys():
+                raise ValueError("legacy snapshot contains undeclared value residual")
+            # 旧锚点复用到带价值残差旁路的槽位时，旁路末层严格置零以保持逐位等价。
+            state.update(self._zero_value_residual)
         return state
 
     def _new_runner(self) -> V4Model:

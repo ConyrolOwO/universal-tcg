@@ -131,6 +131,17 @@ def target_projection_names(model: _Model, *, top_encoder_layers: int | None = N
             raise ValueError("expected zero-bias syn_bias and syn_film modules for feat4.1")
     elif model.encoder.tokens.syn_film is not None or any(layer.syn_bias is not None for layer in model.encoder.layers):
         raise ValueError("unexpected synergy modules without num_syn_bits")
+    if model.config.value_head_residual_dim:
+        res = model.encoder.value_head.residual
+        if (
+            res is None
+            or not isinstance(res.fc1, nn.Linear)
+            or not isinstance(res.out, nn.Linear)
+            or res.fc1.out_features != model.config.value_head_residual_dim
+        ):
+            raise ValueError("expected encoder.value_head.residual for value_head_residual_dim")
+    elif model.encoder.value_head.residual is not None:
+        raise ValueError("unexpected encoder.value_head.residual without value_head_residual_dim")
 
     depth = len(model.encoder.layers)
     n_enc = default_top_encoder_layers(depth) if top_encoder_layers is None else top_encoder_layers
@@ -141,6 +152,11 @@ def target_projection_names(model: _Model, *, top_encoder_layers: int | None = N
         *(f"encoder.layers.{i}.{key}" for i in range(start_layer, depth) for key in ("qkv", "out", "gate_up", "down")),
         "encoder.value_head.mlp.0",
         "encoder.value_head.mlp.2",
+        *(
+            ("encoder.value_head.residual.fc1", "encoder.value_head.residual.out")
+            if model.config.value_head_residual_dim
+            else ()
+        ),
         *(
             f"decoder.layers.{i}.{key}"
             for i in range(len(model.decoder.layers))

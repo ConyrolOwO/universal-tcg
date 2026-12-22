@@ -21,6 +21,7 @@ from tcg_ai.common.models.policy import V4Model
 
 _GATE = "encoder.deck_gate"
 _FEATURE_FIELDS = ("num_syn_bits", "syn_entity_scalars", "deck_graph", "transition_dim")
+_ADDITIVE_FIELDS = (*_FEATURE_FIELDS, "value_head_residual_dim")
 
 
 def _inference_config(cfg: V4ModelConfig, *, legacy: bool = False) -> dict:
@@ -29,6 +30,8 @@ def _inference_config(cfg: V4ModelConfig, *, legacy: bool = False) -> dict:
         del config["own_deck_only"]
     if legacy or not config["use_deck_summary"]:
         del config["use_deck_summary"]
+    if not cfg.value_head_residual_dim:
+        del config["value_head_residual_dim"]
     # 关闭扩展时保持 V4–V6 的 model_config_json 逐字节不变，开启任一扩展则写全四个字段。
     if not cfg.num_syn_bits and not cfg.transition_dim:
         for key in _FEATURE_FIELDS:
@@ -301,11 +304,11 @@ def warm_start_with_new_modules(
     *,
     strict_zero_parity_fn: Callable[[V4Model, V4Model], bool | None] | None = None,
 ) -> V4Model:
-    """严格继承父网参数，只保留本次启用的协同投影和重排头的初始化值
+    """严格继承父网参数，只保留本次启用的协同投影、重排头或公开价值残差旁路的初始化值
 
     Args:
         parent_path: 父网公开推理权重，必须能独立严格加载。
-        target_config: 仅允许在原配置上启用 feat4.1 或 trans28.v1。
+        target_config: 仅允许在原配置上增量启用 feat4.1、trans28.v1 或 value_head_residual_dim。
         table: 与父权重严格匹配的卡表。
         strict_zero_parity_fn: 可选的前向自检，依次接收父网和目标网，失败时返回 False 或抛异常。
             即使未提供样本，仍逐项核对继承参数和新增零输出层。
@@ -318,9 +321,11 @@ def warm_start_with_new_modules(
     """
     parent = build_v4_model_from_safetensors(parent_path, table)
     previous = parent.config
-    restored = replace(target_config, **{name: getattr(previous, name) for name in _FEATURE_FIELDS})
+    restored = replace(target_config, **{name: getattr(previous, name) for name in _ADDITIVE_FIELDS})
     if restored != previous or not set(previous.feature_set).issubset(target_config.feature_set):
-        raise ValueError("warm start only allows additive feature_set changes")
+        raise ValueError("warm start only allows additive feature_set or value_head_residual_dim changes")
+    if previous.value_head_residual_dim and target_config.value_head_residual_dim != previous.value_head_residual_dim:
+        raise ValueError("warm start cannot replace an existing value_head_residual_dim")
     with torch.random.fork_rng(devices=[]):
         target = V4Model(target_config, table).eval()
 
@@ -334,14 +339,20 @@ def warm_start_with_new_modules(
         allowed.add("encoder.tokens.syn_film.weight")
     if target_config.transition_dim and not previous.transition_dim:
         allowed.update(key for key in added if key.startswith("decoder.reranker."))
+    if target_config.value_head_residual_dim and not previous.value_head_residual_dim:
+        allowed.update(key for key in added if key.startswith("encoder.value_head.residual."))
     if added - allowed:
         raise ValueError(f"unexpected warm start parameters: {sorted(added - allowed)}")
     for key in added:
-        # B 只需将输出投影置零，保留其上游随机初值以便第一步反传。单层投影则整体为零。
+        # 多层残差支路只需将末层输出置零，保留上游初值以便反传；单层投影则整体为零。
         hidden = (
             "decoder.reranker.out.weight" in added
             and key.startswith("decoder.reranker.")
             and not key.startswith("decoder.reranker.out.")
+        ) or (
+            "encoder.value_head.residual.out.weight" in added
+            and key.startswith("encoder.value_head.residual.")
+            and not key.startswith("encoder.value_head.residual.out.")
         )
         if not torch.isfinite(params[key]).all() or (not hidden and torch.count_nonzero(params[key])):
             raise ValueError(f"invalid zero initialization: {key}")

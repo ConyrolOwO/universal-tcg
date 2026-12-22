@@ -35,6 +35,7 @@ class V4ModelConfig:
         syn_entity_scalars: 与协同关系一同启用的实体聚合标量数。
         deck_graph: 构筑图开关，首版保留为关闭状态。
         transition_dim: 公开边界前向摘要维度，0 表示禁用。
+        value_head_residual_dim: 公开价值头规范化宽残差旁路隐层宽度，0 表示禁用。
     """
 
     d_model: int = 256
@@ -60,6 +61,7 @@ class V4ModelConfig:
     syn_entity_scalars: int = 0
     deck_graph: bool = False
     transition_dim: int = 0
+    value_head_residual_dim: int = 0
 
     def __post_init__(self) -> None:
         if type(self.own_deck_only) is not bool or (self.own_deck_only and not self.use_deck_summary):
@@ -87,6 +89,8 @@ class V4ModelConfig:
             raise ValueError("num_syn_bits 与 syn_entity_scalars 必须同时关闭或使用 feat4.1 的 (16, 5)")
         if type(self.transition_dim) is not int or self.transition_dim not in (0, 28):
             raise ValueError("transition_dim 必须为 0 或 28")
+        if type(self.value_head_residual_dim) is not int or self.value_head_residual_dim < 0:
+            raise ValueError("value_head_residual_dim 必须为非负整数")
 
     @property
     def feature_set(self) -> list[str]:
