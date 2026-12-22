@@ -428,7 +428,7 @@ impl RuneRules {
             .flatten()
     }
 
-    fn available_actions<'a>(
+    pub(crate) fn available_actions<'a>(
         &'a self,
         world: &'a WorldState,
         actor: SeatId,

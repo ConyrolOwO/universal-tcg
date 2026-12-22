@@ -894,6 +894,7 @@ impl<'a> DuelObservation<'a> {
 
 /// Immutable verified rules reused by matches of a frozen pack.
 pub struct DuelRules<'p> {
+    pub(super) explicit_deflect: bool,
     pack_sha256: [u8; 32],
     zones: Zones,
     events: std::collections::BTreeMap<&'p str, EventKind>,
@@ -1006,6 +1007,7 @@ impl<'p> DuelRules<'p> {
             }
         }
         Ok(Arc::new(Self {
+            explicit_deflect: false,
             pack_sha256: pack.header.content_sha256,
             zones,
             events,
@@ -3825,19 +3827,20 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         }
         match payload {
             Item::Token(token) => self.resolve_fixed_token_entry(id, token),
-            Item::Activation(activation) => {
-                if !activation.declared.is_empty()
-                    && (self.entity_zone(activation.paid.source).is_none_or(|zone| {
-                        !self.is_board_zone(zone)
-                            && self.zones().owned(activation.paid.actor, SeatZone::Legend)
-                                != Some(zone)
-                    }) || activation.declared.iter().any(|&target| {
-                        self.entity_zone(target).is_none_or(|zone| {
+            Item::Activation(mut activation) => {
+                if !self.retain_orientation_targets(&mut activation)?
+                    || !activation.declared.is_empty()
+                        && (self.entity_zone(activation.paid.source).is_none_or(|zone| {
                             !self.is_board_zone(zone)
-                                && !(activation.allows_concealed_targets
-                                    && self.zones().is_concealed(self.world(), zone))
-                        })
-                    }) || !self.valid_declared_mover(&activation)?)
+                                && self.zones().owned(activation.paid.actor, SeatZone::Legend)
+                                    != Some(zone)
+                        }) || activation.declared.iter().any(|&target| {
+                            self.entity_zone(target).is_none_or(|zone| {
+                                !self.is_board_zone(zone)
+                                    && !(activation.allows_concealed_targets
+                                        && self.zones().is_concealed(self.world(), zone))
+                            })
+                        }) || !self.valid_declared_mover(&activation)?)
                 {
                     self.turn.priority_mut().begin_resolution(id)?;
                     return self.finish_spell(id);

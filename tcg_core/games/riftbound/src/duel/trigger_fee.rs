@@ -479,29 +479,66 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     ) -> Result<TriggerTargetSubmission> {
         let mut next = self.clone();
         let actor = next.pending_triggers[index].chooser;
-        let board = DeploymentBoard {
-            board: &next.board,
-            fields: &next.fields[..next.field_count()],
-            services: BoardServices {
-                history: next.turn.history(),
-                resources: None,
-                facts: &next.facts,
-            },
-        };
-        let added = next.rules.deployment.legend_resources().commit_activation(
-            &mut next.entry.world,
-            &mut next.resources,
-            actor,
-            action,
-            &board,
-            next.turn.priority().showdown().is_some(),
-        )?;
-        next.capture_resource_activation(&added)?;
+        next.add_trigger_resource(actor, action)?;
         let prompt = next
             .publish_trigger_resources(index, true)?
             .ok_or(BallotError::StaleRequest)?;
         *self = next;
         Ok(TriggerTargetSubmission::Choice(prompt))
+    }
+
+    pub(super) fn has_only_object_trigger_cost(&self, capture: &CapturedTrigger) -> Result<bool> {
+        Ok(self.resource_trigger_fee(capture)?.is_some_and(|fee| {
+            fee.objects.is_some()
+                && fee.price.energy == 0
+                && fee.price.power == PowerRequirement::None
+        }))
+    }
+
+    pub(super) fn deflect_resources(
+        &self,
+        capture: &CapturedTrigger,
+    ) -> Result<Vec<LegendResourceAction>> {
+        self.trigger_resources(
+            capture,
+            &TriggerFee {
+                price: BoxCost {
+                    energy: 0,
+                    power: PowerRequirement::OneOf {
+                        amount: 1,
+                        domains: RuneDomain::ALL.to_vec(),
+                    },
+                },
+                exhaust_source: false,
+                available: true,
+                objects: None,
+            },
+        )
+    }
+
+    pub(super) fn add_trigger_resource(
+        &mut self,
+        actor: SeatId,
+        action: LegendResourceAction,
+    ) -> Result<()> {
+        let board = DeploymentBoard {
+            board: &self.board,
+            fields: &self.fields[..self.field_count()],
+            services: BoardServices {
+                history: self.turn.history(),
+                resources: None,
+                facts: &self.facts,
+            },
+        };
+        let added = self.rules.deployment.legend_resources().commit_activation(
+            &mut self.entry.world,
+            &mut self.resources,
+            actor,
+            action,
+            &board,
+            self.turn.priority().showdown().is_some(),
+        )?;
+        self.capture_resource_activation(&added)
     }
 
     pub(super) fn continue_trigger_fee(

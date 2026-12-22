@@ -14,6 +14,104 @@ const B: SeatId = SeatId::new(1).unwrap();
 const DECK: &str =
     include_str!("../../../../../tcg_database/games/riftbound/decks/tournament/budapest-ornn.json");
 
+// RB-OURS-004 · CR 357.1.a, 400, 405.1. Exact sources are authenticated before
+// the ordinary trigger declaration is finalized. The default ballot stays frozen.
+#[test]
+#[ignore = "requires TCG_RIFTBOUND_TOURNAMENT_COMBAT_PACK"]
+fn rb_ours_004_explicit_deflect_keeps_the_default_pair_and_charges_the_chosen_source() {
+    let bytes = pack_bytes();
+    let pack = read_pack(&bytes).unwrap();
+    for mode in 0..5 {
+        let mut duel = setup_duel(&pack, DECK);
+        let zones = duel.zones();
+        let site = zones.fields[0];
+        duel.fields[0].controller = Some(B);
+        let base = zones.owned(A, SeatZone::Base).unwrap();
+        let runes = zones.owned(A, SeatZone::Runes).unwrap();
+        let vi = place(&mut duel, "riftbound:vi-peacekeeper", A, base);
+        let gold = place(&mut duel, "riftbound:gold", A, base);
+        let physical = *duel.world().members(runes).unwrap().last().unwrap();
+        place(&mut duel, "riftbound:navori-scout", B, site);
+        attack(&mut duel, vi, site);
+        duel.begin_trigger_placement().unwrap();
+        let mut session = RiftboundSession::new(duel);
+        if mode != 0 {
+            session.enable_explicit_deflect().unwrap();
+        }
+        let SessionProgress::Choice(target) = session.advance().unwrap() else {
+            panic!("target");
+        };
+        session
+            .submit(A, target.request, &SessionInput::Option(0))
+            .unwrap();
+        let SessionProgress::Choice(fee) = session.advance().unwrap() else {
+            panic!("fee");
+        };
+        let choices = session.observe(A).unwrap().candidates().unwrap();
+        assert_eq!([choices[0].kind, choices[1].kind], [0x278, 0x279]);
+        if mode == 0 {
+            assert_eq!(choices.len(), 2);
+            continue;
+        }
+        if mode >= 3 {
+            let decline = mode == 4;
+            let count = session.duel().world().members(runes).unwrap().len();
+            session
+                .submit(A, fee.request, &SessionInput::Option(u16::from(decline)))
+                .unwrap();
+            let paid = session.duel();
+            assert_eq!(paid.turn().priority().chain().is_empty(), decline);
+            assert_eq!(
+                paid.world().members(runes).unwrap().len(),
+                count - usize::from(!decline)
+            );
+            assert!(paid.world().members(base).unwrap().contains(&gold.entity));
+            continue;
+        }
+        assert!(session.observe(B).unwrap().candidates().is_none());
+        let expected = if mode == 1 { physical } else { gold.entity };
+        let option = choices
+            .iter()
+            .position(|c| {
+                c.kind == if mode == 1 { 0x2d8 } else { 0x2d9 }
+                    && c.subject
+                        .and_then(|h| session.duel().visible_choice_entity(A, h))
+                        .is_some_and(|v| v.entity == expected)
+                    && c.flags == u16::from(mode == 1)
+            })
+            .unwrap() as u16;
+        assert!(
+            session
+                .submit(A, fee.request, &SessionInput::Option(u16::MAX))
+                .is_err()
+        );
+        assert!(
+            session
+                .submit(B, fee.request, &SessionInput::Option(option))
+                .is_err()
+        );
+        assert!(session.duel().turn().priority().chain().is_empty());
+        session
+            .submit(A, fee.request, &SessionInput::Option(option))
+            .unwrap();
+        let paid = session.duel();
+        assert!(!paid.turn().priority().chain().is_empty());
+        assert_eq!(
+            paid.world().members(runes).unwrap().contains(&physical),
+            mode == 2
+        );
+        assert_eq!(
+            paid.world().members(base).unwrap().contains(&gold.entity),
+            mode == 1
+        );
+        assert_eq!(
+            paid.resources.amount(A, paid.rules.runes.energy()),
+            Some(u32::from(mode == 1))
+        );
+        assert_eq!(paid.resources.amount(A, paid.rules.runes.wild()), Some(0));
+    }
+}
+
 fn pack_bytes() -> PackBytes {
     let raw = fs::read(std::env::var_os("TCG_RIFTBOUND_TOURNAMENT_COMBAT_PACK").unwrap()).unwrap();
     let mut bytes = PackBytes::with_capacity(raw.len());

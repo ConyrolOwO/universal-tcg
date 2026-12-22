@@ -35,6 +35,135 @@ fn resume<'p>(s: &Session<'p>) -> Game<'p> {
     g
 }
 
+fn defender_slots(g: &Game<'_>, source: EntityRef) -> u16 {
+    let def = g.world().entity(source.entity).unwrap().definition;
+    let slots = &g.pack.cards[def.0 as usize].slots;
+    assert_eq!(slots.len.to_native(), 3);
+    let first = slots.start.to_native();
+    for (offset, name) in ["rules-empower", "rules-ready-gear", "rules-ready-two-gear"]
+        .into_iter()
+        .enumerate()
+    {
+        let spec =
+            tcg_ir::activation_spec::read_activation_spec(g.pack, def, first + offset as u32)
+                .unwrap()
+                .expect("executable Defender activation");
+        assert_eq!(spec.id.value, name);
+    }
+    u16::try_from(first).unwrap()
+}
+
+// RB-OURS-002. CR 355.8, 828.1.c: neither Empower nor the two-object
+// ability can stand in for the one-object activation.
+#[test]
+#[ignore = "requires Defender of Tomorrow in TCG_RIFTBOUND_V136_PACK"]
+fn rb_ours_002_defender_pays_energy_and_exhausts_for_one_gear() {
+    let bytes = candidate_archive();
+    let pack = read_pack(&bytes).unwrap();
+    let mut g = funded(&pack);
+    let source = put(&mut g, "defender-of-tomorrow", A, SeatZone::Legend);
+    let energy = g.rules.runes.energy();
+    g.resources.set(A, energy, 1).unwrap();
+    let empower = defender_slots(&g, source);
+    let one = empower + 1;
+    // A pool of 1 Energy plus one ready rune still pays 2 Energy.
+    let empower_cost = |game: &Game<'_>| {
+        game.discover_gear_activations(A)
+            .unwrap()
+            .iter()
+            .find(|c| c.slot == empower)
+            .map(|c| (c.energy, c.power))
+    };
+    assert_eq!(empower_cost(&g), Some((2, 2)));
+    let runes = g.zones().owned(A, SeatZone::Runes).unwrap();
+    for rune in g.world().members(runes).unwrap().to_vec() {
+        g.entry.world.set_orientation(rune, EXHAUSTED).unwrap();
+    }
+    assert_eq!(empower_cost(&g), None);
+    let can_ready = |game: &Game<'_>| {
+        game.discover_gear_activations(A)
+            .unwrap()
+            .iter()
+            .any(|c| c.slot == one)
+    };
+    assert!(!can_ready(&g));
+    let gear = put(&mut g, "platewyrm-egg", A, SeatZone::Base);
+    exhaust(&mut g, gear);
+    let mut s = Session::new(g);
+    choose(&mut s, |c| {
+        c.kind == PriorityActionKind::ActivateGear as u16 && c.aux == one
+    });
+    assert_eq!(candidates(&mut s), [gear]);
+    select(&mut s, gear);
+    assert_eq!(s.duel().resources.amount(A, energy), Some(0));
+    assert_eq!(pose(s.duel(), source), EXHAUSTED);
+    assert_eq!(pose(s.duel(), gear), EXHAUSTED);
+    settle(&mut s);
+    assert_eq!(pose(s.duel(), gear), READY);
+    assert!(!can_ready(s.duel()));
+}
+
+// RB-OURS-002. CR 359.3.e.4, 359.3.e.8: losing one declaration must
+// neither replace that target nor invalidate the surviving one.
+#[test]
+#[ignore = "requires Defender of Tomorrow in TCG_RIFTBOUND_V136_PACK"]
+fn rb_ours_002_defender_binds_distinct_gear_and_rechecks_each() {
+    let bytes = candidate_archive();
+    let pack = read_pack(&bytes).unwrap();
+    let mut g = funded(&pack);
+    let source = put(&mut g, "defender-of-tomorrow", A, SeatZone::Legend);
+    let empower = defender_slots(&g, source);
+    let pair = empower + 2;
+    let enabled = |g: &Game<'_>| {
+        g.discover_gear_activations(A)
+            .unwrap()
+            .iter()
+            .any(|c| c.slot == pair)
+    };
+    let first = put(&mut g, "platewyrm-egg", A, SeatZone::Base);
+    let mut missing = g.clone();
+    let counter = g.rules.showdown_members.empowered_counter();
+    missing.facts.set_counter(source, counter, 1);
+    assert!(!enabled(&missing));
+    let second = put(&mut g, "platewyrm-egg", B, SeatZone::Base);
+    assert!(!enabled(&g));
+    g.facts.set_counter(source, counter, 1);
+    assert!(enabled(&g));
+    exhaust(&mut g, first);
+    exhaust(&mut g, second);
+    let mut s = Session::new(g);
+    choose(&mut s, |c| {
+        c.kind == PriorityActionKind::ActivateGear as u16 && c.aux == pair
+    });
+    let q = next(&mut s);
+    assert_eq!(
+        s.observe(A).unwrap().choice_schema(),
+        Some(ChoiceSchema::Set { min: 2, max: 2 })
+    );
+    assert_eq!(candidates(&mut s), [first, second]);
+    for invalid in [vec![0], vec![0, 0], vec![0, 2]] {
+        assert!(s.submit(A, q.request, &SessionInput::Set(invalid)).is_err());
+        assert_eq!(pose(s.duel(), source), READY);
+    }
+    submit(&mut s, SessionInput::Set(vec![0, 1]));
+    let mut changed = resume(&s);
+    settle(&mut s);
+    assert_eq!(pose(s.duel(), first), READY);
+    assert_eq!(pose(s.duel(), second), READY);
+    let hand = changed.zones().owned(B, SeatZone::Hand).unwrap();
+    crate::combat_apply::move_to(
+        &mut changed.entry.world,
+        second,
+        hand,
+        tcg_core::IncarnationChange::Advance,
+    )
+    .unwrap();
+    let mut partial = Session::new(changed);
+    settle(&mut partial);
+    assert_eq!(pose(partial.duel(), first), READY);
+    assert_eq!(pose(partial.duel(), second), EXHAUSTED);
+}
+
 #[test]
 #[ignore = "requires the V136 candidate at TCG_RIFTBOUND_V136_PACK"]
 fn wolf_requires_an_enemy_choice_and_pays_order_once() {
@@ -171,6 +300,65 @@ fn haven_requires_the_controller_to_ready_a_friendly_unit_and_a_real_change() {
     }
 }
 
+// RB-OURS-001. CR 204.3.a, 355.3, 383.3.b and the Radiance FAQ put
+// Riven's buff cost in the chosen mode's resolution instructions.
+#[test]
+#[ignore = "requires the V136 candidate at TCG_RIFTBOUND_V136_PACK"]
+fn rb_ours_001_riven_defers_buff_cost_until_resolution() {
+    use sha2::{Digest, Sha256};
+
+    let bytes = candidate_archive();
+    let pack = read_pack(&bytes).unwrap();
+    let mut g = funded(&pack);
+    let riven = put(&mut g, "riven-broken-blade", A, SeatZone::Base);
+    let enemy = put(&mut g, "mountain-drake", B, SeatZone::Base);
+    let buff = pack_symbol(g.pack, "counter", "buff").unwrap();
+    g.set_orientations(A, &[riven], Orientation::Exhausted)
+        .unwrap();
+
+    // Replaying either frozen binary must still expose exactly its original
+    // ballot. Only those two immutable files predate the corrected program.
+    match format!("{:x}", Sha256::digest(&bytes[..])).as_str() {
+        "8f59d925655fdef79ba48efbac7a568d3abad360273e3655dff6ab53fd2636d3" => {
+            assert!(g.pending_triggers().is_empty());
+        }
+        "e0c68a1d63a4d1262b54bf38b156037392967efa8746250c9f7412f74014744e" => {
+            assert_eq!(g.pending_triggers().len(), 1);
+            let mut s = Session::new(g);
+            settle(&mut s);
+            assert_eq!(s.duel().counter(riven, buff), Some(1));
+        }
+        _ => {
+            let mut s = Session::new(g);
+            assert_eq!(next(&mut s).phase, SessionPhase::TriggerOrder);
+            let flags = s
+                .observe(A)
+                .unwrap()
+                .candidates()
+                .unwrap()
+                .iter()
+                .map(|c| c.flags)
+                .collect::<Vec<_>>();
+            let def = s.duel().world().entity(riven.entity).unwrap().definition;
+            let start =
+                u16::try_from(pack.body.cards[def.0 as usize].slots.start.to_native()).unwrap();
+            assert_eq!(flags, [start + 1, start + 2, start + 3]);
+            choose(&mut s, |c| c.flags == start + 2);
+            select(&mut s, enemy);
+            let mut gained = resume(&s);
+            assert_eq!(gained.turn.priority().chain().len(), 1);
+            gained.facts.set_counter(riven, buff, 1);
+            let mut paid = Session::new(gained);
+            settle(&mut paid);
+            assert!(keyword(paid.duel(), enemy, "Stun"));
+            assert_eq!(paid.duel().counter(riven, buff), Some(0));
+            settle(&mut s);
+            assert!(!keyword(s.duel(), enemy, "Stun"));
+            assert_eq!(s.duel().can_assign_combat_damage(enemy), Some(true));
+        }
+    }
+}
+
 #[test]
 #[ignore = "requires the V136 candidate at TCG_RIFTBOUND_V136_PACK"]
 fn riven_uses_each_mode_once_and_paid_stun_has_both_effects() {
@@ -220,10 +408,6 @@ fn riven_uses_each_mode_once_and_paid_stun_has_both_effects() {
     assert!(keyword(s.duel(), enemy, "Stun"));
     assert_eq!(s.duel().can_assign_combat_damage(enemy), Some(false));
     let mut g = resume(&s);
-    g.set_orientations(A, &[riven], Orientation::Ready).unwrap();
-    g.set_orientations(A, &[riven], Orientation::Exhausted)
-        .unwrap();
-    assert!(g.pending_triggers.is_empty());
     g.facts.set_counter(riven, buff, 1);
     g.set_orientations(A, &[riven], Orientation::Ready).unwrap();
     g.set_orientations(A, &[riven], Orientation::Exhausted)

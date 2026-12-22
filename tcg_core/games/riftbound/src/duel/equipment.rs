@@ -301,7 +301,8 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         if candidates.is_empty() {
             return Err(BallotError::StaleRequest.into());
         }
-        let kind = if donors.is_some() {
+        let pair = self.activation_uses_pair(choice);
+        let kind = if donors.is_some() || pair {
             SELECT_ACTIVATION_TARGET
         } else {
             SELECT_EQUIPMENT_HOST
@@ -317,7 +318,12 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        self.publish_equipment_ballot(choice, EquipmentStage::Host, ChoiceSchema::Option, actions)
+        let schema = if pair {
+            ChoiceSchema::Set { min: 2, max: 2 }
+        } else {
+            ChoiceSchema::Option
+        };
+        self.publish_equipment_ballot(choice, EquipmentStage::Host, schema, actions)
     }
 
     fn publish_equipment_ballot(
@@ -439,6 +445,56 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             PrioritySubmission::Activation(id) => Ok(id),
             _ => Err(BallotError::InvalidOption.into()),
         }
+    }
+
+    pub fn submit_equipment_target_pair(
+        &mut self,
+        actor: SeatId,
+        response: crate::spells::SpellTargetResponse<'_>,
+    ) -> Result<PrioritySubmission> {
+        let ballot = self
+            .equipment_ballot()
+            .filter(|b| {
+                b.request == response.request
+                    && matches!(b.stage, EquipmentStage::Host)
+                    && self.activation_uses_pair(b.choice)
+            })
+            .ok_or(BallotError::StaleRequest)?;
+        let choice = ballot.choice;
+        if actor != choice.actor {
+            return Err(BallotError::WrongSeat.into());
+        }
+        let [first, second] = response.options else {
+            return Err(BallotError::InvalidOption.into());
+        };
+        if first >= second {
+            return Err(BallotError::InvalidOption.into());
+        }
+        let observer = &self.entry.observers[usize::from(actor.index())];
+        if !observer.is_current(self.world()) {
+            return Err(BallotError::StaleProjection.into());
+        }
+        let resolve = |rank: u16| {
+            let index = usize::from(rank);
+            let action = ballot
+                .actions
+                .get(index)
+                .ok_or(BallotError::InvalidOption)?;
+            observer
+                .observe_view()
+                .candidates
+                .and_then(|c| c.get(index))
+                .filter(|c| c.kind == action.kind && c.cost_ref == action.cost_ref)
+                .and_then(|c| c.subject)
+                .and_then(|handle| observer.resolve_handle(self.world(), handle))
+                .filter(|&object| Some(object) == action.subject)
+                .ok_or(BallotError::StaleProjection)
+        };
+        let targets = [resolve(*first)?, resolve(*second)?];
+        let id = self.activate_with_object_cost(choice, None, None, &targets)?;
+        self.invalidate_priority_ballot();
+        self.capture_announced_targets(id, actor)?;
+        Ok(PrioritySubmission::Activation(id))
     }
 
     pub fn submit_equipment_host_choice(

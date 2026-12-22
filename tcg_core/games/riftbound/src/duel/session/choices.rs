@@ -92,6 +92,7 @@ pub(super) fn project_special<R: RngSource + Clone>(
     prompt: PriorityPrompt,
 ) -> Result<()> {
     let actions = match prompt {
+        _ if super::deflect::enabled(duel, prompt) => super::deflect::actions(duel)?,
         PriorityPrompt::DeploymentPayment { request, .. } => {
             let (_, pending) = duel
                 .deployment_payment()
@@ -332,6 +333,10 @@ pub(super) fn submit<R: RngSource + Clone>(
     let target = SpellTargetResponse { request, options };
 
     match prompt {
+        _ if super::deflect::enabled(duel, prompt) => {
+            super::deflect::submit(duel, actor, request, only()?)?;
+            Ok(None)
+        }
         PriorityPrompt::Weaponmaster { .. } => {
             duel.submit_weaponmaster(actor, target).map(|_| None)
         }
@@ -485,6 +490,9 @@ pub(super) fn submit<R: RngSource + Clone>(
             .map(|_| None),
         PriorityPrompt::EquipmentDetach { .. } => {
             duel.submit_equipment_detach(actor, single()?).map(|_| None)
+        }
+        PriorityPrompt::EquipmentHost { .. } if matches!(schema, ChoiceSchema::Set { .. }) => {
+            duel.submit_equipment_target_pair(actor, target).map(Some)
         }
         PriorityPrompt::EquipmentHost { .. } => duel
             .submit_equipment_host_choice(actor, single()?)

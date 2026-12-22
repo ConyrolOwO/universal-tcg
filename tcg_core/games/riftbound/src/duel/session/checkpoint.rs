@@ -34,6 +34,20 @@ const CHECKSUM_BYTES: usize = 32;
 
 type Result<T> = std::result::Result<T, CheckpointError>;
 
+impl<R: RngSource + Clone> RiftboundSession<'_, R> {
+    /// Enable explicit Deflect payments before the first request on a fresh,
+    /// unshared duel. The default tournament ballot remains unchanged.
+    pub fn enable_explicit_deflect(&mut self) -> Result<()> {
+        if self.request_sequence != 0 || self.pending.is_some() {
+            return Err(CheckpointError::Format("payment mode after first request"));
+        }
+        let rules = Arc::get_mut(&mut self.duel.rules)
+            .ok_or(CheckpointError::Format("shared opening rules"))?;
+        rules.explicit_deflect = true;
+        Ok(())
+    }
+}
+
 #[derive(Debug)]
 pub enum CheckpointError {
     Format(&'static str),
@@ -112,6 +126,34 @@ impl RngSource for CheckpointRng {
 }
 
 impl MatchOrigin {
+    /// Rebuild the pre-group-orientation candidate list only for archived packs.
+    /// New games always use the complete activation catalogue.
+    pub fn start_legacy_projection<'p>(
+        &self,
+        pack: &PackView<'p>,
+        policy: LegalityPolicy,
+    ) -> Result<RiftboundSession<'p, CheckpointRng>> {
+        // Pack header content digests, not external file checksums.
+        const TOURNAMENT: [u8; 32] = [
+            0xc7, 0xba, 0x40, 0x34, 0x25, 0x7a, 0x6f, 0x42, 0xec, 0xf0, 0xbf, 0x4c, 0xc3, 0xb5,
+            0xf9, 0x02, 0x29, 0x89, 0x32, 0x49, 0xd7, 0xed, 0x3c, 0xa6, 0xa2, 0x41, 0x72, 0x85,
+            0x37, 0xab, 0x8f, 0x03,
+        ];
+        const BATCH10: [u8; 32] = [
+            0xe8, 0xb5, 0x04, 0xc4, 0x2d, 0x1e, 0x4a, 0xdd, 0x12, 0xbb, 0x89, 0x5e, 0xd3, 0x9e,
+            0x66, 0x46, 0x1a, 0xaf, 0xd7, 0x63, 0x92, 0x06, 0xb9, 0x97, 0xfa, 0x05, 0x0b, 0xb4,
+            0xe0, 0x6a, 0x5e, 0xc9,
+        ];
+        if !matches!(pack.header.content_sha256, TOURNAMENT | BATCH10) {
+            return Err(CheckpointError::IdentityMismatch);
+        }
+        let mut session = self.start_with_policy(pack, policy)?;
+        let rules = Arc::get_mut(&mut session.duel.rules)
+            .ok_or(CheckpointError::Format("shared opening rules"))?;
+        rules.gear_activations.legacy_projection = true;
+        Ok(session)
+    }
+
     /// Sorted, distinct banned card IDs across all registered sections of both decks.
     /// This is an audit of the locked pack, independent of construction validation.
     pub fn banned_cards(&self, pack: &PackView<'_>) -> Vec<String> {
@@ -443,10 +485,57 @@ pub fn save_with_policy<R: RngSource + Clone>(
     Ok(bytes)
 }
 
-/// Restore into a freshly opened match, verifying the supplied pack and every response.
+/// The journal format predates optional ballots. A prefix before the first
+/// different ballot can be identical under several projections.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReplayProjection {
+    Default,
+    Explicit,
+    Legacy,
+}
+
+impl ReplayProjection {
+    pub fn start<'p>(
+        self,
+        origin: &MatchOrigin,
+        pack: &PackView<'p>,
+        policy: LegalityPolicy,
+    ) -> Result<RiftboundSession<'p, CheckpointRng>> {
+        match self {
+            Self::Legacy => origin.start_legacy_projection(pack, policy),
+            Self::Default => origin.start_with_policy(pack, policy),
+            Self::Explicit => {
+                let mut s = origin.start_with_policy(pack, policy)?;
+                s.enable_explicit_deflect()?;
+                Ok(s)
+            }
+        }
+    }
+}
+
+/// Verify a standalone snapshot. Prefer the tournament projection when
+/// multiple modes have identical authenticated histories and observations.
 pub fn restore<'p>(
     pack: &PackView<'p>,
     bytes: &[u8],
+) -> Result<RiftboundSession<'p, CheckpointRng>> {
+    restore_checked(pack, bytes, None)
+}
+
+/// Resume an archive with a known ballot projection, including snapshots
+/// taken before its first non-default request.
+pub fn restore_with_projection<'p>(
+    pack: &PackView<'p>,
+    bytes: &[u8],
+    projection: ReplayProjection,
+) -> Result<RiftboundSession<'p, CheckpointRng>> {
+    restore_checked(pack, bytes, Some(projection))
+}
+
+fn restore_checked<'p>(
+    pack: &PackView<'p>,
+    bytes: &[u8],
+    projection: Option<ReplayProjection>,
 ) -> Result<RiftboundSession<'p, CheckpointRng>> {
     let checksum_offset = bytes
         .len()
@@ -479,13 +568,32 @@ pub fn restore<'p>(
     if !checkpoint.is_empty() {
         return Err(CheckpointError::Format("trailing bytes"));
     }
-    let mut session = origin.start_with_policy(pack, policy)?;
-    for choice in journal {
-        choice.replay(&mut session)?;
+    // Each projection authenticates every submitted choice and the entire boundary.
+    // Never retry a format, checksum, policy or identity failure.
+    let replay = |mut session: RiftboundSession<'p, CheckpointRng>| {
+        for choice in &journal {
+            choice.replay(&mut session)?;
+        }
+        session.advance().map_err(engine)?;
+        if boundary(&session, pack_id, &origin.random)? != expected {
+            return Err(CheckpointError::Diverged("request, observation, or world"));
+        }
+        Ok(session)
+    };
+    if let Some(mode) = projection {
+        return replay(mode.start(&origin, pack, policy)?);
     }
-    session.advance().map_err(engine)?;
-    if boundary(&session, pack_id, &origin.random)? != expected {
-        return Err(CheckpointError::Diverged("request, observation, or world"));
+    match replay(origin.start_with_policy(pack, policy)?) {
+        Err(error @ CheckpointError::Diverged(_)) => {
+            let mut explicit = origin.start_with_policy(pack, policy)?;
+            explicit.enable_explicit_deflect()?;
+            replay(explicit).or_else(|_| {
+                origin
+                    .start_legacy_projection(pack, policy)
+                    .and_then(replay)
+                    .map_err(|_| error)
+            })
+        }
+        result => result,
     }
-    Ok(session)
 }

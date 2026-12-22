@@ -162,19 +162,23 @@ impl InformationScopes {
         }
         match intent {
             VmIntent::RevealZoneForResolution { zone, audience } => {
-                if self
-                    .hands
-                    .iter()
-                    .any(|snapshot| snapshot.window.item == item)
-                {
-                    return Err(InformationError::AlreadyRevealed);
-                }
                 let player = world
                     .zone(*zone)
                     .and_then(|spec| spec.owner)
                     .filter(|&owner| zones.owned(owner, SeatZone::Hand) == Some(*zone))
                     .ok_or(InformationError::InvalidZone)?;
                 let audience = seat_mask(world, audience)?;
+                let window = HandRevealEnded {
+                    item,
+                    player,
+                    audience,
+                };
+                let existing = self.hands.iter_mut().find(|s| s.window.item == item);
+                if let Some(previous) = &existing
+                    && (previous.window != window || previous.zone != *zone)
+                {
+                    return Err(InformationError::AlreadyRevealed);
+                }
                 let mut members = Vec::new();
                 let mut cards = Vec::new();
                 for &entity in world.members(*zone).ok_or(InformationError::InvalidZone)? {
@@ -188,15 +192,17 @@ impl InformationScopes {
                     cards.push(state.definition);
                 }
                 cards.sort_unstable_by_key(|definition| definition.0);
-                self.hands.push(HandSnapshot {
-                    window: HandRevealEnded {
-                        item,
-                        player,
-                        audience,
-                    },
-                    zone: *zone,
-                    members,
-                });
+                // CR 820.3, 425.3.a. A repeated instruction reveals the current
+                // occupants again. One visibility scope still ends at cleanup.
+                if let Some(previous) = existing {
+                    previous.members = members;
+                } else {
+                    self.hands.push(HandSnapshot {
+                        window,
+                        zone: *zone,
+                        members,
+                    });
+                }
                 Ok(InformationChange::HandRevealed(HandRevealed {
                     item,
                     player,

@@ -3,6 +3,7 @@
 pub mod checkpoint;
 mod choices;
 mod combat;
+mod deflect;
 #[cfg(test)]
 mod performance;
 mod public_prompt;

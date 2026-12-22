@@ -124,6 +124,7 @@ impl ActivatedGear {
 
 #[derive(Clone)]
 pub(super) struct GearActivations<'p> {
+    pub(super) legacy_projection: bool,
     profiles: Vec<Profile<'p>>,
     grants: Vec<usize>,
     pub(super) tags: Vec<&'p str>,
@@ -318,6 +319,7 @@ enum BodyProfile {
     DrawAfterExhaust,
     DiscardThenDraw,
     OrientTarget,
+    OrientGroup,
     PlayModifier,
 }
 
@@ -336,6 +338,7 @@ impl BodyProfile {
                 | Self::RestrictTarget
                 | Self::RelocateToDonor
                 | Self::OrientTarget
+                | Self::OrientGroup
                 | Self::NamedTag
         )
     }
@@ -362,6 +365,7 @@ impl BodyProfile {
                 | Self::Granted { targeted: true }
                 | Self::GrantKeywords
                 | Self::OrientTarget
+                | Self::OrientGroup
                 | Self::NamedTag
         )
     }
@@ -619,6 +623,13 @@ fn body_profile(pack: &ArchivedGamePack, spec: &ActivationSpecRef<'_>) -> Option
             && spec.cost.stages.iter().flat_map(|stage| &stage.payments).any(|fee| matches!(fee,
                 PaymentRef::Object { action: ObjectCostActionRef::RemoveCounter { counter, .. }, .. } if counter.name == "empowered"
             )) => Some(BodyProfile::DisempowerTarget),
+        tag if tag == symbol_tag("set_group_orientation")
+            && matches!(spec.active_zones.as_slice(), [zone] if zone.name == "legend")
+            && matches!(spec.cost.stages.as_slice(), [stage] if matches!(stage.payments.as_slice(),
+                [PaymentRef::Resource { resource, .. }, PaymentRef::Object {
+                    action: ObjectCostActionRef::Exhaust, candidates, count: [1, 1], bind: None,
+                }] if resource.name == "energy" && self_filter(program, candidates.index) == Some(true)
+            )) => Some(BodyProfile::OrientGroup),
         tag if tag == symbol_tag("grant_play_modifier_until_turn_end")
             || tag == symbol_tag("grant_next_play_repeat_until_turn_end") =>
         {
@@ -737,7 +748,14 @@ fn signature(spec: &ActivationSpecRef<'_>, body: BodyProfile) -> bool {
                 && limit.reset == UsageReset::PerTurn
         })
         && (!body.has_exhaust_donor() || exhaust_donor_filter(spec).is_some())
-        && if body.is_targeted() {
+        && if body == BodyProfile::OrientGroup {
+            matches!(spec.targets.as_slice(), [target]
+                if matches!(target.count, [1, 1] | [2, 2])
+                    && target.group_constraint.is_none()
+                    && target.stat_budget.is_none()
+                    && target.distinct_zones.is_none()
+                    && target.count_at_most_stat.is_none())
+        } else if body.is_targeted() {
             matches!(spec.targets.as_slice(), [target] if target.count == [1, 1] && target.group_constraint.is_none())
         } else {
             spec.targets.is_empty()
@@ -941,6 +959,7 @@ impl<'p> GearActivations<'p> {
                                 | BodyProfile::BattlefieldGear
                                 | BodyProfile::PlayUnitTokens
                                 | BodyProfile::OrientTarget
+                                | BodyProfile::OrientGroup
                                 | BodyProfile::ReturnObject
                         )
                         && !body.is_legend_action())
@@ -974,6 +993,7 @@ impl<'p> GearActivations<'p> {
             Vec::new()
         };
         Ok(Self {
+            legacy_projection: false,
             profiles,
             grants,
             tags,
@@ -1117,6 +1137,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 .filter(|profile| profile.providers.is_empty());
             let grants = catalog.grants.iter().map(|&index| &catalog.profiles[index]);
             for profile in own.chain(grants) {
+                if catalog.legacy_projection && profile.body == BodyProfile::OrientGroup {
+                    continue;
+                }
                 if let Some(plan) = self.gear_activation_plan(
                     &board,
                     actor,
@@ -1263,7 +1286,16 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             }
             return Ok(best);
         }
-        if let [target] = spec.targets.as_slice()
+        if profile.body == BodyProfile::OrientGroup {
+            // RB-OURS-002 / CR 355.8. The two-object version requires two
+            // distinct legal targets and enough Power for the entire group.
+            if self
+                .orientation_candidates(actor, source, profile)?
+                .is_empty()
+            {
+                return Ok(None);
+            }
+        } else if let [target] = spec.targets.as_slice()
             && !board.entities().into_iter().any(|entity| {
                 self.activation_target_in_scope(board, profile.body, source, entity)
                     && target.matches_announcement(&eval, entity).unwrap_or(false)
@@ -1855,6 +1887,101 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         }) && self.entity_zone(target) == self.zones().owned(choice.actor, SeatZone::Base)
     }
 
+    pub(super) fn activation_uses_pair(&self, choice: GearActivationOption) -> bool {
+        self.rules.gear_activations.profiles.iter().any(|profile| {
+            profile.slot == choice.slot
+                && profile.body == BodyProfile::OrientGroup
+                && profile.spec.targets[0].count == [2, 2]
+        })
+    }
+
+    fn orientation_candidates(
+        &self,
+        actor: SeatId,
+        source: EntityRef,
+        profile: &Profile<'_>,
+    ) -> Result<Vec<EntityRef>> {
+        let rule = &profile.spec.targets[0];
+        let view = self.view();
+        let eval = EvalContext {
+            pack: self.pack,
+            program: profile.spec.program(),
+            host: &view,
+            actor,
+            source,
+            registers: &EMPTY_BINDINGS,
+            inputs: &EMPTY_BINDINGS,
+            targets: &EMPTY_TARGETS,
+        };
+        let mut candidates = Vec::new();
+        for object in view.entities() {
+            if rule
+                .matches_announcement(&eval, object)
+                .map_err(VmError::from)?
+                && self.keyword_activation_tax(actor, object)?.is_some()
+            {
+                candidates.push(object);
+            }
+        }
+        if rule.count == [1, 1] {
+            return Ok(candidates);
+        }
+        let mut paired = Vec::new();
+        for &first in &candidates {
+            for &second in &candidates {
+                if first != second
+                    && self
+                        .activation_group_tax(actor, &[first, second])?
+                        .is_some()
+                {
+                    paired.push(first);
+                    break;
+                }
+            }
+        }
+        Ok(paired)
+    }
+
+    // CR 359.3.e.7–8. Keep each surviving target of the orientation instruction.
+    // An object that left play and re-entered has a different incarnation.
+    pub(super) fn retain_orientation_targets(
+        &self,
+        activation: &mut ActivatedGear,
+    ) -> Result<bool> {
+        let Some(profile) = self.rules.gear_activations.profiles.iter().find(|profile| {
+            profile.slot == activation.slot && profile.body == BodyProfile::OrientGroup
+        }) else {
+            return Ok(true);
+        };
+        let rule = &profile.spec.targets[0];
+        let view = self.view();
+        let eval = EvalContext {
+            pack: self.pack,
+            program: profile.spec.program(),
+            host: &view,
+            actor: activation.paid.actor,
+            source: activation.paid.source,
+            registers: &EMPTY_BINDINGS,
+            inputs: &EMPTY_BINDINGS,
+            targets: &activation.targets,
+        };
+        let mut valid = Vec::new();
+        for &object in &activation.declared {
+            if self
+                .entity_zone(object)
+                .is_some_and(|zone| self.is_board_zone(zone))
+                && rule
+                    .matches_resolution(&eval, object)
+                    .map_err(VmError::from)?
+            {
+                valid.push(object);
+            }
+        }
+        activation.targets.insert(rule.bind.index, valid.clone());
+        activation.declared = valid;
+        Ok(!activation.declared.is_empty())
+    }
+
     pub(super) fn activation_targets(
         &self,
         choice: GearActivationOption,
@@ -1869,6 +1996,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let [target] = profile.spec.targets.as_slice() else {
             return Ok(None);
         };
+        if profile.body == BodyProfile::OrientGroup {
+            return self
+                .orientation_candidates(choice.actor, choice.source, profile)
+                .map(Some);
+        }
         let board = self.view();
         let eval = EvalContext {
             pack: self.pack,
@@ -1969,6 +2101,14 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         actor: SeatId,
         target: EntityRef,
     ) -> Result<Option<(u16, play::CostBundle)>> {
+        self.activation_group_tax(actor, &[target])
+    }
+
+    fn activation_group_tax(
+        &self,
+        actor: SeatId,
+        targets: &[EntityRef],
+    ) -> Result<Option<(u16, play::CostBundle)>> {
         let board = self.view();
         let deflect = pack_symbol(self.pack, "keyword", "Deflect");
         let funds = DeflectFunds {
@@ -1976,7 +2116,12 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             pools: &self.resources,
             effective_amount: &|_, target| board.effective_deflect(target, deflect?),
         };
-        let amount = funds.amount(&self.rules.triggers, &board, actor, target)?;
+        let mut amount = 0_u16;
+        for &target in targets {
+            amount = amount
+                .checked_add(funds.amount(&self.rules.triggers, &board, actor, target)?)
+                .ok_or(BallotError::InvalidOption)?;
+        }
         if amount == 0 {
             return Ok(Some((0, play::CostBundle::default())));
         }
@@ -2193,21 +2338,27 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             return Err(BallotError::StaleRequest.into());
         }
         let mut targets = TargetBindings::new();
+        let pair =
+            profile.body == BodyProfile::OrientGroup && profile.spec.targets[0].count == [2, 2];
+        let declared = if pair { selected } else { target.as_slice() };
         match (profile.spec.targets.as_slice(), target) {
             ([], None) => {}
-            ([rule], Some(target))
-                if self
-                    .activation_targets(choice)?
-                    .is_some_and(|candidates| candidates.contains(&target)) =>
+            ([rule], _)
+                if (!pair || target.is_none())
+                    && declared.len() == usize::from(rule.count[0])
+                    && (!pair || declared[0] != declared[1])
+                    && self.activation_targets(choice)?.is_some_and(|candidates| {
+                        declared.iter().all(|t| candidates.contains(t))
+                    }) =>
             {
                 request.targets.push(TargetSelection {
                     spec: rule.into(),
-                    objects: vec![target],
+                    objects: declared.to_vec(),
                 });
-                targets.insert(rule.bind.index, vec![target]);
+                targets.insert(rule.bind.index, declared.to_vec());
                 if profile.body.pays_target_deflect() {
                     let (_, cost) = self
-                        .keyword_activation_tax(choice.actor, target)?
+                        .activation_group_tax(choice.actor, declared)?
                         .ok_or(BallotError::InvalidOption)?;
                     request.costs.stages[0].splice(0..0, cost.stages.into_iter().flatten());
                 }
@@ -2272,7 +2423,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             );
         } else if let Some(card_cost) = &card_cost {
             request.costs.stages[0].push(card_cost.payment(selected)?);
-        } else if !selected.is_empty() && profile.body != BodyProfile::RelocateFromLegend {
+        } else if !selected.is_empty() && profile.body != BodyProfile::RelocateFromLegend && !pair {
             return Err(BallotError::InvalidOption.into());
         }
         let policy = ActivationPayment {
@@ -2281,7 +2432,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             timing: request.grant.timing,
             runes: &self.rules.runes,
             target,
-            granted_targets: &[],
+            granted_targets: if pair { declared } else { &[] },
             card_cost: card_cost.as_ref(),
             donor,
             empowerment: matches!(
@@ -2387,7 +2538,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             base_energy,
             slot: choice.slot,
             targets,
-            declared: target.into_iter().collect(),
+            declared: declared.to_vec(),
             move_destination,
             source_destination,
             allows_concealed_targets,

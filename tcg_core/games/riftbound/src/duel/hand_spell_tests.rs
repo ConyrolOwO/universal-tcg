@@ -8,6 +8,74 @@ use super::*;
 const A: SeatId = SeatId::new(0).unwrap();
 const B: SeatId = SeatId::new(1).unwrap();
 
+// RB-OURS-003. CR 820.3 repeats the instructions on the same chain item.
+// CR 425.3.a reveals the Hand as it exists at each instruction.
+#[test]
+#[ignore = "requires the V136 candidate at TCG_RIFTBOUND_V136_PACK"]
+fn rb_ours_003_repeated_decree_refreshes_the_hand_without_extending_visibility() {
+    use super::batch4_burrow::{Session, next};
+    use super::batch5b_ezreal::{candidates, put, submit};
+    use super::batch6_units::{act, funded, select, settle};
+
+    let bytes = candidate_archive();
+    let pack = read_pack(&bytes).unwrap();
+    let mut duel = funded(&pack);
+    let hand = duel.zones().owned(B, SeatZone::Hand).unwrap();
+    let first = put(&mut duel, "card-sharp", B, SeatZone::Hand);
+    let second = put(&mut duel, "premonition", B, SeatZone::Hand);
+    let count = duel.world().members(hand).unwrap().len();
+    let source = put(&mut duel, "decree-of-strength", A, SeatZone::Hand);
+    duel.facts.next_spell_repeats[0] = 1;
+    let mut s = Session::new(duel);
+    act(&mut s, source, PriorityActionKind::PlaySpell, None);
+    let mut paid = false;
+    for _ in 0..4 {
+        match next(&mut s).phase {
+            SessionPhase::Priority(PriorityPrompt::SpellOpponent { .. }) => {
+                submit(&mut s, SessionInput::Option(0));
+            }
+            SessionPhase::Priority(PriorityPrompt::SpellRepeat { .. }) => {
+                let (_, options) = s.observe(A).unwrap().spell_repeat().unwrap();
+                let i = options
+                    .iter()
+                    .position(|d| matches!(d, RepeatDecision::Pay { .. }))
+                    .unwrap();
+                submit(&mut s, SessionInput::Option(i as u16));
+                paid = true;
+            }
+            _ => break,
+        }
+    }
+    assert!(paid);
+    for (target, size) in [(first, count), (second, count - 1)] {
+        assert!(matches!(
+            settle(&mut s).phase,
+            SessionPhase::Priority(PriorityPrompt::RevealedHand { actor: A, .. })
+        ));
+        assert_eq!(s.observe(A).unwrap().cards_in(hand).unwrap().len(), size);
+        let legal = candidates(&mut s);
+        assert!(legal.contains(&target));
+        assert_eq!(legal.contains(&first), target == first);
+        select(&mut s, target);
+    }
+    settle(&mut s);
+    let view = s.observe(A).unwrap();
+    assert!(view.cards_in(hand).unwrap().is_empty());
+    assert_eq!(s.duel().world().members(hand).unwrap().len(), count - 2);
+    let events = view.information_events().collect::<Vec<_>>();
+    let [
+        InformationEvent::HandRevealed(a),
+        InformationEvent::HandRevealed(b),
+        InformationEvent::HandRevealEnded(end),
+    ] = events.as_slice()
+    else {
+        panic!("both reveals share a single cleanup");
+    };
+    assert_eq!(a.item, b.item);
+    assert_eq!(end.item, a.item);
+    assert_eq!((a.cards.len(), b.cards.len()), (count, count - 1));
+}
+
 #[test]
 #[ignore = "requires the signed V136 Sabotage and Decree of Strength candidate"]
 fn v136_sabotage_and_decree_declare_then_choose_only_their_printed_filter() {

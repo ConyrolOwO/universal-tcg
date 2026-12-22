@@ -185,6 +185,37 @@ fn waiver_roundtrip_rejects_flag_changes_even_with_a_new_checksum() {
 
 #[test]
 #[ignore = "requires the frozen tournament validation pack"]
+fn explicit_projection_survives_an_identical_opening_prefix() {
+    let bytes = validation_pack();
+    let pack = read_pack(&bytes).unwrap();
+    let origin = MatchOrigin {
+        decks: [tournament_deck(BUDAPEST_04), tournament_deck(BUDAPEST_05)],
+        first: None,
+        random: CheckpointRandom::Seed(2),
+        mulligans: [vec![2, 0], vec![1]],
+    };
+    let mut original = ReplayProjection::Explicit
+        .start(&origin, &pack, LegalityPolicy::Standard)
+        .unwrap();
+    let mut plain = origin.start(&pack).unwrap();
+    assert_eq!(original.advance().unwrap(), plain.advance().unwrap());
+    let saved = save(&pack, &original, &origin, &[]).unwrap();
+    assert_eq!(saved, save(&pack, &plain, &origin, &[]).unwrap());
+    let resumed = restore_with_projection(&pack, &saved, ReplayProjection::Explicit).unwrap();
+    assert!(resumed.duel().rules.explicit_deflect);
+    assert!(
+        !restore(&pack, &saved)
+            .unwrap()
+            .duel()
+            .rules
+            .explicit_deflect
+    );
+    assert!(plain.enable_explicit_deflect().is_err());
+    assert_eq!(saved, save(&pack, &resumed, &origin, &[]).unwrap());
+}
+
+#[test]
+#[ignore = "requires the frozen tournament validation pack"]
 fn tournament_pending_requests_restore_with_the_same_observation_and_resume() {
     let bytes = validation_pack();
     let pack = read_pack(&bytes).unwrap();
