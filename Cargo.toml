@@ -9,7 +9,7 @@ members = [
     "tcg_database/common/tcg-db",
     "tcg_ui/games/ptcg/backend",
 ]
-exclude = ["tcg_ai/bridge"]
+exclude = ["tcg_ai/bridge", "tcg-other/arenabar-bridge"]
 resolver = "3"
 
 [workspace.package]

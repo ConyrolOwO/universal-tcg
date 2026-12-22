@@ -1,0 +1,544 @@
+//! 物理副本在完成调度时绑定到内核实体。跨边界只传匿名的命令指纹和序号。
+use crate::{archive::digest, kernel_setup::TapeRng};
+use anyhow::{Context, Result, ensure};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use std::collections::HashMap;
+use tcg_core::{EntityId, SeatId};
+use tcg_riftbound::{duel::RiftboundSession, setup::SeatZone};
+
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+pub struct Source {
+    pub source_command_id: String,
+    pub source_event_seq_range: [usize; 2],
+    pub command_type: String,
+    pub command_index: usize,
+}
+#[derive(Clone, Debug, Serialize)]
+pub struct Intent {
+    pub source: Source,
+    pub seat: u8,
+    pub end_index: usize,
+    pub card: Option<u16>,
+    pub dest: Option<u16>,
+    pub targets: Vec<Option<u16>>,
+    pub tap: usize,
+    pub recycle: Vec<Option<u16>>,
+    pub accepted: Option<bool>,
+    pub haste: bool,
+    pub token_choice: Option<bool>,
+    pub gains: Vec<Option<u16>>,
+    pub assigned: [Vec<(Option<u16>, u16)>; 2],
+    pub reclaimed: Vec<u16>,
+    pub target_zone: Option<u16>,
+    pub flow_cast: bool,
+    pub base_spawn: bool,
+    pub declined_no_effect: bool,
+    pub inspection: Option<Vec<u16>>,
+    pub continuation: Option<Source>,
+    pub damage: Vec<(Option<u16>, u16)>,
+    pub order: Vec<Option<u16>>,
+}
+impl Intent {
+    pub fn kind(&self) -> &str {
+        &self.source.command_type
+    }
+    pub fn pass(&self) -> bool {
+        matches!(self.kind(), "passReactionFocus" | "passSpellDuelFocus")
+    }
+    pub fn i(&self) -> usize {
+        self.end_index
+    }
+}
+pub struct Trace {
+    pub steps: Vec<Intent>,
+    pub spawned: Vec<(usize, u16, u8, u32)>,
+    pub winner: u8,
+    pub scores: [u32; 2],
+}
+fn list(v: &Value) -> &[Value] {
+    v.as_array().map(Vec::as_slice).unwrap_or(&[])
+}
+pub fn fold(
+    r: &Value,
+    t: &Value,
+    session: &RiftboundSession<'_, TapeRng>,
+    cards: &crate::card_map::CardMap,
+) -> Result<Trace> {
+    let players = list(&r["initialSnapshot"]["playerOrder"]);
+    ensure!(players.len() == 2, "invalid player count");
+    let seat = |v: &Value| {
+        players
+            .iter()
+            .position(|p| p == v)
+            .map(|x| x as u8)
+            .context("unknown seat")
+    };
+    let events = list(&r["events"]);
+    let commands = list(&t["commands"]);
+    let setup = &events
+        .iter()
+        .rev()
+        .find(|e| e["type"] == "setupSnapshotApplied")
+        .context("missing final setup")?["payload"]["snapshot"];
+    let zones = session.duel().zones();
+    let world = session.duel().world();
+    let mut entities = HashMap::<&str, EntityId>::new();
+    let mut fields = HashMap::new();
+    let mut field_cards = HashMap::new();
+    let mut bases = [0; 2];
+    for (s, p) in players.iter().enumerate() {
+        let actor = SeatId::new(s as u8).unwrap();
+        let player = &setup["players"][p.as_str().context("invalid seat")?];
+        bases[s] = u16::from(zones.owned(actor, SeatZone::Base).unwrap().0);
+        for (key, role) in [
+            ("hand", SeatZone::Hand),
+            ("mainDeck", SeatZone::Deck),
+            ("runeDeck", SeatZone::RuneDeck),
+            ("legendCard", SeatZone::Legend),
+            ("heroSlot", SeatZone::Champion),
+        ] {
+            let cards = if player[key].is_array() {
+                list(&player[key])
+            } else {
+                std::slice::from_ref(&player[key])
+            };
+            let members = world
+                .members(zones.owned(actor, role).unwrap())
+                .context("missing kernel zone")?;
+            for (card, entity) in cards.iter().zip(members) {
+                entities.insert(card["id"].as_str().context("missing instance")?, *entity);
+            }
+        }
+        let field = list(&setup["battlefields"])
+            .iter()
+            .find(|f| f["card"]["id"] == player["activeBattlefield"]["id"])
+            .context("battlefield instance")?;
+        field_cards.insert(
+            field["card"]["id"].as_str().context("field id")?,
+            u16::from(zones.fields[s].0),
+        );
+        fields.insert(
+            field["id"].as_str().context("battlefield key")?,
+            u16::from(zones.fields[s].0),
+        );
+        if let Some(card) = world
+            .members(zones.battlefield_cards)
+            .and_then(|m| m.get(s))
+        {
+            entities.insert(field["card"]["id"].as_str().context("field card")?, *card);
+        }
+    }
+    // 为新衍生物分配本局内部符号，等内核实际生成后才绑定实体。
+    let mut spawned = vec![];
+    for event in events.iter().filter(|e| e["type"] == "indicatorSpawned") {
+        let p = &event["payload"];
+        if let Some((def, _)) = cards.resolve(p) {
+            let symbol = u16::MAX - u16::try_from(spawned.len())?;
+            let id = p["cardInstanceId"].as_str().context("indicator id")?;
+            if !entities.contains_key(id) {
+                entities.insert(id, EntityId(symbol));
+                spawned.push((
+                    event["sequence"].as_u64().unwrap() as usize,
+                    symbol,
+                    seat(&p["ownerId"])?,
+                    def.0,
+                ));
+            }
+        }
+    }
+    let entity = |v: &Value| entities.get(v.as_str()?).map(|id| id.0);
+    let m = &t["meta"];
+    let winner = seat(&m["winner"])?;
+    let mut scores = [0; 2];
+    for (i, p) in players.iter().enumerate() {
+        scores[i] = m["score"][p.as_str().unwrap()]
+            .as_u64()
+            .context("missing final score")?
+            .try_into()?;
+    }
+    let mut steps: Vec<Intent> = vec![];
+    for (idx, c) in commands.iter().enumerate() {
+        let kind = c["type"].as_str().context("missing command type")?;
+        if matches!(
+            kind,
+            "rollPreGameDice"
+                | "chooseFirstPlayer"
+                | "confirmOpponentBattlefield"
+                | "submitSideboard"
+        ) {
+            continue;
+        }
+        ensure!(
+            matches!(
+                kind,
+                "submitMulligan"
+                    | "playCard"
+                    | "moveUnit"
+                    | "activateAbility"
+                    | "chooseTargets"
+                    | "confirmOptional"
+                    | "confirmPromptChoice"
+                    | "confirmOrder"
+                    | "confirmExtraCost"
+                    | "assignDamage"
+                    | "placeStandby"
+                    | "playStandby"
+                    | "tapRune"
+                    | "consumeRune"
+                    | "passReactionFocus"
+                    | "passSpellDuelFocus"
+                    | "endTurn"
+                    | "concede"
+                    | "confirmTagSelect"
+                    | "confirmActionLoop"
+                    | "confirmSpellTemplateSelect"
+                    | "cancelTargeting"
+            ),
+            "unsupported command type"
+        );
+        let start = c["cursorBefore"].as_u64().context("missing cursor")? as usize;
+        let end = commands
+            .get(idx + 1)
+            .and_then(|n| n["cursorBefore"].as_u64())
+            .map_or(events.len(), |n| n as usize);
+        let span = events.get(start..end).context("bad event interval")?;
+        if span.is_empty() {
+            continue;
+        }
+        let id = c["commandId"].as_str().context("no command id")?;
+        let mut related = span.iter().filter(|x| x["commandId"] == id);
+        let first = related.next().context("unlinked command")?;
+        let last = related.next_back().unwrap_or(first);
+        let who = seat(&c["issuedBy"])?;
+        let p = &c["payload"];
+        let card =
+            entity(&p["cardInstanceId"]).or_else(|| entity(&p["abilityRef"]["cardInstanceId"]));
+        let field = [
+            &p["targetBattlefieldId"],
+            &p["battlefieldId"],
+            &p["targetLocation"]["battlefieldId"],
+        ]
+        .into_iter()
+        .find_map(Value::as_str);
+        let dest = if let Some(id) = field {
+            fields
+                .get(id)
+                .copied()
+                .or_else(|| id.starts_with("bf_indicator_").then_some(u16::MAX))
+        } else if kind == "moveUnit" || p["targetLocation"]["zone"] == "base" {
+            Some(bases[who as usize])
+        } else {
+            None
+        };
+        let targets: Vec<_> = list(
+            &p[if kind == "moveUnit" {
+                "cardInstanceIds"
+            } else {
+                "targetIds"
+            }],
+        )
+        .iter()
+        .map(entity)
+        .collect();
+        let target_zone = p["targetIds"][0]
+            .as_str()
+            .and_then(|id| field_cards.get(id).copied());
+        let mut tap = 0;
+        let mut recycle = vec![];
+        let mut gains = vec![];
+        let mut assigned = [vec![], vec![]];
+        let mut reclaimed = vec![];
+        for e in span {
+            let data = &e["payload"];
+            if e["type"] == "damageAssigned" {
+                let actor = seat(&data["by"])? as usize;
+                for a in list(&data["assignments"]) {
+                    assigned[actor].push((
+                        entity(&a["targetCardId"]),
+                        u16::try_from(a["amount"].as_u64().context("invalid damage count")?)?,
+                    ));
+                }
+            }
+            if e["type"] == "cardsReclaimed"
+                && data["fromZone"] == "mainDeck"
+                && data["playerId"] == c["issuedBy"]
+                && list(&data["cardInstanceIds"]).len() > 1
+            {
+                reclaimed.extend(
+                    list(&data["cardInstanceIds"])
+                        .iter()
+                        .map(entity)
+                        .collect::<Option<Vec<_>>>()
+                        .context("unbound reclaimed instance")?,
+                );
+            }
+        }
+        for e in span
+            .iter()
+            .filter(|e| e["type"] == "costPaid" && e["payload"]["playerId"] == c["issuedBy"])
+        {
+            let cost = &e["payload"];
+            tap += cost["autoTap"].as_u64().unwrap_or_default() as usize;
+            gains.extend(list(&cost["autoGainCards"]).iter().map(entity));
+            recycle.extend(list(&cost["reclaimedRuneIds"]).iter().map(entity));
+        }
+        let accepted = p["accepted"]
+            .as_bool()
+            .or_else(|| p["acceptedKeys"].as_array().map(|a| !a.is_empty()));
+        let damage = list(&p["assignments"])
+            .iter()
+            .map(|a| {
+                (
+                    entity(&a["targetCardId"]),
+                    a["amount"].as_u64().unwrap_or(0) as u16,
+                )
+            })
+            .collect();
+        let order = list(&p["orderedIds"])
+            .iter()
+            .map(|id| {
+                let id = id.as_str()?;
+                entities
+                    .iter()
+                    .filter(|(k, _)| id.starts_with(**k))
+                    .max_by_key(|(k, _)| k.len())
+                    .map(|(_, v)| v.0)
+            })
+            .collect();
+        if kind == "concede" {
+            ensure!(
+                idx + 1 == commands.len()
+                    && winner != who
+                    && span.iter().any(|e| e["type"] == "gameConceded"
+                        && e["payload"]["playerId"] == c["issuedBy"]),
+                "invalid concession"
+            );
+        }
+        let source = Source {
+            source_command_id: digest(id.as_bytes()),
+            command_index: idx,
+            command_type: kind.to_string(),
+            source_event_seq_range: [
+                first["sequence"].as_u64().unwrap() as usize,
+                last["sequence"].as_u64().unwrap() as usize,
+            ],
+        };
+        // 源端把部署时的加速与确认不付额外费用拆到下一条命令。
+        // 只有同一张牌、同一席位且已经发出 cardPlayed 才能折回部署。
+        let haste = list(&p["acceptedKeys"]).iter().any(|k| k == "haste");
+        if kind == "confirmExtraCost"
+            && (accepted == Some(false) || haste && list(&p["acceptedKeys"]).len() == 1)
+            && let Some(prev) = steps.last_mut()
+            && prev.kind() == "playCard"
+            && prev.card.is_some()
+            && prev.card == card
+            && prev.seat == who
+            && span.iter().any(|e| {
+                e["type"] == "cardPlayed"
+                    && e["payload"]["cardInstanceId"] == p["cardInstanceId"]
+                    && matches!(
+                        e["payload"]["toZone"].as_str(),
+                        Some("unitArea" | "battlefield")
+                    )
+            })
+        {
+            prev.haste = haste;
+            prev.gains.extend(gains);
+            prev.tap += tap;
+            prev.recycle.extend(recycle);
+            prev.source.source_event_seq_range[1] = source.source_event_seq_range[1];
+            prev.end_index = idx;
+            continue;
+        }
+        let token_choice = match p["selectedOptionId"].as_str() {
+            Some("coin") => Some(true),
+            Some("draw") => Some(false),
+            _ => None,
+        };
+        let flow_cast = kind == "activateAbility"
+            && card.is_some()
+            && span.iter().any(|e| {
+                let d = &e["payload"];
+                e["type"] == "cardPlayed"
+                    && entity(&d["cardInstanceId"]) == card
+                    && d["fromZone"] == "graveyard"
+                    && d["toZone"] == "resolveArea"
+            });
+        let base_spawn = kind == "chooseTargets"
+            && p["targetLocation"]["zone"] == "base"
+            && p["targetIds"].as_array().is_some_and(Vec::is_empty)
+            && span.iter().any(|e| {
+                e["type"] == "targetsChosen"
+                    && e["payload"]["frameId"] == p["frameId"]
+                    && e["payload"]["by"] == c["issuedBy"]
+            })
+            && span.iter().any(|e| {
+                e["type"] == "indicatorSpawned"
+                    && e["payload"]["ownerId"] == c["issuedBy"]
+                    && e["payload"]["toZone"] == "unitArea"
+            })
+            && !span.iter().any(|e| e["type"] == "costPaid");
+        let declined_no_effect = kind == "confirmOptional"
+            && accepted == Some(false)
+            && card.is_some()
+            && span.iter().any(|e| {
+                e["type"] == "optionalConfirmed"
+                    && e["payload"]["accepted"] == false
+                    && e["payload"]["cardInstanceId"] == p["cardInstanceId"]
+                    && e["payload"]["playerId"] == c["issuedBy"]
+            })
+            && span.iter().all(|e| {
+                matches!(
+                    e["type"].as_str(),
+                    Some(
+                        "optionalConfirmed"
+                            | "pausedFramePopped"
+                            | "triggerInterruptChildCompleted"
+                            | "triggerOrderingReactionWindowReleased"
+                            | "actionLoopObserved"
+                            | "deferredAbilitiesCleared"
+                            | "spellDuelSettled"
+                    )
+                )
+            });
+        // 检视时先选定并揭示副本，再由子窗口无选择地入手及回收其余牌。
+        // 必须通过两层 frameId 关联，保留第二条命令凭据和原检视前缀。
+        if kind == "chooseTargets"
+            && targets.is_empty()
+            && dest.is_none()
+            && reclaimed.len() > 1
+            && p["frameId"].is_string()
+            && !span.iter().any(|e| e["type"] == "costPaid")
+            && let Some(prev) = steps.last_mut()
+            && prev.kind() == "chooseTargets"
+            && prev.seat == who
+            && prev.i() + 1 == idx
+            && prev.reclaimed.is_empty()
+            && let [Some(selected)] = prev.targets[..]
+            && let Some(prior) = events
+                .get(prev.source.source_event_seq_range[0]..=prev.source.source_event_seq_range[1])
+            && prior.iter().any(|e| {
+                e["type"] == "pausedFramePushed" && e["payload"]["frame"]["frameId"] == p["frameId"]
+            })
+            && prior.iter().any(|e| {
+                e["type"] == "cardsRevealed"
+                    && e["payload"]["playerId"] == c["issuedBy"]
+                    && list(&e["payload"]["cardInstanceIds"]).len() == 1
+                    && entity(&e["payload"]["cardInstanceIds"][0]) == Some(selected)
+            })
+            && span
+                .iter()
+                .find(|e| e["type"] == "cardsDrawn")
+                .is_some_and(|e| {
+                    e["payload"]["playerId"] == c["issuedBy"]
+                        && list(&e["payload"]["cardInstanceIds"]).len() == 1
+                        && entity(&e["payload"]["cardInstanceIds"][0]) == Some(selected)
+                })
+            && let Some(frame) = events[..prev.source.source_event_seq_range[0]]
+                .iter()
+                .rev()
+                .find(|e| {
+                    e["type"] == "pausedFramePushed"
+                        && e["payload"]["frame"]["frameId"]
+                            == commands[idx - 1]["payload"]["frameId"]
+                })
+            && let Some(prefix) = list(&frame["payload"]["frame"]["displaySet"])
+                .iter()
+                .map(entity)
+                .collect::<Option<Vec<_>>>()
+            && prefix.len() == reclaimed.len() + 1
+            && prefix.contains(&selected)
+        {
+            prev.inspection = Some(prefix);
+            prev.reclaimed = reclaimed;
+            prev.end_index = idx;
+            prev.continuation = Some(source);
+            continue;
+        }
+        steps.push(Intent {
+            base_spawn,
+            declined_no_effect,
+            flow_cast,
+            inspection: None,
+            continuation: None,
+            end_index: idx,
+            source,
+            token_choice,
+            seat: who,
+            card,
+            dest,
+            targets,
+            tap,
+            recycle,
+            accepted,
+            damage,
+            order,
+            haste: false,
+            gains,
+            assigned,
+            reclaimed,
+            target_zone,
+        });
+    }
+    ensure!(
+        events
+            .iter()
+            .any(|e| e["type"] == "gameWon" && e["payload"]["playerId"] == m["winner"]),
+        "missing winner evidence"
+    );
+    ensure!(
+        steps.len() >= 2
+            && steps[..2].iter().all(|x| x.kind() == "submitMulligan")
+            && steps[0].seat != steps[1].seat,
+        "missing paired mulligans"
+    );
+    // 若先宣告后选目标，支付凭据来自后续同一张牌的 costPaid。
+    for idx in 2..steps.len() {
+        let (prefix, right) = steps.split_at_mut(idx);
+        let current = &right[0];
+        if current.kind() != "chooseTargets"
+            || (current.tap == 0 && current.recycle.is_empty() && current.gains.is_empty())
+        {
+            continue;
+        }
+        if let Some(prev) = prefix
+            .iter_mut()
+            .rev()
+            .take_while(|x| x.seat == current.seat)
+            .find(|x| x.kind() != "chooseTargets")
+            && matches!(prev.kind(), "playCard" | "activateAbility")
+            && prev.card.is_some()
+            && events[current.source.source_event_seq_range[0]
+                ..=current.source.source_event_seq_range[1]]
+                .iter()
+                .any(|e| {
+                    e["type"] == "costPaid" && entity(&e["payload"]["cardInstanceId"]) == prev.card
+                })
+        {
+            if prev.kind() == "activateAbility"
+                && events[current.source.source_event_seq_range[0]
+                    ..=current.source.source_event_seq_range[1]]
+                    .iter()
+                    .any(|e| {
+                        let d = &e["payload"];
+                        e["type"] == "cardPlayed"
+                            && entity(&d["cardInstanceId"]) == prev.card
+                            && d["fromZone"] == "graveyard"
+                            && d["toZone"] == "resolveArea"
+                    })
+            {
+                prev.flow_cast = true;
+            }
+            prev.tap += current.tap;
+            prev.recycle.extend(&current.recycle);
+            prev.gains.extend(&current.gains);
+        }
+    }
+    Ok(Trace {
+        steps,
+        spawned,
+        winner,
+        scores,
+    })
+}
