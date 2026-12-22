@@ -215,6 +215,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 let intent = VmIntent::CounterChainItem {
                     item: choice.target,
                     owner_zone: choice.owner_zone,
+                    control_instead: None,
                 };
                 self.counter_chain_intent(&intent)
                     .map_err(counter_host_error)?;

@@ -71,6 +71,7 @@ pub enum SessionProgress {
 #[derive(Clone)]
 enum Decision {
     NameTag(ChainId),
+    AnnounceTag(ChainId),
     Priority(PriorityPrompt),
     Move(PreparedMove),
     TriggerOrder(Vec<usize>),
@@ -473,6 +474,23 @@ impl<'p, R: RngSource + Clone> RiftboundSession<'p, R> {
             if let Some(winner) = self.duel.turn().winner() {
                 return Ok(SessionProgress::Finished { winner });
             }
+            if let Some(pending) = &self.duel.pending_tag {
+                let actor = pending.actor;
+                let id = pending.id;
+                let choices = pending
+                    .tags
+                    .iter()
+                    .map(|&tag| -> Result<_> {
+                        Ok(ActionSpec {
+                            kind: CHOOSE_VM,
+                            aux: self.duel.tag_choice_index(tag)?,
+                            ..ActionSpec::default()
+                        })
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                self.project(actor, ChoiceSchema::Option, &choices)?;
+                return self.publish(actor, SessionPhase::Effect, Decision::AnnounceTag(id));
+            }
             if let Some(movement) = self.moving.take() {
                 let actor = movement.command().actor;
                 let actions: Vec<_> = movement.actions(MOVE_UNIT).collect();
@@ -633,6 +651,7 @@ impl<'p, R: RngSource + Clone> RiftboundSession<'p, R> {
     ) -> Result<()> {
         match decision {
             Decision::NameTag(id) => self.duel.enter_with_tag(*id, actor, option(input)?)?,
+            Decision::AnnounceTag(id) => self.duel.announce_tag(*id, actor, option(input)?)?,
             Decision::Priority(prompt) => {
                 let (_, native) =
                     choices::prompt_identity(prompt).ok_or(BallotError::StaleRequest)?;
@@ -889,7 +908,17 @@ impl<'p, R: RngSource + Clone> RiftboundSession<'p, R> {
                 return Ok(Some(progress));
             }
             let actor = ballot.request.player;
-            let actions = effect_actions(&ballot.request.kind);
+            let mut actions = effect_actions(&ballot.request.kind);
+            if let Some(choice) = self
+                .duel
+                .inspection_pause
+                .as_ref()
+                .and_then(|plan| plan.choice_for(actor))
+                && let [action] = actions.as_mut_slice()
+            {
+                action.flags = choice as u16;
+                action.cost_ref = u16::from(choice == InspectionChoice::Play);
+            }
             self.project(actor, ballot.request.kind.schema(), &actions)?;
             return self
                 .publish(actor, SessionPhase::Effect, Decision::Effect(ballot))

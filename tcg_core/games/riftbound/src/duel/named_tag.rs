@@ -4,6 +4,17 @@ use super::*;
 use crate::board_view::printed_list;
 use tcg_core::observation::OpaqueHandle;
 
+/// A mandatory choice made on the deployment in progress. Keep history and
+/// responses locked until the card's controller completes this declaration.
+#[derive(Clone)]
+pub(super) struct TagAnnouncement {
+    pub(super) actor: SeatId,
+    pub(super) id: ChainId,
+    pub(super) ordinal: NonZeroU16,
+    pub(super) source: EntityRef,
+    pub(super) tags: Vec<u32>,
+}
+
 pub(super) fn catalogue(pack: &ArchivedGamePack) -> Result<Vec<&str>> {
     let mut tags = std::collections::BTreeSet::new();
     for card in pack.cards.iter() {
@@ -26,6 +37,33 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     /// Names are indexed by the public ballot's aux field.
     pub fn legal_tags(&self) -> &[&str] {
         &self.rules.gear_activations.tags
+    }
+
+    pub(super) fn tag_choice_index(&self, tag: u32) -> Result<u16> {
+        self.legal_tags()
+            .iter()
+            .position(|name| pack_symbol(self.pack, "trait", name) == Some(tag))
+            .map(|i| i as u16)
+            .ok_or_else(|| BallotError::InvalidOption.into())
+    }
+
+    pub(super) fn announce_tag(&mut self, id: ChainId, actor: SeatId, index: usize) -> Result<()> {
+        let announcement = self
+            .pending_tag
+            .as_ref()
+            .filter(|pending| pending.actor == actor && pending.id == id)
+            .ok_or(BallotError::StaleRequest)?;
+        let tag = *announcement
+            .tags
+            .get(index)
+            .ok_or(BallotError::InvalidOption)?;
+        let name = self.legal_tags()[usize::from(self.tag_choice_index(tag)?)].to_string();
+        let source = announcement.source;
+        let ordinal = announcement.ordinal;
+        self.facts.named_tags.insert(source, name);
+        self.facts.set_trait(source, tag, Some(true));
+        self.pending_tag = None;
+        self.finish_announced(actor, id, ordinal)
     }
 
     pub(super) fn tag_chooser(&self, id: ChainId) -> Option<SeatId> {

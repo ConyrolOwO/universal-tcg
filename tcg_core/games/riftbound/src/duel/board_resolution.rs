@@ -636,8 +636,44 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     if origin.chain_item == Some(entry.id.get())
                         && self.rules.triggers.local_split_bonus(&prepared.capture).is_some())
             });
+        // Use the signed source definition on the chain. In particular, a
+        // Deathknell ability may outlive the gear whose text it executes.
+        let gear_ability = effect_source.is_some()
+            && self.turn.priority().chain().last().is_some_and(|entry| {
+                let definition = match &entry.payload {
+                    Item::Activation(ability) => ability.definition,
+                    Item::Trigger { prepared, .. } if prepared.capture.donor == origin.source => {
+                        prepared.capture.donor_definition
+                    }
+                    Item::Trigger { .. } => {
+                        let Some(actual) = self.card_definition(origin.source) else {
+                            return false;
+                        };
+                        actual
+                    }
+                    _ => return false,
+                };
+                pack_symbol(self.pack, "card_type", "gear").is_some_and(|gear| {
+                    crate::has_type(&self.pack.cards[definition.0 as usize], gear)
+                })
+            });
+        let gear_ability_bonus = if gear_ability {
+            let board = self.view();
+            self.friendly_permanents(origin.actor)
+                .filter(|&source| {
+                    self.rules.damage.self_trait(
+                        &board,
+                        source,
+                        self.rules.damage.gear_ability_bonus,
+                    )
+                })
+                .count() as u32
+        } else {
+            0
+        };
         let damage = super::damage_rules::SpellDamagePolicy {
             bonus_already_allocated,
+            gear_ability_bonus,
             rules: &self.rules.damage,
             fields: self.damage_fields(),
             effect_source,

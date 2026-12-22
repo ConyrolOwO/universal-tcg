@@ -11,26 +11,39 @@ use super::*;
 #[derive(Clone)]
 pub(super) struct SpellBuffBallot {
     request: NonZeroU32,
-    option: SpellOption,
+    actor: SeatId,
+    source: EntityRef,
+    option: Option<SpellOption>,
+    discount: Option<Box<DiscountReply>>,
     window: Window,
     actions: Vec<ActionSpec>,
     schema: ChoiceSchema,
 }
 
+/// An authenticated response held until the player chooses how to reduce the
+/// quoted total. The saved projection is private and is discarded on commit.
+#[derive(Clone)]
+struct DiscountReply {
+    prior: ProjectedChoice,
+    prompt: PriorityPrompt,
+    input: SessionInput,
+    request: NonZeroU32,
+}
+
 impl SpellBuffBallot {
     pub(super) const fn source(&self) -> EntityRef {
-        self.option.source
+        self.source
     }
 
     pub(super) fn prompt(&self) -> PriorityPrompt {
         PriorityPrompt::SpellBuff {
             request: self.request,
-            actor: self.option.actor,
+            actor: self.actor,
         }
     }
 
     pub(super) fn visible_request(&self, viewer: SeatId, current: bool) -> Option<NonZeroU32> {
-        (current && viewer == self.option.actor).then_some(self.request)
+        (current && viewer == self.actor).then_some(self.request)
     }
 }
 
@@ -46,6 +59,109 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             return None;
         };
         (ballot.window == self.turn.priority().window()).then_some(ballot)
+    }
+
+    pub(super) fn offer_target_discount(
+        &mut self,
+        actor: SeatId,
+        source: EntityRef,
+        alternatives: &[(u16, u16)],
+        prompt: PriorityPrompt,
+        old: NonZeroU32,
+        input: &SessionInput,
+    ) -> Result<PrioritySubmission> {
+        let actions = alternatives
+            .iter()
+            .map(|&(energy, power)| ActionSpec {
+                kind: 0x34c,
+                subject: Some(source),
+                aux: energy,
+                cost_ref: power,
+                ..ActionSpec::default()
+            })
+            .collect::<Vec<_>>();
+        let discount = DiscountReply {
+            prior: self.projected_choice.clone(),
+            prompt,
+            input: input.clone(),
+            request: old,
+        };
+        let request = self.next_priority_request()?;
+        let schema = ChoiceSchema::Option;
+        self.rebuild_observers(Some(ProjectionBallot {
+            active: actor,
+            schema,
+            actions: &actions,
+        }))?;
+        self.priority_sequence = request.get();
+        self.projected_choice = ProjectedChoice::SpellBuff(SpellBuffBallot {
+            request,
+            actor,
+            source,
+            option: None,
+            discount: Some(Box::new(discount)),
+            window: self.turn.priority().window(),
+            actions,
+            schema,
+        });
+        Ok(PrioritySubmission::SpellBuff(request))
+    }
+
+    pub(super) fn target_discount_reply(
+        &mut self,
+        actor: SeatId,
+        request: NonZeroU32,
+        input: &SessionInput,
+    ) -> Result<Option<(PriorityPrompt, NonZeroU32, SessionInput)>> {
+        let Some(ballot) = self.spell_buff_ballot() else {
+            return Ok(None);
+        };
+        let Some(reply) = &ballot.discount else {
+            return Ok(None);
+        };
+        let SessionInput::Option(index) = input else {
+            return Err(BallotError::InvalidOption.into());
+        };
+        let cache = &self.entry.observers[usize::from(actor.index())];
+        if actor != ballot.actor || request != ballot.request || !cache.is_current(self.world()) {
+            return Err(BallotError::StaleRequest.into());
+        }
+        let action = ballot
+            .actions
+            .get(usize::from(*index))
+            .ok_or(BallotError::InvalidOption)?;
+        let view = cache.observe_view();
+        let visible = view
+            .candidates
+            .and_then(|v| v.get(usize::from(*index)))
+            .ok_or(BallotError::StaleProjection)?;
+        if (visible.kind, visible.aux, visible.cost_ref)
+            != (action.kind, action.aux, action.cost_ref)
+            || visible
+                .subject
+                .and_then(|id| cache.resolve_handle(self.world(), id))
+                != Some(ballot.source)
+        {
+            return Err(BallotError::StaleProjection.into());
+        }
+        let reply = reply.clone();
+        self.facts.target_discount = Some((ballot.source, action.aux));
+        // A cloned duel has its own world generation. Rebuild the original
+        // ballot against that world instead of reusing any older opaque handles.
+        let prior = match &reply.prior {
+            ProjectedChoice::OrderedStrike { ballot, .. } => ballot.projection(),
+            ProjectedChoice::SpellModal(ballot) => ballot.projection(),
+            ProjectedChoice::SpellZoneFirst(ballot) => ballot.projection(),
+            ProjectedChoice::ChainSpell(ballot) => ballot.projection(),
+            ProjectedChoice::InstructedSpell(ballot) => ballot.projection(),
+            ProjectedChoice::SpellTarget { ballot, .. } => ballot.projection(),
+            ProjectedChoice::SpellRepeatTargets { pending, .. } => pending.projection(),
+            ProjectedChoice::SpellObject { ballot, .. } => ballot.projection(),
+            _ => return Err(BallotError::StaleRequest.into()),
+        };
+        self.rebuild_observers(Some(prior))?;
+        self.projected_choice = reply.prior;
+        Ok(Some((reply.prompt, reply.request, reply.input)))
     }
 
     pub(super) fn open_spell_buff(
@@ -91,7 +207,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         self.priority_sequence = request.get();
         self.projected_choice = ProjectedChoice::SpellBuff(SpellBuffBallot {
             request,
-            option,
+            actor: option.actor,
+            source: option.source,
+            option: Some(option),
+            discount: None,
             actions,
             schema,
             window: self.turn.priority().window(),
@@ -108,7 +227,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .spell_buff_ballot()
             .filter(|ballot| ballot.request == response.request)
             .ok_or(BallotError::StaleRequest)?;
-        if actor != ballot.option.actor {
+        if actor != ballot.actor {
             return Err(BallotError::WrongSeat.into());
         }
         let cache = &self.entry.observers[usize::from(actor.index())];
@@ -139,7 +258,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             }
             _ => return Err(BallotError::InvalidOption.into()),
         };
-        let option = ballot.option;
+        let option = ballot.option.ok_or(BallotError::StaleRequest)?;
         self.facts.buff_election = Some(BuffElection {
             actor,
             spell: option.source,

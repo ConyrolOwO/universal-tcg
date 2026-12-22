@@ -32,16 +32,12 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             return Vec::new();
         }
         let scope = SpendContext::from_priority(SpendPurpose::UnitPlay, self.turn.priority());
-        let Ok(tax) = view.showdown_cost_increase(actor, source) else {
-            return Vec::new();
-        };
         self.rules.deployment.granted_acceleration_costs(
             definition,
             view.optional_cost_rebates(actor),
             |price| {
-                if tax != 0 {
-                    price.power.adjust_rainbow(tax, 0);
-                }
+                view.adjust_permanent_cost(actor, source, true, price)
+                    .ok()?;
                 self.facts.discount_unit(actor, price);
                 self.rules.deployment.legend_resources().quote_box_for(
                     &self.rules.runes,

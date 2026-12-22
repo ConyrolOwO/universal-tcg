@@ -164,6 +164,15 @@ impl<T> Priority<T> {
         &self.items
     }
 
+    pub(crate) fn resolving_lower_mut(&mut self, id: ChainId) -> Option<&mut ChainEntry<T>> {
+        let Window::Resolving(top) = self.window else {
+            return None;
+        };
+        self.items
+            .iter_mut()
+            .find(|entry| entry.id == id && id < top)
+    }
+
     pub(crate) fn last_payload_mut(&mut self, id: ChainId) -> Option<&mut T> {
         self.items
             .last_mut()

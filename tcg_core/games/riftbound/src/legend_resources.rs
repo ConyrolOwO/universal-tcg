@@ -432,32 +432,32 @@ impl<'p> LegendResources<'p> {
                     && !spec.allow_consumed_source
                     && matches!(payment, Some(PaymentRef::Credit { resource, .. })
                         if resource.name == SpendingScope::SpellEnergy.resource());
-                let (scope, resource) = if legend || restricted_unit_credit {
-                    let Some(PaymentRef::Credit { resource, .. }) = payment else {
-                        continue;
-                    };
-                    let Some(scope) = SpendingScope::RESTRICTED
-                        .into_iter()
-                        .find(|scope| scope.resource() == resource.name)
-                    else {
-                        continue;
-                    };
-                    let id = u8::try_from(resource.id)
-                        .map_err(|_| LegendResourceError::InvalidActivation(card))?;
-                    let scope = if spec.id.value == "rules-credit-unit-or-gear" {
-                        SpendingScope::UnitOrGear
+                let unrestricted = board_credit(&spec, timing, unit || key == "riftbound:gold");
+                let (scope, resource) =
+                    if (legend && unrestricted.is_none()) || restricted_unit_credit {
+                        let Some(PaymentRef::Credit { resource, .. }) = payment else {
+                            continue;
+                        };
+                        let Some(scope) = SpendingScope::RESTRICTED
+                            .into_iter()
+                            .find(|scope| scope.resource() == resource.name)
+                        else {
+                            continue;
+                        };
+                        let id = u8::try_from(resource.id)
+                            .map_err(|_| LegendResourceError::InvalidActivation(card))?;
+                        let scope = if spec.id.value == "rules-credit-unit-or-gear" {
+                            SpendingScope::UnitOrGear
+                        } else {
+                            scope
+                        };
+                        (scope, ResourceId(id))
                     } else {
-                        scope
+                        let Some(resource) = unrestricted else {
+                            continue;
+                        };
+                        (SpendingScope::Board, resource)
                     };
-                    (scope, ResourceId(id))
-                } else {
-                    let Some(resource) =
-                        board_credit(&spec, timing, unit || key == "riftbound:gold")
-                    else {
-                        continue;
-                    };
-                    (SpendingScope::Board, resource)
-                };
                 let mut activation = checked_activation(spec, scope, resource, timing)?;
                 if unit {
                     activation.destroy = activation.consume.take();
@@ -1127,7 +1127,12 @@ impl<'p> LegendResources<'p> {
         let source_allowed = if matches!(
             activation.scope,
             SpendingScope::Board | SpendingScope::SpellEnergy
-        ) {
+        ) && !activation
+            .spec
+            .active_zones
+            .iter()
+            .any(|zone| zone.name == "legend")
+        {
             self.zones.owned(state.controller, SeatZone::Base) == Some(location.zone)
                 || self
                     .zones
@@ -1242,16 +1247,19 @@ fn checked_activation(
     timing: u16,
 ) -> Result<SignedActivation<'_>, LegendResourceError> {
     let invalid = LegendResourceError::InvalidActivation(spec.card);
-    let active_zones_supported =
-        if matches!(scope, SpendingScope::Board | SpendingScope::SpellEnergy) {
-            !spec.active_zones.is_empty()
-                && spec
-                    .active_zones
-                    .iter()
-                    .all(|zone| matches!(zone.name, "base" | "battlefield"))
-        } else {
-            matches!(spec.active_zones.as_slice(), [zone] if zone.name == "legend")
-        };
+    let active_zones_supported = if scope == SpendingScope::Board
+        && matches!(spec.active_zones.as_slice(), [zone] if zone.name == "legend")
+    {
+        true
+    } else if matches!(scope, SpendingScope::Board | SpendingScope::SpellEnergy) {
+        !spec.active_zones.is_empty()
+            && spec
+                .active_zones
+                .iter()
+                .all(|zone| matches!(zone.name, "base" | "battlefield"))
+    } else {
+        matches!(spec.active_zones.as_slice(), [zone] if zone.name == "legend")
+    };
     if spec.objects_before_targets
         || spec.usage_limit.is_some()
         || !spec.body.is_empty()

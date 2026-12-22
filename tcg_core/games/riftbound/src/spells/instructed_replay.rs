@@ -13,6 +13,7 @@ pub struct InstructedSpellPermission {
     pub(crate) exit: ZoneId,
     pub(crate) energy_reduction: u32,
     pub(crate) waive_energy: bool,
+    pub(crate) waive_power: bool,
     pub(crate) total_discount: u32,
     pub(crate) staged: bool,
 }
@@ -42,6 +43,7 @@ pub(crate) struct InstructedReplay {
     pub(crate) chain: ZoneId,
     definition: CardDefId,
     cost: BoxCost,
+    exit: SpellExit,
 }
 
 impl<'p> Spells<'p> {
@@ -95,28 +97,6 @@ impl<'p> Spells<'p> {
         {
             return Err(unsupported());
         }
-        let [stage] = cost.stages.as_slice() else {
-            return Err(unsupported());
-        };
-        let [
-            PaymentRef::AnyResource {
-                payer: None,
-                resources,
-                amount,
-            },
-        ] = stage.payments.as_slice()
-        else {
-            return Err(unsupported());
-        };
-        if resources.len() != RuneDomain::ALL.len()
-            || !RuneDomain::ALL.into_iter().all(|domain| {
-                let id = u32::from(context.rune_rules.power(domain).0);
-                resources.iter().any(|resource| resource.id == id)
-            })
-        {
-            return Err(unsupported());
-        }
-
         let view = context.board.expressions(context.world);
         let eval = EvalContext {
             program,
@@ -131,17 +111,44 @@ impl<'p> Spells<'p> {
         let filter_node = program.node(filter.index).map_err(VmError::from)?;
         if filter_node.tag.to_native() != symbol_tag("entity")
             || !eval.filter(filter.index, source).map_err(VmError::from)?
-            || eval.zone(exit.index).map_err(VmError::from)? != trash
-            || eval.int(amount.index).map_err(VmError::from)? != 1
         {
             return Err(unsupported());
         }
-        let mut cost = BoxCost {
-            energy: 0,
-            power: PowerRequirement::OneOf {
-                amount: 1,
-                domains: RuneDomain::ALL.to_vec(),
-            },
+        let destination = eval.zone(exit.index).map_err(VmError::from)?;
+        let exit = if destination == trash {
+            SpellExit::Resolution(trash)
+        } else if self.zones.owned(actor, SeatZone::Banish) == Some(destination) {
+            SpellExit::LeavesChain(destination)
+        } else {
+            return Err(unsupported());
+        };
+        let mut cost = if let [stage] = cost.stages.as_slice()
+            && let [
+                PaymentRef::AnyResource {
+                    payer: None,
+                    resources,
+                    amount,
+                },
+            ] = stage.payments.as_slice()
+        {
+            if resources.len() != RuneDomain::ALL.len()
+                || !RuneDomain::ALL.into_iter().all(|domain| {
+                    let id = u32::from(context.rune_rules.power(domain).0);
+                    resources.iter().any(|resource| resource.id == id)
+                })
+            {
+                return Err(unsupported());
+            }
+            BoxCost {
+                energy: 0,
+                power: PowerRequirement::OneOf {
+                    amount: u32::try_from(eval.int(amount.index).map_err(VmError::from)?)
+                        .map_err(|_| unsupported())?,
+                    domains: RuneDomain::ALL.to_vec(),
+                },
+            }
+        } else {
+            self.alternate_box(context, &eval, state.definition, cost)?
         };
         context
             .board
@@ -156,6 +163,7 @@ impl<'p> Spells<'p> {
             chain,
             definition: state.definition,
             cost,
+            exit,
         }))
     }
 
@@ -178,11 +186,23 @@ impl<'p> Spells<'p> {
             actor: staged.actor,
             source: staged.source,
         };
-        let funding = self.deflect_quote(context, priority, staged.actor, &staged.cost);
+        let reductions = self.targeted_costs(
+            context,
+            &view,
+            (staged.actor, priority.active(), staged.source),
+            &staged.cost,
+        )?;
         let mut payable = Vec::new();
         for target in self.matching_targets(context.world, &eval, rule, None)? {
             let (tax, _) = self.target_deflect(context, &eval, target)?;
-            if funding.plan(context.pools, u32::from(tax)).is_some() {
+            let mask = self.rebate_mask(&view, staged.actor, &reductions, [target]);
+            if reductions
+                .payment(mask, 0, u32::from(tax), staged.source, None, |base| {
+                    self.deflect_quote(context, priority, staged.actor, base)
+                        .plan(context.pools, u32::from(tax))
+                })
+                .is_ok()
+            {
                 payable.push((target, tax));
             }
         }
@@ -206,10 +226,27 @@ impl<'p> Spells<'p> {
         }
         let spec = self.instructed_spec(staged.definition)?;
         let rule = &spec.targets[0];
-        let costs = self
-            .deflect_quote(context, priority, staged.actor, &staged.cost)
-            .plan(context.pools, u32::from(announced_tax))
-            .ok_or(SpellError::Unaffordable)?;
+        let costs = {
+            let view = context.board.expressions(context.world);
+            let reductions = self.targeted_costs(
+                context,
+                &view,
+                (staged.actor, priority.active(), staged.source),
+                &staged.cost,
+            )?;
+            let mask = self.rebate_mask(&view, staged.actor, &reductions, [target]);
+            reductions.payment(
+                mask,
+                0,
+                u32::from(announced_tax),
+                staged.source,
+                Some(context.board.target_discount(staged.source)),
+                |base| {
+                    self.deflect_quote(context, priority, staged.actor, base)
+                        .plan(context.pools, u32::from(announced_tax))
+                },
+            )?
+        };
         let definition = &self.pack.cards[staged.definition.0 as usize];
         let start = definition.slots.start.to_native();
         let end = start
@@ -245,10 +282,11 @@ impl<'p> Spells<'p> {
         };
         let paid = play::play(context.world, context.pools, &policy, &request)?;
         Ok(CastSpell {
+            finalized_by: paid.actor,
             definition: staged.definition,
             announcement_facts: Default::default(),
             origin: SpellOrigin::Trash,
-            exit_replacement: Some(SpellExit::Resolution(staged.trash)),
+            exit_replacement: Some(staged.exit),
             object_cost: None,
             declared_objects: vec![target],
             paid,

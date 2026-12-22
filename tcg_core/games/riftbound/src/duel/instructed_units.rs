@@ -140,7 +140,7 @@ impl InstructedUnits {
             .as_ref()
             .and_then(|choice| {
                 let request = choice.ballot?.0;
-                Some((request, choice.rules.player, InstructedUnitStep::Card))
+                Some((request, choice.origin.actor, InstructedUnitStep::Card))
             })
             .or_else(|| {
                 let choice = self.staged.as_ref()?;
@@ -215,7 +215,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             && self.instruction_word(*payment)? == "banish_then_play"
             && *power == -1
         {
-            return self.offer_revealed_play(origin, parent, usize::try_from(*energy)?);
+            return self.inspect_for_dialect(
+                origin,
+                usize::try_from(*energy)?,
+                inspection_replacements::Continuation::OfferFromDeck(parent),
+            );
         }
         let source_zone = match *zone {
             id if id == self.rules.instructed_units.hand => SeatZone::Hand,
@@ -360,6 +364,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             return Err(VmError::InvalidChoice.into());
         };
         let actor = request.player;
+        let chooser = request.origin.actor;
+        let forced = grant
+            .id
+            .is_some_and(|id| id.value == "declared_site_ignore_all");
         let zone = match grant.origin_zones.as_slice() {
             [zone] if zone.name == "hand" => SeatZone::Hand,
             [zone] if zone.name == "trash" => SeatZone::Trash,
@@ -374,10 +382,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .priority()
             .chain()
             .last()
-            .filter(|e| e.id == parent && e.controller == actor)
+            .filter(|e| e.id == parent && e.controller == chooser)
             .ok_or(VmError::InvalidChoice)?;
         if request.origin.chain_item != Some(parent.get())
-            || request.origin.actor != actor
+            || (chooser != actor && !forced)
             || !matches!(grant.timing, TimingRef::Immediate)
             || !matches!(grant.duration, GrantDurationRef::Static)
             || grant.condition.is_some()
@@ -402,6 +410,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             targets,
         };
         let payment = match grant.cost_override {
+            CostOverrideRef::Free if forced => InstructedPayment::IgnoreAll,
             CostOverrideRef::Free => InstructedPayment::Free,
             CostOverrideRef::Discount(costs) => {
                 let [cost] = costs.as_slice() else {
@@ -418,6 +427,36 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         };
         let location = match grant.id.map(|id| id.value) {
             None => InstructedLocation::Normal,
+            Some("declared_site_ignore_all") => {
+                if chooser == actor
+                    || zone != SeatZone::Hand
+                    || payment != InstructedPayment::IgnoreAll
+                    || self
+                        .information
+                        .publicly_revealed_hand(self.world(), parent, actor)
+                        .is_none()
+                {
+                    return Err(VmError::InvalidChoice.into());
+                }
+                let Item::Spell(spell) = &entry.payload else {
+                    return Err(VmError::InvalidChoice.into());
+                };
+                let [selection] = spell.paid.targets.as_slice() else {
+                    return Err(VmError::InvalidChoice.into());
+                };
+                let [field] = selection.objects.as_slice() else {
+                    return Err(VmError::InvalidChoice.into());
+                };
+                let relation =
+                    pack_symbol(self.pack, "relation", "site").ok_or(VmError::InvalidChoice)?;
+                let Some(site) = view.associated_zone(relation, *field) else {
+                    return Ok(HostStep::Complete(applied(0, None)));
+                };
+                if !self.zones().is_battlefield(self.world(), site) {
+                    return Ok(HostStep::Complete(applied(0, None)));
+                }
+                InstructedLocation::Fixed(site)
+            }
             Some("controlled_battlefields") => {
                 let locked = match &entry.payload {
                     Item::Spell(spell) => match spell.origin() {
@@ -442,13 +481,22 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let mut eligible = Vec::new();
         for &id in self.world().members(source).unwrap_or_default() {
             let card = self.world().bind_entity(id).ok_or(VmError::InvalidChoice)?;
-            if view.has_card_type(card, self.rules.instructed_units.unit_type) == Some(true)
+            if (view.has_card_type(card, self.rules.instructed_units.unit_type) == Some(true)
+                || (zone == SeatZone::Hand
+                    && !forced
+                    && view.has_card_type(
+                        card,
+                        self.rules.deployment.play_card_type(DeploymentKind::Gear),
+                    ) == Some(true)))
                 && eval.filter(filter.index, card)?
             {
                 eligible.push(card);
             }
         }
         let mut actions = Vec::new();
+        if forced {
+            eligible.sort_by_key(|&card| view.card_definition(card).map(|id| id.0));
+        }
         for card in eligible {
             if let Some(choice) = self.instructed_destinations(rules, card, false)?.first() {
                 actions.push(ActionSpec {
@@ -553,7 +601,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             }
         };
         let request = ChoiceRequest {
-            player: rules.player,
+            player: origin.actor,
             kind,
         };
         self.instructed_units.selected = Some(UnitSelection {
@@ -766,7 +814,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         {
             return Ok(());
         }
-        let (active, actions) = (choice.rules.player, choice.actions.clone());
+        let (active, actions) = (choice.origin.actor, choice.actions.clone());
         let request = self.next_priority_request()?;
         self.rebuild_observers(Some(ProjectionBallot {
             active,
@@ -1060,7 +1108,25 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             return Err(BallotError::StaleProjection.into());
         }
         if let Some((_, play, _)) = self.instructed_units.payment.take() {
-            if source.is_some() {
+            if let Some(source) = source {
+                let play = if matches!(
+                    play.rules.instruction.location,
+                    InstructedLocation::OriginalOrBase(_)
+                ) {
+                    let index = self
+                        .instructed_units
+                        .pending
+                        .iter()
+                        .position(|entry| {
+                            entry.source == source
+                                && entry.rules.parent == play.rules.parent
+                                && entry.rules.player == actor
+                        })
+                        .ok_or(BallotError::StaleRequest)?;
+                    self.instructed_units.pending.remove(index)
+                } else {
+                    play
+                };
                 self.stage_pending_play(play)?;
             }
             self.rebuild_observers(None)?;

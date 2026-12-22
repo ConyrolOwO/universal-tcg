@@ -54,14 +54,27 @@ impl SpellObjectBallot {
         group: SpellObjectGroup,
     ) -> Self {
         let action = group.action;
-        let actions = group
-            .candidates
+        let pairs = if group.pairs.is_empty() {
+            group
+                .candidates
+                .into_iter()
+                .map(|card| (card, None))
+                .collect::<Vec<_>>()
+        } else {
+            group
+                .pairs
+                .into_iter()
+                .map(|(card, target)| (card, Some(target)))
+                .collect()
+        };
+        let actions = pairs
             .into_iter()
-            .map(Some)
-            .chain(group.optional.then_some(None))
-            .map(|subject| ActionSpec {
+            .map(|(object, target)| (Some(object), target))
+            .chain(group.optional.then_some((None, None)))
+            .map(|(subject, target)| ActionSpec {
                 kind: SPELL_OBJECT_COST_ACTION,
                 subject,
+                target,
                 aux: action as u16,
                 ..ActionSpec::default()
             })
@@ -123,7 +136,13 @@ impl SpellObjectBallot {
             .filter(|choice| {
                 choice.kind == expected.kind
                     && choice.aux == expected.aux
-                    && choice.target.is_none()
+                    && match (choice.target, expected.target) {
+                        (None, None) => true,
+                        (Some(handle), Some(target)) => {
+                            cache.resolve_handle(world, handle) == Some(target)
+                        }
+                        _ => false,
+                    }
                     && choice.cost_ref == 0
                     && choice.flags == 0
             })
@@ -146,6 +165,7 @@ pub struct PreparedObjectSpell {
     spell: SpellOption,
     window: Window,
     paid: PaidSpellObject,
+    targets: Vec<Vec<EntityRef>>,
 }
 
 impl PreparedObjectSpell {
@@ -161,7 +181,7 @@ impl PreparedObjectSpell {
         SpellChoice {
             actor: self.spell.actor,
             source: self.spell.source,
-            targets: &[],
+            targets: &self.targets,
             chain_target: None,
         }
     }
@@ -194,6 +214,7 @@ pub(super) struct SpellObjectGroup {
     action: SpellObjectAction,
     optional: bool,
     pub(super) candidates: Vec<EntityRef>,
+    pub(super) pairs: Vec<(EntityRef, EntityRef)>,
     targets: Option<Box<SpellTargetGroup>>,
 }
 
@@ -202,6 +223,7 @@ pub(super) struct ObjectClause {
     pub action: SpellObjectAction,
     destination: Option<u32>,
     pub filter: u32,
+    pub target: Option<u32>,
     pub optional: bool,
 }
 
@@ -253,7 +275,9 @@ impl Spells<'_> {
         spec: &PlaySpecRef<'_>,
         origin: SpellOrigin,
     ) -> Result<Option<ObjectClause>, SpellError> {
-        if super::buff_payment::free_buff_clause(spec).is_some() {
+        if super::buff_payment::free_buff_clause(spec).is_some()
+            || super::target_payment::count_power(spec).is_some()
+        {
             return Ok(None);
         }
         let Some(cost) = &spec.additional_cost else {
@@ -296,16 +320,23 @@ impl Spells<'_> {
             }
             _ => return Err(gap()),
         };
-        if !spec.targets.is_empty()
-            && (action == SpellObjectAction::Destroy
-                || target_payment::ordinary_target(spec).is_none())
-        {
+        if !spec.targets.is_empty() && target_payment::ordinary_target(spec).is_none() {
             return Err(gap());
         }
+        let target = if action == SpellObjectAction::Destroy && !spec.targets.is_empty() {
+            let rule = &spec.targets[0];
+            if rule.count != [1, 1] {
+                return Err(gap());
+            }
+            Some(rule.bind.index)
+        } else {
+            None
+        };
         Ok(Some(ObjectClause {
             action,
             destination,
             filter: candidates.index,
+            target,
             optional: count[0] == 0,
         }))
     }
@@ -321,6 +352,9 @@ impl Spells<'_> {
             .filter_map(SeatId::new)
             .filter_map(|seat| self.zones.owned(seat, SeatZone::Base))
             .chain(self.zones.active_battlefields(world));
+        // A public target and a non-target cost object are locked as a pair.
+        // Evaluate the signed filter while both original incarnations are live.
+        let mut pairs = Vec::new();
         let mut candidates = Vec::new();
         let discarding = clause.action == SpellObjectAction::Discard;
         let hand = self
@@ -335,8 +369,29 @@ impl Spells<'_> {
                     .ok_or(WorldError::NoEntity(entity))?;
                 if object != eval.source
                     && entity_visible_to(world, eval.actor, object, |_, _, _, _| None)
-                    && eval.filter(clause.filter, object).map_err(VmError::from)?
                 {
+                    if let Some(role) = clause.target {
+                        let options = targets.as_ref().ok_or(SpellError::WrongTargetShape)?;
+                        let mut bindings = eval.targets.clone();
+                        let prior = pairs.len();
+                        for &target in &options.candidates {
+                            bindings.insert(role, vec![target]);
+                            let bound = EvalContext {
+                                targets: &bindings,
+                                ..*eval
+                            };
+                            if target != object
+                                && bound.filter(clause.filter, object).map_err(VmError::from)?
+                            {
+                                pairs.push((object, target));
+                            }
+                        }
+                        if pairs.len() == prior {
+                            continue;
+                        }
+                    } else if !eval.filter(clause.filter, object).map_err(VmError::from)? {
+                        continue;
+                    }
                     if let Some(destination) = clause.destination {
                         let owner = world
                             .resolve_entity(object)
@@ -359,6 +414,7 @@ impl Spells<'_> {
             return Ok(targets.map_or(PreviewStep::Ready, PreviewStep::Target));
         }
         if candidates.is_empty()
+            || pairs.len() > usize::from(u16::MAX)
             || candidates.len() + usize::from(clause.optional) > usize::from(u16::MAX)
         {
             return Err(SpellError::WrongTargetShape);
@@ -367,6 +423,7 @@ impl Spells<'_> {
             action: clause.action,
             optional: clause.optional,
             candidates,
+            pairs,
             targets: targets.map(Box::new),
         }))
     }
@@ -383,10 +440,25 @@ impl Spells<'_> {
         if priority.window() != ballot.window {
             return Err(SpellError::StaleDeclaration);
         }
+        let index = usize::from(response.option);
         let paid = ballot.bind(context.world, cache, response)?;
         let spell = ballot.spell;
         let preview = self.preview_spell(context, priority, spell.actor, spell.source)?;
         preview.check_chosen_object(spell, paid)?;
+        if let Some(target) = ballot.actions[index].target {
+            let paid = paid.ok_or(SpellError::WrongTargetShape)?;
+            if !preview.payment.can_continue()
+                || !matches!(&preview.step, PreviewStep::Object(group) if group.pairs.contains(&(paid.object, target)))
+            {
+                return Err(SpellError::StaleDeclaration);
+            }
+            return Ok(SpellDeclaration::ObjectReady(PreparedObjectSpell {
+                spell,
+                window: ballot.window,
+                paid,
+                targets: vec![vec![target]],
+            }));
+        }
         if preview.payment.relevant {
             let mut play = super::resource_choice::SpellResourcePlay::new(spell, None);
             play.stage = super::resource_choice::SpellResourceStage::Object(paid);
@@ -440,7 +512,7 @@ impl Spells<'_> {
                     &TriggerPaymentRequest {
                         actor: spell.actor,
                         source: spell.source,
-                        targets: &[],
+                        targets: &plan.request.targets,
                         costs: &plan.request.costs,
                     },
                 )?;
@@ -541,6 +613,7 @@ impl SpellPreview {
             spell: self.option,
             window,
             paid,
+            targets: Vec::new(),
         }))
     }
 }

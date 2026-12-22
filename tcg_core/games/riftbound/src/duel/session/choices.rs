@@ -271,6 +271,38 @@ pub(super) fn submit<R: RngSource + Clone>(
     request: NonZeroU32,
     input: &SessionInput,
 ) -> Result<Option<PrioritySubmission>> {
+    if matches!(prompt, PriorityPrompt::SpellBuff { .. }) {
+        let mut next = duel.clone();
+        if let Some((original, old, response)) =
+            next.target_discount_reply(actor, request, input)?
+        {
+            let result = submit_bound(&mut next, original, actor, old, &response)?;
+            next.facts.target_discount = None;
+            *duel = next;
+            return Ok(result);
+        }
+    }
+    match submit_bound(duel, prompt, actor, request, input) {
+        Err(err) => match err.downcast_ref::<crate::spells::SpellError>() {
+            Some(crate::spells::SpellError::ChooseDiscount {
+                source,
+                alternatives,
+            }) => duel
+                .offer_target_discount(actor, *source, alternatives, prompt, request, input)
+                .map(Some),
+            _ => Err(err),
+        },
+        result => result,
+    }
+}
+
+fn submit_bound<R: RngSource + Clone>(
+    duel: &mut Duel<'_, R>,
+    prompt: PriorityPrompt,
+    actor: SeatId,
+    request: NonZeroU32,
+    input: &SessionInput,
+) -> Result<Option<PrioritySubmission>> {
     let (expected_actor, expected_request) =
         prompt_identity(&prompt).ok_or(BallotError::StaleRequest)?;
     if actor != expected_actor {

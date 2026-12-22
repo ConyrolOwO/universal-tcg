@@ -284,7 +284,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         &self,
         choice: HiddenPermanentChoice,
         kind: DeploymentKind,
-    ) -> Option<(u32, tcg_core::play::CostBundle)> {
+    ) -> Option<(u32, u32, tcg_core::play::CostBundle)> {
         use crate::legend_resources::{SpendContext, SpendPurpose};
         use crate::resources::{BoxCost, PowerRequirement};
         if !self.facts.permits_permanent(choice.actor, kind) {
@@ -294,24 +294,34 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .view()
             .showdown_cost_increase(choice.actor, choice.source)
             .ok()?;
-        if tax == 0
+        // CR 811.1.b waives the base cost only. A non-token unit still
+        // incurs price increases, including those granted by a prior Hold.
+        let unit_tax = kind == DeploymentKind::Unit
+            && self.facts.unit_cost_increase[usize::from(choice.actor.index())] != 0;
+        if !unit_tax
+            && tax == 0
             && (kind == DeploymentKind::Unit || self.facts.selected_gear_discounts.is_empty())
         {
-            return Some((0, Default::default()));
+            return Some((0, 0, Default::default()));
         }
         let purpose = match kind {
             DeploymentKind::Unit => SpendPurpose::UnitPlay,
             DeploymentKind::Gear => SpendPurpose::GearPlay,
         };
-        let mut power = PowerRequirement::None;
-        power.adjust_rainbow(tax, 0);
-        let mut price = BoxCost { energy: 0, power };
+        let mut price = BoxCost {
+            energy: 0,
+            power: PowerRequirement::None,
+        };
+        self.view()
+            .adjust_permanent_cost(
+                choice.actor,
+                choice.source,
+                kind == DeploymentKind::Unit,
+                &mut price,
+            )
+            .ok()?;
         if kind == DeploymentKind::Unit {
             self.facts.discount_unit(choice.actor, &mut price);
-        } else {
-            self.view()
-                .discount_gear(choice.actor, choice.source, &mut price)
-                .ok()?;
         }
         let bundle = self.rules.deployment.legend_resources().quote_box_for(
             &self.rules.runes,
@@ -322,15 +332,16 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             SpendContext::from_priority(purpose, self.turn.priority()),
             Some(choice.source),
         )?;
-        Some((price.power.total(), bundle))
+        Some((price.energy, price.power.total(), bundle))
     }
 
     fn price_reveals(&self, options: &mut Vec<HiddenPermanentOption>, kind: DeploymentKind) {
         options.retain_mut(|option| {
-            let Some((tax, _)) = self.reveal_price(option.choice, kind) else {
+            let Some((energy, power, _)) = self.reveal_price(option.choice, kind) else {
                 return false;
             };
-            option.power = tax;
+            option.energy = energy;
+            option.power = power;
             true
         });
     }
@@ -431,10 +442,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 accelerated: true,
             }
         } else {
-            let (tax, costs) = self
+            let (energy, power, costs) = self
                 .reveal_price(choice, kind)
                 .ok_or(DeploymentError::InvalidSource)?;
-            if tax == 0 {
+            if energy == 0 && power == 0 {
                 RevealRoute::Ordinary(kind)
             } else {
                 RevealRoute::Paid {

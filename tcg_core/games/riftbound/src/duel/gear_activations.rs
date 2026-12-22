@@ -2605,6 +2605,12 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             source_destination,
             allows_concealed_targets,
         };
+        if card_cost
+            .as_ref()
+            .is_some_and(|cost| cost.action == DISCARD_HAND)
+        {
+            self.capture_discards(choice.actor, selected)?;
+        }
         if let Some(before) = destroy_pools {
             let [victim] = selected else {
                 return Err(BallotError::InvalidOption.into());
@@ -2824,6 +2830,12 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             &mut self.entry.rng,
         )
         .map_err(DeploymentError::from)?;
+        if card_cost
+            .as_ref()
+            .is_some_and(|cost| cost.action == DISCARD_HAND)
+        {
+            self.capture_discards(actor, selected)?;
+        }
         if let Some(EquipPrice::Exhaust(unit)) = alternative {
             self.capture_orientation_change(actor, unit)?;
         }

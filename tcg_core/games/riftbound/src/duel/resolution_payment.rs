@@ -98,7 +98,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
 }
 
 impl<R: RngSource + Clone> Duel<'_, R> {
-    fn resolving_price(&self, actor: SeatId, amount: u32) -> Option<tcg_core::play::CostBundle> {
+    pub(super) fn resolving_price(
+        &self,
+        actor: SeatId,
+        amount: u32,
+    ) -> Option<tcg_core::play::CostBundle> {
         self.rules.runes.quote_box(
             self.world(),
             &self.resources,

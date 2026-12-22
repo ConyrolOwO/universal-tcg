@@ -238,6 +238,21 @@ pub(super) struct ShowOff {
 }
 
 impl ShowOff {
+    /// Replacing secondary targets leaves the original disclosure intact.
+    pub(super) fn remake_secondary(
+        &mut self,
+        id: ChainId,
+        targets: Vec<Vec<EntityRef>>,
+    ) -> std::result::Result<(), VmError> {
+        if !targets.is_empty() {
+            self.paid
+                .get_mut(&id)
+                .ok_or(VmError::InvalidChoice)?
+                .secondary = targets;
+        }
+        Ok(())
+    }
+
     pub(super) fn disclosed_on(&self, id: ChainId) -> bool {
         self.paid.contains_key(&id)
     }
@@ -377,6 +392,30 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         let zones = self.zones();
         let hand = zones.owned(actor, SeatZone::Hand);
         let board = self.view();
+        let program = self
+            .card_definition(source)
+            .and_then(|definition| read_play_spec(self.pack, definition).ok().flatten())
+            .map(|play| play.program());
+        let empty = tcg_ir::vm::Bindings::new();
+        let targets = tcg_ir::vm::TargetBindings::new();
+        let filter = &|candidate| {
+            rule.filter.is_none_or(|expr| {
+                program.is_some_and(|program| {
+                    tcg_ir::eval::EvalContext {
+                        pack: self.pack,
+                        program,
+                        host: &board,
+                        actor,
+                        source,
+                        registers: &empty,
+                        inputs: &empty,
+                        targets: &targets,
+                    }
+                    .filter(expr.index, candidate)
+                    .unwrap_or(false)
+                })
+            })
+        };
         let allowed_types =
             ["unit", "gear", "spell"].map(|kind| pack_symbol(self.pack, "card_type", kind));
         (0..self.world().zone_count())
@@ -405,10 +444,11 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                         }
                         let definition = board.card_definition(candidate)?;
                         let card = &self.pack.cards[definition.0 as usize];
-                        if !allowed_types[..if owned_hand { 3 } else { 2 }]
-                            .iter()
-                            .flatten()
-                            .any(|&kind| crate::has_type(card, kind))
+                        if !filter(candidate)
+                            || !allowed_types[..if owned_hand { 3 } else { 2 }]
+                                .iter()
+                                .flatten()
+                                .any(|&kind| crate::has_type(card, kind))
                             || rule
                                 .card_type
                                 .is_some_and(|kind| !crate::has_type(card, kind.id))

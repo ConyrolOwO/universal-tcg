@@ -19,6 +19,8 @@ use super::*;
 pub(super) struct DamageRules<'p> {
     by_card: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
     prevent_damage: Option<u32>,
+    prevent_enemy_effect_damage: Option<u32>,
+    pub(super) gear_ability_bonus: Option<u32>,
     chosen_penalty: Option<u32>,
     opposing_damage_lethal: Option<u32>,
     register_prevention: Option<u16>,
@@ -56,6 +58,8 @@ impl<'p> DamageRules<'p> {
         Ok(Self {
             by_card,
             prevent_damage: pack_symbol(pack, "trait", "prevent_damage"),
+            prevent_enemy_effect_damage: pack_symbol(pack, "trait", "prevent_enemy_effect_damage"),
+            gear_ability_bonus: pack_symbol(pack, "trait", "gear_ability_bonus"),
             chosen_penalty: pack_symbol(pack, "trait", "chosen_might_penalty"),
             opposing_damage_lethal: pack_symbol(pack, "trait", "lethal_opposing_damage"),
             register_prevention: pack_symbol(pack, "dialect_op", "register_damage_prevention")
@@ -71,7 +75,7 @@ impl<'p> DamageRules<'p> {
         })
     }
 
-    fn self_trait(
+    pub(super) fn self_trait(
         &self,
         board: &BoardView<'_, '_>,
         source: EntityRef,
@@ -262,6 +266,7 @@ pub(super) struct SpellDamagePolicy<'a, 'p> {
     pub(super) fields: [Option<SelectedBattlefield>; 3],
     pub(super) effect_source: Option<EntityRef>,
     pub(super) bonus_already_allocated: bool,
+    pub(super) gear_ability_bonus: u32,
     pub(super) shields: RefCell<Vec<DamageShield>>,
     pub(super) global: &'a [PreventionSource],
     pub(super) answers: &'a [PreventionAnswer],
@@ -275,9 +280,17 @@ impl BattlefieldPolicy for SpellDamagePolicy<'_, '_> {
         batch
             .iter()
             .map(|hit| {
-                if self
-                    .rules
-                    .self_trait(board, hit.target.lki.entity, self.rules.prevent_damage)
+                let effect_damage = self
+                    .effect_source
+                    .is_some_and(|source| hit.source.is_none_or(|actual| actual == source));
+                if self.rules.immune(board, hit.target.lki.entity)
+                    || (effect_damage
+                        && hit.actor != hit.target.controller()
+                        && self.rules.self_trait(
+                            board,
+                            hit.target.lki.entity,
+                            self.rules.prevent_enemy_effect_damage,
+                        ))
                 {
                     return Some(0);
                 }
@@ -289,6 +302,7 @@ impl BattlefieldPolicy for SpellDamagePolicy<'_, '_> {
                 {
                     amount = amount.checked_add(board.attached_damage_bonus(hit.actor)?)?;
                     amount = amount.checked_add(board.spell_damage_bonus(source))?;
+                    amount = amount.checked_add(self.gear_ability_bonus)?;
                 }
                 if !self.bonus_already_allocated
                     && self

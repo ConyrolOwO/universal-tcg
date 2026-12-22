@@ -76,6 +76,8 @@ pub struct CapturedTrigger {
     // Distinguish separate events from the same object pending at once.
     pub(crate) modal_wave: Option<usize>,
     pub(crate) extra_disarm: i32,
+    // Only members of this particular simultaneous group can be announced.
+    pub(crate) event_group: Vec<EntityRef>,
     pub event: EventKind,
     pub donor: EntityRef,
     pub donor_definition: CardDefId,
@@ -123,6 +125,7 @@ impl CapturedTrigger {
             text_instance: 0,
             modal_wave: None,
             extra_disarm: 0,
+            event_group: Vec::new(),
             donor,
             donor_definition: definition,
             origin: ready.origin,
@@ -199,6 +202,7 @@ impl CapturedTrigger {
             text_instance: 0,
             modal_wave: None,
             extra_disarm: 0,
+            event_group: Vec::new(),
             donor_definition: definition,
             origin,
             chooser: origin.actor,
@@ -960,6 +964,31 @@ impl<'p> Triggers<'p> {
         Ok(collected)
     }
 
+    /// A linked instruction belongs to the trigger already resolving.
+    /// Its controller and definition were fixed on the chain, and do not
+    /// depend on the donor still being on the board (CR 388–389).
+    pub(crate) fn capture_linked(
+        &self,
+        world: &WorldState,
+        host: &impl ExprHost,
+        event: &Event<Committed<'_>>,
+        parent: &CapturedTrigger,
+    ) -> Result<Vec<CapturedTrigger>, TriggerError> {
+        let mut captures = Vec::new();
+        for spec in self
+            .specs(parent.donor_definition)
+            .iter()
+            .filter(|spec| !spec.capture.uses_last_known() && dispatches(spec, event))
+        {
+            let origin = Origin {
+                chain_item: None,
+                ..parent.origin
+            };
+            self.capture_current(world, spec, host, event, origin, &mut captures)?;
+        }
+        Ok(captures)
+    }
+
     fn capture_current(
         &self,
         world: &WorldState,
@@ -1242,6 +1271,7 @@ impl<'p> Triggers<'p> {
             for (index, &entity) in selected.iter().enumerate() {
                 if selected[..index].contains(&entity)
                     || !host.is_live(entity)
+                    || (!captured.event_group.is_empty() && !captured.event_group.contains(&entity))
                     || !target.matches_announcement(&context, entity)?
                 {
                     return Err(TriggerError::InvalidTargets);
@@ -1395,7 +1425,10 @@ impl<'p> Triggers<'p> {
             .map(|group| {
                 let mut candidates = Vec::new();
                 for &entity in &entities {
-                    if host.is_live(entity) && group.matches_announcement(&context, entity)? {
+                    if host.is_live(entity)
+                        && (capture.event_group.is_empty() || capture.event_group.contains(&entity))
+                        && group.matches_announcement(&context, entity)?
+                    {
                         candidates.push(entity);
                     }
                 }
@@ -1568,6 +1601,7 @@ fn record(
         text_instance: 0,
         modal_wave: (spec.capture == TriggerCapture::Modal).then_some(0),
         extra_disarm: 0,
+        event_group: Vec::new(),
         donor,
         donor_definition: spec.card,
         origin,
@@ -1672,7 +1706,7 @@ fn condition_matches(
 pub(crate) struct SnapshotView<'a, H> {
     host: &'a H,
     data: &'a [LkiSnapshot],
-    subject_traits: Option<(EntityRef, u128)>,
+    subject_traits: Option<(EntityRef, u128, bool)>,
 }
 
 impl<'a, H> SnapshotView<'a, H> {
@@ -1684,7 +1718,7 @@ impl<'a, H> SnapshotView<'a, H> {
         Self {
             host,
             data: &event.lki,
-            subject_traits: casualty.map(|before| (before.lki.entity, before.traits)),
+            subject_traits: casualty.map(|before| (before.lki.entity, before.traits, before.token)),
         }
     }
 
@@ -1851,12 +1885,15 @@ impl<H: ExprHost> ExprHost for SnapshotView<'_, H> {
     }
 
     fn is_token(&self, entity: EntityRef) -> Option<bool> {
-        self.host.is_token(entity)
+        match self.subject_traits {
+            Some((subject, _, token)) if entity == subject => Some(token),
+            _ => self.host.is_token(entity),
+        }
     }
 
     fn has_trait(&self, entity: EntityRef, trait_id: u32) -> Option<bool> {
         match self.subject_traits {
-            Some((subject, traits)) if entity == subject => {
+            Some((subject, traits, _)) if entity == subject => {
                 Some(traits & (1_u128.checked_shl(trait_id)?) != 0)
             }
             _ => self.host.has_trait(entity, trait_id),

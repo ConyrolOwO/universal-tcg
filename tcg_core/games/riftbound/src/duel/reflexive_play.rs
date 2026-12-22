@@ -15,6 +15,7 @@ pub const INSTRUCTED_SPELL_TARGET: u16 = 0x27b;
 pub(super) struct ReflexivePlay {
     pub(super) queue: TriggerQueue,
     staged: Option<(ChainId, InstructedReplay)>,
+    after_entry: Vec<(EntityRef, CardDefId, TriggerRequest)>,
 }
 
 #[derive(Clone)]
@@ -26,6 +27,14 @@ pub(super) struct ReplayBallot {
 }
 
 impl ReplayBallot {
+    pub(super) fn projection(&self) -> ProjectionBallot<'_> {
+        ProjectionBallot {
+            active: self.actor,
+            schema: ChoiceSchema::Option,
+            actions: &self.actions,
+        }
+    }
+
     pub(super) fn prompt(&self) -> PriorityPrompt {
         PriorityPrompt::InstructedSpellTarget {
             request: self.request,
@@ -50,6 +59,43 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 "reflexive source has no resolving spell".into(),
             ));
         };
+        if request.schedule == TriggerSchedule::Reflexive {
+            // A grant stages a real permanent on the chain. The reflexive
+            // ability exists only if this exact child finishes entering.
+            let child = self
+                .instructed_units
+                .staged_source()
+                .ok_or(VmError::InvalidChoice)?;
+            let entry = self
+                .turn
+                .priority()
+                .chain()
+                .last()
+                .filter(|e| e.id == id && e.controller == request.origin.actor)
+                .ok_or(VmError::InvalidChoice)?;
+            let (donor, definition) = match &entry.payload {
+                Item::Spell(spell) => (spell.paid.source, spell.definition),
+                Item::Trigger { prepared, .. } => (
+                    prepared.capture.origin.source,
+                    prepared.capture.donor_definition,
+                ),
+                _ => return Err(VmError::InvalidChoice),
+            };
+            if request.origin.source != donor
+                || request.origin.chain_item != Some(id.get())
+                || !matches!(request.captures.as_slice(),[tcg_ir::vm::VmValue::EntitySet(set)] if set.as_slice()==[child])
+                || !matches!(
+                    RuleProgram::new(self.pack, request.body_slot)?.slot().kind,
+                    ArchivedSlotKind::Subroutine
+                )
+            {
+                return Err(VmError::InvalidChoice);
+            }
+            self.reflexive_play
+                .after_entry
+                .push((child, definition, request));
+            return Ok(());
+        }
         let Some(crate::priority::ChainEntry {
             controller,
             payload: Item::Spell(spell),
@@ -80,6 +126,28 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         }
         self.reflexive_play.queue.register(request);
         Ok(())
+    }
+
+    pub(super) fn finish_instructed_trigger(&mut self, staged: EntityRef, entered: EntityRef) {
+        if let Some(index) = self
+            .reflexive_play
+            .after_entry
+            .iter()
+            .position(|(child, _, _)| *child == staged)
+        {
+            let (_, definition, request) = self.reflexive_play.after_entry.remove(index);
+            self.pending_triggers.push(CapturedTrigger::from_reflexive(
+                request.origin.source,
+                definition,
+                tcg_ir::schedule::ReadyTrigger {
+                    origin: request.origin,
+                    body_slot: request.body_slot,
+                    captures: vec![tcg_ir::vm::VmValue::EntitySet(vec![entered])],
+                    optional: false,
+                    optional_fee: None,
+                },
+            ));
+        }
     }
 
     pub(super) fn finish_reflexive_source(
@@ -123,7 +191,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         };
         let valid = self.turn.priority().chain().last().is_some_and(|entry| {
             matches!(&entry.payload, Item::Trigger { prepared, .. }
-                if prepared.capture.is_reflexive()
+                if (prepared.capture.is_reflexive() || self.event_kind("completed_play") == Some(prepared.capture.event))
                     && prepared.capture.slot == request.grant.slot
                     && prepared.capture.origin.source == request.origin.source
                     && entry.controller == request.player)
@@ -197,7 +265,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         if parent != id {
             return Err(MatchError::InvalidTriggerChoice.into());
         }
-        if self.replay_ballot().is_some()
+        if (self.replay_ballot().is_some() || self.spell_buff_ballot().is_some())
             && self.entry.observers[usize::from(staged.actor.index())].is_current(&self.entry.world)
         {
             return Ok(true);

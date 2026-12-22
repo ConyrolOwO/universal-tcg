@@ -5,6 +5,7 @@ use super::{
     ordered_strikes::OrderedCost,
     *,
 };
+use tcg_ir::play_spec::declared_zone::DeclaredZoneChoice;
 
 pub const SPELL_MODE_FEE_ACTION: u16 = 0x27b;
 pub const SPELL_MODE_ACTION: u16 = 0x27c;
@@ -148,6 +149,29 @@ impl SpellModalBallot {
 struct ModePick {
     index: u16,
     targets: Vec<EntityRef>,
+    lock: Option<ModeLock>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ModeLock {
+    Zone(DeclaredZoneChoice),
+    Chain(ChainTargetChoice, EntityRef),
+}
+
+impl ModeLock {
+    fn object(self) -> EntityRef {
+        match self {
+            Self::Zone(choice) => choice.target(),
+            Self::Chain(_, physical) => physical,
+        }
+    }
+
+    fn flags(self) -> u16 {
+        match self {
+            Self::Zone(choice) => u16::from(choice.destination().0),
+            Self::Chain(..) => 0,
+        }
+    }
 }
 
 pub enum SpellModalProgress {
@@ -178,6 +202,7 @@ struct ModeOptions {
     fee: Option<play::Payment>,
     count: [u16; 2],
     targets: Vec<(EntityRef, u16)>,
+    locks: Vec<ModeLock>,
 }
 
 impl ModeOptions {
@@ -277,7 +302,7 @@ impl ModalOptions {
     fn publish_choices(
         &self,
         ballot: &mut SpellModalBallot,
-        affordable: impl Fn(u32) -> bool,
+        affordable: impl Fn(u32, &[EntityRef]) -> bool,
     ) -> Result<(), SpellError> {
         ballot.actions.clear();
         ballot.names.clear();
@@ -291,10 +316,11 @@ impl ModalOptions {
             })
             .ok_or(SpellError::StaleDeclaration)?;
         let waived = self.waived(&ballot.selected);
+        let locked = ballot.selected_targets().collect::<Vec<_>>();
         let original = ballot.fee_indices.len() + self.required;
         let remaining = original + self.base_repeats - ballot.selected.len();
         if remaining == 0 {
-            return if affordable(if waived { 0 } else { committed }) {
+            return if affordable(if waived { 0 } else { committed }, &locked) {
                 Ok(())
             } else {
                 Err(SpellError::Unaffordable)
@@ -309,7 +335,7 @@ impl ModalOptions {
             .filter_map(ModeOptions::minimum_tax)
             .min()
             .unwrap_or_default();
-        let can_select = |index, tax, waives: bool| {
+        let can_select = |index, tax, waives: bool, candidate: Option<EntityRef>| {
             let later_waiver = remaining > 1
                 && !self.waivers.is_empty()
                 && (extra > 0
@@ -323,24 +349,60 @@ impl ModalOptions {
                     }));
             self.minimum_remaining_tax(&ballot.selected, Some(index), distinct)
                 .is_some_and(|rest| {
-                    affordable(if waived || waives || later_waiver {
-                        0
-                    } else {
-                        committed + u32::from(tax) + rest + extra as u32 * u32::from(cheapest)
-                    })
+                    let mut objects = locked.clone();
+                    objects.extend(candidate);
+                    // An optional second selection can pay for the current
+                    // declaration. Recheck again with exactly the submitted set.
+                    if remaining > 1 || self.modes[usize::from(index)].count[1] > 1 {
+                        for (i, mode) in self.modes.iter().enumerate() {
+                            if (remaining > 1
+                                && (extra > 0
+                                    || (i != usize::from(index)
+                                        && !ballot
+                                            .selected
+                                            .iter()
+                                            .any(|p| usize::from(p.index) == i))))
+                                || (i == usize::from(index) && mode.count[1] > 1)
+                            {
+                                objects.extend(mode.targets.iter().map(|p| p.0));
+                            }
+                        }
+                    }
+                    affordable(
+                        if waived || waives || later_waiver {
+                            0
+                        } else {
+                            committed + u32::from(tax) + rest + extra as u32 * u32::from(cheapest)
+                        },
+                        &objects,
+                    )
                 })
         };
         if let Some(index) = ballot.target_mode {
             ballot.stage = SpellModalStage::Target;
-            for &(object, tax) in &self.modes[usize::from(index)].targets {
-                if can_select(index, tax, self.waivers.contains(&object)) {
-                    ballot.actions.push(ActionSpec {
+            let mode = &self.modes[usize::from(index)];
+            for &(object, tax) in &mode.targets {
+                if can_select(index, tax, self.waivers.contains(&object), Some(object)) {
+                    let action = ActionSpec {
                         kind: SPELL_MODE_TARGET_ACTION,
                         subject: Some(object),
                         aux: index,
                         cost_ref: tax,
                         ..ActionSpec::default()
-                    });
+                    };
+                    if mode.locks.is_empty() {
+                        ballot.actions.push(action);
+                    } else {
+                        ballot.actions.extend(
+                            mode.locks
+                                .iter()
+                                .filter(|lock| lock.object() == object)
+                                .map(|lock| ActionSpec {
+                                    flags: lock.flags(),
+                                    ..action
+                                }),
+                        );
+                    }
                 }
             }
         } else {
@@ -349,9 +411,10 @@ impl ModalOptions {
                 let index = index as u16;
                 if (ballot.selected.len() >= original
                     || !ballot.selected.iter().any(|pick| pick.index == index))
-                    && mode
-                        .minimum_tax()
-                        .is_some_and(|tax| can_select(index, tax, self.has_waiver(mode)))
+                    && ((mode.count[0] == 0 && can_select(index, 0, false, None))
+                        || mode.targets.iter().any(|&(object, tax)| {
+                            can_select(index, tax, self.waivers.contains(&object), Some(object))
+                        }))
                 {
                     ballot.actions.push(ActionSpec {
                         kind: SPELL_MODE_ACTION,
@@ -371,6 +434,7 @@ impl ModalOptions {
                 ballot.selected.push(ModePick {
                     index,
                     targets: Vec::new(),
+                    lock: None,
                 });
                 return self.publish_choices(ballot, affordable);
             }
@@ -383,6 +447,7 @@ impl ModalOptions {
 impl<'p> Spells<'p> {
     fn modal_options(
         &self,
+        priority: &Priority<impl SpellChainItem>,
         context: &SpellContext<'_, impl SpellState>,
         spec: &PlaySpecRef<'p>,
         eval: &EvalContext<'_, '_, impl ExprHost>,
@@ -457,7 +522,32 @@ impl<'p> Spells<'p> {
                     });
                 }
                 let mut targets = Vec::new();
+                let mut locks = Vec::new();
                 let count = match mode.targets.as_slice() {
+                    [] if mode.chain_target.is_some() => {
+                        let chain = mode
+                            .chain_target
+                            .as_ref()
+                            .ok_or(SpellError::WrongTargetShape)?;
+                        let items = finalized_items(priority, None);
+                        for id in chain.options(eval, &items).map_err(VmError::from)? {
+                            let Some(physical) = priority
+                                .chain()
+                                .iter()
+                                .find(|entry| entry.id.get() == id)
+                                .and_then(|entry| entry.payload.physical_card())
+                            else {
+                                continue;
+                            };
+                            let choice = chain
+                                .choose(eval, &items, id)
+                                .map_err(VmError::from)?
+                                .ok_or(SpellError::StaleDeclaration)?;
+                            locks.push(ModeLock::Chain(choice, physical));
+                            targets.push((physical, 0));
+                        }
+                        [1, 1]
+                    }
                     [] => [0, 0],
                     [rule]
                         if matches!(rule.count, [1, 1] | [0, 1..=u16::MAX])
@@ -471,6 +561,23 @@ impl<'p> Spells<'p> {
                             .into_iter()
                             .filter(|_| available)
                         {
+                            if let Some(zone) = &mode.declared_zone {
+                                let host = context.board.expressions(world);
+                                let bindings =
+                                    TargetBindings::from([(rule.bind.index, vec![object])]);
+                                let before = locks.len();
+                                for to in zone.options(world, &host, &bindings) {
+                                    if self.zones.is_battlefield(world, to)
+                                        && let Some(choice) =
+                                            zone.choose(world, &host, &bindings, to)
+                                    {
+                                        locks.push(ModeLock::Zone(choice));
+                                    }
+                                }
+                                if locks.len() == before {
+                                    continue;
+                                }
+                            }
                             let (tax, waives) = if trash.is_some() {
                                 (0, false)
                             } else {
@@ -488,7 +595,11 @@ impl<'p> Spells<'p> {
                     }
                     _ => return Err(SpellError::Unsupported(spec.card)),
                 };
+                if locks.len() > usize::from(u16::MAX) {
+                    return Err(SpellError::WrongTargetShape);
+                }
                 Ok(ModeOptions {
+                    locks,
                     name: mode.id.value.to_owned(),
                     fee,
                     count,
@@ -514,24 +625,58 @@ impl<'p> Spells<'p> {
         option: SpellOption,
         cost: &BoxCost,
     ) -> Result<SpellPreview, SpellError> {
-        let options = self.modal_options(context, spec, eval)?;
+        let options = self.modal_options(priority, context, spec, eval)?;
         let min = options
             .minimum_remaining_tax(&[], None, options.required)
             .ok_or(SpellError::WrongTargetShape)?;
         let funding = self.modal_funding(context, priority, option.actor, cost);
+        let reductions = self.targeted_costs(
+            context,
+            eval.host,
+            (option.actor, priority.active(), option.source),
+            cost,
+        )?;
+        let payable =
+            |pools: &ResourcePools, fees: &[ModalFee], tax: u32, objects: &[EntityRef]| {
+                let mask = self.rebate_mask(
+                    eval.host,
+                    option.actor,
+                    &reductions,
+                    objects.iter().copied(),
+                );
+                reductions
+                    .payment(mask, 0, tax, option.source, None, |base| {
+                        quote_modal_cost(&OrderedCost { base, ..funding }, pools, fees, tax).ok()
+                    })
+                    .is_ok()
+            };
+        let potential = options
+            .modes
+            .iter()
+            .flat_map(|mode| mode.targets.iter().map(|t| t.0))
+            .collect::<Vec<_>>();
         let payment =
             self.preview_payment(context, priority, option.actor, cost, true, |pools| {
-                quote_modal_cost(
-                    &funding,
-                    pools,
-                    &[],
-                    min * (1 + options.base_repeats as u32),
-                )
-                .is_ok()
+                if reductions.is_active() {
+                    let mut preview = options.blank_ballot(option, priority.window(), Vec::new());
+                    options
+                        .publish_choices(&mut preview, |tax, objects| {
+                            payable(pools, &[], tax, objects)
+                        })
+                        .is_ok()
+                } else {
+                    quote_modal_cost(
+                        &funding,
+                        pools,
+                        &[],
+                        min * (1 + options.base_repeats as u32),
+                    )
+                    .is_ok()
+                }
             })?;
         let mut fees = Vec::new();
         for (index, fee) in options.fees.iter().enumerate() {
-            if quote_modal_cost(&funding, context.pools, std::slice::from_ref(fee), 0).is_ok() {
+            if payable(context.pools, std::slice::from_ref(fee), 0, &potential) {
                 fees.push(ActionSpec {
                     kind: SPELL_MODE_FEE_ACTION,
                     aux: index as u16,
@@ -545,8 +690,8 @@ impl<'p> Spells<'p> {
         }
         let mut first = options.blank_ballot(option, priority.window(), fees);
         if first.stage == SpellModalStage::Mode && payment.can_continue() {
-            options.publish_choices(&mut first, |tax| {
-                quote_modal_cost(&funding, context.pools, &[], tax).is_ok()
+            options.publish_choices(&mut first, |tax, objects| {
+                payable(context.pools, &[], tax, objects)
             })?;
         }
         Ok(SpellPreview {
@@ -584,6 +729,7 @@ impl<'p> Spells<'p> {
                         next.selected.push(ModePick {
                             index,
                             targets: Vec::new(),
+                            lock: None,
                         });
                     }
                 }
@@ -599,12 +745,50 @@ impl<'p> Spells<'p> {
                     {
                         return Err(SpellError::StaleDeclaration);
                     }
-                    next.selected.push(ModePick { index, targets });
+                    let locks = &options.modes[usize::from(index)].locks;
+                    let lock = if locks.is_empty() {
+                        None
+                    } else {
+                        Some(
+                            *locks
+                                .iter()
+                                .find(|entry| {
+                                    targets.as_slice() == [entry.object()]
+                                        && actions[0].flags == entry.flags()
+                                })
+                                .ok_or(SpellError::StaleDeclaration)?,
+                        )
+                    };
+                    next.selected.push(ModePick {
+                        index,
+                        targets,
+                        lock,
+                    });
                 }
             }
             let fees = options.fees(&next.fee_indices)?;
-            options.publish_choices(&mut next, |tax| {
-                quote_modal_cost(funding, context.pools, &fees, tax).is_ok()
+            let view = context.board.expressions(context.world);
+            let source = next.option.source;
+            let actor = next.actor();
+            let reductions = self.targeted_costs(
+                context,
+                &view,
+                (actor, priority.active(), source),
+                funding.base,
+            )?;
+            options.publish_choices(&mut next, |tax, objects| {
+                let mask = self.rebate_mask(&view, actor, &reductions, objects.iter().copied());
+                reductions
+                    .payment(mask, 0, tax, source, None, |base| {
+                        quote_modal_cost(
+                            &OrderedCost { base, ..*funding },
+                            context.pools,
+                            &fees,
+                            tax,
+                        )
+                        .ok()
+                    })
+                    .is_ok()
             })?;
             if next.actions.is_empty() {
                 Ok(SpellModalProgress::Ready(PreparedModalSpell {
@@ -669,7 +853,7 @@ impl<'p> Spells<'p> {
         {
             return Err(SpellError::StaleDeclaration);
         }
-        let options = self.modal_options(context, &selected.spec, &eval)?;
+        let options = self.modal_options(priority, context, &selected.spec, &eval)?;
         let funding = self.modal_funding(context, priority, option.actor, &cost);
         run(options, &funding, selected)
     }
@@ -693,6 +877,11 @@ impl<'p> Spells<'p> {
                 .ok_or(SpellError::Unsupported(spec.card))?;
             for pick in &ballot.selected {
                 let index = usize::from(pick.index);
+                if let Some(lock) = pick.lock
+                    && !options.modes[index].locks.contains(&lock)
+                {
+                    return Err(SpellError::StaleDeclaration);
+                }
                 tax += options.modes[index]
                     .tax(&pick.targets)
                     .ok_or(SpellError::StaleDeclaration)?;
@@ -707,7 +896,30 @@ impl<'p> Spells<'p> {
             if options.waived(&ballot.selected) {
                 tax = 0;
             }
-            let mut costs = quote_modal_cost(funding, context.pools, &fees, tax)?;
+            let view = context.board.expressions(context.world);
+            let reductions = self.targeted_costs(
+                context,
+                &view,
+                (ballot.actor(), priority.active(), ballot.option.source),
+                funding.base,
+            )?;
+            let mask = self.rebate_mask(
+                &view,
+                ballot.actor(),
+                &reductions,
+                announced.values().flatten().copied(),
+            );
+            let mut costs = reductions.payment(
+                mask,
+                0,
+                tax,
+                ballot.option.source,
+                Some(context.board.target_discount(ballot.option.source)),
+                |base| {
+                    let adjusted = OrderedCost { base, ..*funding };
+                    quote_modal_cost(&adjusted, context.pools, &fees, tax).ok()
+                },
+            )?;
             for (index, mode) in options.modes.iter().enumerate() {
                 if let Some(fee) = &mode.fee
                     && ballot
@@ -718,15 +930,24 @@ impl<'p> Spells<'p> {
                     costs.stages.push(vec![fee.clone()]);
                 }
             }
+            let mut zones = ballot.selected.iter().filter_map(|pick| match pick.lock {
+                Some(ModeLock::Zone(choice)) => Some(choice),
+                _ => None,
+            });
+            let mut chain = ballot.selected.iter().filter_map(|pick| match pick.lock {
+                Some(ModeLock::Chain(choice, _)) => Some(choice),
+                _ => None,
+            });
+            let chain_target = chain.next();
             Ok(SpellPlan {
                 timing: selected.timing,
                 timing_id: selected.timing_id,
                 resolve_slot: selected.resolve_slot,
                 declared_player: None,
                 zone_first: None,
-                declared_zone: None,
-                extra_zones: Vec::new(),
-                extra_chain_targets: Vec::new(),
+                declared_zone: zones.next(),
+                extra_zones: zones.map(ExecutionZone::Declared).collect(),
+                extra_chain_targets: chain.collect(),
                 origin: selected.origin,
                 reveal: None,
                 exit_replacement: selected.exit_replacement,
@@ -751,7 +972,7 @@ impl<'p> Spells<'p> {
                     targets,
                     costs,
                 },
-                chain_target: None,
+                chain_target,
                 announced,
                 spec,
             })

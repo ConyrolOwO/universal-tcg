@@ -431,14 +431,37 @@ impl<'p> Spells<'p> {
         option: SpellOption,
         cost: &BoxCost,
     ) -> Result<SpellPreview, SpellError> {
-        let details = self.chain_quote(context, priority, spec, eval, cost)?;
+        let mut details = self.chain_quote(context, priority, spec, eval, cost)?;
         if details.candidates.is_empty() && details.preceding.is_empty() {
             return Err(SpellError::WrongTargetShape);
         }
-        let funding = self.deflect_quote(context, priority, eval.actor, cost);
+        let reductions = self.targeted_costs(
+            context,
+            eval.host,
+            (option.actor, priority.active(), option.source),
+            cost,
+        )?;
+        let eligible = |pools: &ResourcePools, unit: Option<EntityRef>| {
+            let mask = self.rebate_mask(eval.host, option.actor, &reductions, unit);
+            reductions
+                .payment(mask, 0, 0, option.source, None, |base| {
+                    self.deflect_quote(context, priority, option.actor, base)
+                        .plan(pools, 0)
+                })
+                .is_ok()
+        };
         let payment = self.preview_payment(context, priority, eval.actor, cost, true, |pools| {
-            funding.plan(pools, 0).is_some()
+            eligible(pools, None)
+                || details
+                    .preceding
+                    .iter()
+                    .any(|(unit, _)| eligible(pools, Some(*unit)))
         })?;
+        if payment.can_continue() {
+            details
+                .preceding
+                .retain(|(unit, _)| eligible(context.pools, Some(*unit)));
+        }
         Ok(SpellPreview {
             option,
             step: PreviewStep::Chain(details),
@@ -561,10 +584,24 @@ impl<'p> Spells<'p> {
         let base = self.box_cost(context, &eval, selected.spec.card, selected.cost_override())?;
         let paid = details.repeat.filter(|_| ballot.paid_repeat);
         let cost = paid.map_or_else(|| Ok(base.clone()), |fee| fee.combined(&base))?;
-        let funding = self.deflect_quote(context, priority, option.actor, &cost);
-        let mut costs = funding
-            .plan(context.pools, 0)
-            .ok_or(SpellError::Unaffordable)?;
+        let reductions = self.targeted_costs(
+            context,
+            &host,
+            (option.actor, priority.active(), option.source),
+            &cost,
+        )?;
+        let mask = self.rebate_mask(&host, option.actor, &reductions, units.iter().copied());
+        let mut costs = reductions.payment(
+            mask,
+            0,
+            0,
+            option.source,
+            Some(context.board.target_discount(option.source)),
+            |base| {
+                self.deflect_quote(context, priority, option.actor, base)
+                    .plan(context.pools, 0)
+            },
+        )?;
         if let Some(fee) = paid {
             mark_repeat_payment(
                 &mut costs,

@@ -66,6 +66,7 @@ pub struct UnitBeforeCombatEvent {
     pub lki: LkiSnapshot,
     pub marked: u32,
     pub(crate) traits: u128,
+    pub(crate) token: bool,
 }
 
 impl UnitBeforeCombatEvent {
@@ -820,6 +821,7 @@ impl<'p> CombatApplication<'p> {
                 derived: Some(derived),
             },
             marked,
+            token: view.is_token(unit).ok_or(CombatApplyError::StaleRoster)?,
             traits: view
                 .active_traits(unit)
                 .ok_or(CombatApplyError::StaleRoster)?,

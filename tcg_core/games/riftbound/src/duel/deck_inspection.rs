@@ -27,6 +27,7 @@ pub(super) enum InspectionRoute {
     DrawAndTrash(ZoneId),
     RevealAndRecycle,
     DrawOneAndRecycle,
+    TakeOneAndRecycle,
     RevealAutomaticAndRecycle,
     RevealAutomaticAndTrash(ZoneId),
 }
@@ -83,6 +84,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             }
             InspectionRoute::RevealAndRecycle => PrefixSelection::LookThenOptionalRevealOne,
             InspectionRoute::DrawOneAndRecycle => PrefixSelection::LookThenChooseOne,
+            InspectionRoute::TakeOneAndRecycle => PrefixSelection::LookThenTakeOne,
             InspectionRoute::RevealAutomaticAndRecycle => PrefixSelection::RevealThenAutomatic,
         };
         let Some(captured) = PrefixInspection::capture(
@@ -181,8 +183,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     .captured
                     .request()
                     .map(|request| request.kind.schema())
-            || matches!(pending.route, InspectionRoute::DrawOneAndRecycle)
-                && response.options.len() != 1
+            || matches!(
+                pending.route,
+                InspectionRoute::DrawOneAndRecycle | InspectionRoute::TakeOneAndRecycle
+            ) && response.options.len() != 1
         {
             return Err(BallotError::InvalidOption.into());
         }
@@ -219,6 +223,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             return Err(VmError::InvalidChoice.into());
         }
         let result = pending.captured.resolve(&self.entry.world, Some(answer))?;
+        if result.reveal_selected {
+            self.deck_inspection = None;
+            return self.expose_selected(origin, result);
+        }
         let outcome = self.apply_deck_inspection(origin, result, pending.route)?;
         self.deck_inspection = None;
         self.rebuild_observers(None)?;
@@ -285,10 +293,15 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .first()
             .and_then(|&card| self.owner(card))
             .unwrap_or(origin.actor);
-        let deck = self
-            .zones()
-            .owned(player, SeatZone::Deck)
-            .ok_or(VmError::InvalidChoice)?;
+        let deck = if let Some(zone) = cards.first().and_then(|&card| self.entity_zone(card))
+            && self.zones().owned(player, SeatZone::RuneDeck) == Some(zone)
+        {
+            zone
+        } else {
+            self.zones()
+                .owned(player, SeatZone::Deck)
+                .ok_or(VmError::InvalidChoice)?
+        };
         if !self
             .view()
             .zone_members(deck)
@@ -328,7 +341,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         Ok(())
     }
 
-    fn apply_deck_inspection(
+    pub(super) fn apply_deck_inspection(
         &mut self,
         origin: Origin,
         result: PrefixResolution,
@@ -343,6 +356,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             route,
             InspectionRoute::RevealAndRecycle
                 | InspectionRoute::DrawOneAndRecycle
+                | InspectionRoute::TakeOneAndRecycle
                 | InspectionRoute::RevealAutomaticAndRecycle
         );
         let automatic = matches!(
@@ -368,6 +382,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             | InspectionRoute::RevealAutomaticAndTrash(trash) => (result.remainder, trash),
             InspectionRoute::RevealAndRecycle
             | InspectionRoute::DrawOneAndRecycle
+            | InspectionRoute::TakeOneAndRecycle
             | InspectionRoute::RevealAutomaticAndRecycle => (
                 result.randomized_bottom(&mut rng)?,
                 zones
@@ -415,11 +430,42 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     card: card.definition,
                 });
         }
-        if !draw.is_empty() {
+        // Putting the chosen card into hand is not a Draw.
+        if !draw.is_empty() && !matches!(route, InspectionRoute::TakeOneAndRecycle) {
             events.push(DeckEvent::Taken {
                 action: DeckAction::Draw,
                 cards: draw,
             });
+        }
+        if result.reveal_selected
+            && let Some(kind) = self.event_kind("inspected_card_drawn")
+            && let Some(Item::Trigger { prepared, .. }) = self
+                .turn
+                .priority()
+                .chain()
+                .iter()
+                .find(|entry| Some(entry.id.get()) == origin.chain_item)
+                .map(|entry| &entry.payload)
+            && prepared.capture.origin.source == origin.source
+            && self
+                .rules
+                .triggers
+                .card_observes(prepared.capture.donor_definition, kind)
+            && let Some(subject) = result
+                .selected
+                .and_then(|card| self.world().bind_entity(card.entity))
+        {
+            // "If you revealed ... do this" creates a separate targeted
+            // item. Only the rule that performed this inspection observes it.
+            let event = self.caused_board_event(kind, player, Some(subject), Some(origin.source));
+            let captures = self.rules.triggers.capture_linked(
+                self.world(),
+                &self.view(),
+                &event,
+                &prepared.capture,
+            )?;
+            self.observe_causal_event_and_triggers(&event, &captures);
+            self.append_trigger_captures(captures)?;
         }
         if !moved_remainder.is_empty() {
             let event = if randomized {
@@ -429,7 +475,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             };
             events.push(event);
         }
-        self.predict.retain_live(world);
+        self.predict.retain_live(&self.entry.world);
         self.record_deck_outcome(DeckOutcome {
             player,
             count: count as u32,

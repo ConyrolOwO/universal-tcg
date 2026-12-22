@@ -49,6 +49,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let outcome = self.counter_chain_intent(&VmIntent::CounterChainItem {
             item,
             owner_zone: *destination,
+            control_instead: None,
         })?;
         if matches!(
             outcome,

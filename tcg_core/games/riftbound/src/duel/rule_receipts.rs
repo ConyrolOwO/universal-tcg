@@ -11,8 +11,8 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .turn
             .priority()
             .chain()
-            .last()
-            .filter(|entry| entry.id == id);
+            .iter()
+            .find(|entry| entry.id == id);
         let declared_cause = declared.map(|entry| {
             let source = match &entry.payload {
                 Item::Spell(spell) => spell.paid.source,
@@ -79,7 +79,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 self.turn.history_mut().record_enemy_target(actor)?;
             }
             let mut event = self.caused_board_event(kind, actor, None, None);
-            if event.cause.is_none() {
+            // A redeclaration occurs while a different chain item is resolving.
+            // Targeting belongs to the item that owns the new declaration.
+            if event.cause.is_none()
+                || matches!(self.turn.priority().window(), Window::Resolving(current) if current != id)
+            {
                 event.cause = declared_cause;
             }
             event.payload.subject = Some(TriggerSubject { object, controller });

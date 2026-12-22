@@ -77,6 +77,8 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .collect::<Vec<_>>();
         self.facts.set_attacking_excess(excess);
         let result = (|| {
+            // One player conquest even if several participants remain.
+            self.capture_combat_site_event("attacker_conquer", score.actor, score.site)?;
             for unit in participants {
                 let mut event = self.caused_board_event(kind, score.actor, Some(unit), Some(unit));
                 event.payload.to = Some(score.site);
@@ -140,6 +142,19 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     defender.subject.controller,
                     field,
                 )?;
+            }
+        }
+        // Count a simultaneous attack once, and keep later arrivals distinct
+        // from the previous group even at the same battlefield.
+        if gains.iter().any(|gain| gain.attacking) {
+            let start = self.pending_triggers.len();
+            count += self.capture_combat_site_event("local_attack_group", attacker, field)?;
+            for trigger in &mut self.pending_triggers[start..] {
+                trigger.event_group = gains
+                    .iter()
+                    .filter(|gain| gain.attacking)
+                    .map(|gain| gain.subject.object)
+                    .collect();
             }
         }
         for gain in gains {
@@ -341,7 +356,13 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 .world
                 .locate(unit.entity)
                 .ok_or(WorldError::NoEntity(unit.entity))?;
-            if self.has_card_type(unit, unit_type) != Some(true)
+            // CR 830.1.b.2. Deploy gear may be moved by an effect. It
+            // does not gain the unit's standard move or contest permission.
+            let deployed = pack_symbol(self.pack, "card_type", "gear")
+                .is_some_and(|gear| self.has_card_type(unit, gear) == Some(true))
+                && pack_symbol(self.pack, "keyword", "Deploy")
+                    .is_some_and(|deploy| self.has_keyword(unit, deploy) == Some(true));
+            if (!deployed && self.has_card_type(unit, unit_type) != Some(true))
                 || location.zone == destination
                 || moves.iter().any(|route| route.before.entity == unit)
             {
@@ -384,7 +405,13 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         // group. A swap can have two different sets of affected sites.
         let mut charge = layers::MoveCharge::default();
         for field in self.battlefield_control() {
-            let count = moves.iter().filter(|m| m.destination == field.site).count();
+            let count = moves
+                .iter()
+                .filter(|m| {
+                    m.destination == field.site
+                        && self.has_card_type(m.before.entity, unit_type) == Some(true)
+                })
+                .count();
             if count > 0 {
                 charge.accumulate(self.view().charges_for_move(actor, field.site)?, count);
             }
@@ -496,6 +523,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
 
         for route in &moves {
             let before = &route.before;
+            if self.has_card_type(before.entity, unit_type) != Some(true) {
+                continue;
+            }
             let controller = before
                 .derived
                 .map_or(before.state.controller, |state| state.controller);
@@ -514,7 +544,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 let controller = before
                     .derived
                     .map_or(before.state.controller, |state| state.controller);
-                self.queue_move_contest(controller, route.destination);
+                if self.has_card_type(before.entity, unit_type) == Some(true) {
+                    self.queue_move_contest(controller, route.destination);
+                }
                 let event = Event {
                     payload: Committed {
                         subject: Some(TriggerSubject {

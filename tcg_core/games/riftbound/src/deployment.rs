@@ -691,7 +691,12 @@ impl<'p> Deployments<'p> {
             rebates,
         };
         // V136 presents the non-accelerated destinations before the accelerated ones.
-        for origin in [SeatZone::Hand, SeatZone::Champion, SeatZone::Banish] {
+        for origin in [
+            SeatZone::Hand,
+            SeatZone::Champion,
+            SeatZone::Banish,
+            SeatZone::Trash,
+        ] {
             let Some(cards) = self
                 .zones
                 .owned(actor, origin)
@@ -714,6 +719,15 @@ impl<'p> Deployments<'p> {
                     continue;
                 };
                 let spec = profile.spec.as_ref();
+                if origin == SeatZone::Trash
+                    && !spec.is_some_and(|spec| {
+                        spec.alt_routes
+                            .iter()
+                            .any(|route| route.origin_zones.iter().any(|z| z.name == "trash"))
+                    })
+                {
+                    continue;
+                }
                 let unit_destinations = if allow_open
                     || context
                         .board
@@ -1409,6 +1423,8 @@ impl<'p> Deployments<'p> {
             | ScopedQuote::Listing { .. } => None,
         };
         let instructed = instruction.is_some();
+        let ignore_all =
+            instruction.is_some_and(|(rule, _)| rule.payment == InstructedPayment::IgnoreAll);
         let elect_optional = elect_optional
             || instructed && quote.acceleration() == Some(DeploymentAcceleration::Experience);
         let world = &*context.world;
@@ -1450,6 +1466,14 @@ impl<'p> Deployments<'p> {
         if !context.board.permits_permanent(actor, kind) {
             return Err(DeploymentError::InvalidSource);
         }
+        let alternative = quote
+            .acceleration()
+            .is_some_and(|choice| choice as u16 & DeploymentAcceleration::Alternate as u16 != 0);
+        let from_trash = !instructed
+            && alternative
+            && kind == DeploymentKind::Unit
+            && Some(origin) == self.zones.owned(actor, SeatZone::Trash)
+            && profile.is_some_and(|profile| profile.spec.is_some());
         let permitted = Some(origin) == self.zones.owned(actor, SeatZone::Banish)
             && context.board.permits_banished(actor, source);
         let (owns_origin, owner, controller) = if let Some((instruction, staged)) = instruction {
@@ -1461,6 +1485,11 @@ impl<'p> Deployments<'p> {
             let owner = world.zone(instruction.source).and_then(|zone| zone.owner);
             (
                 (kind == DeploymentKind::Unit
+                    || (kind == DeploymentKind::Gear
+                        && self.zones.owned(actor, SeatZone::Hand) == Some(instruction.source))
+                    || (instruction.payment == InstructedPayment::Free
+                        && owner.and_then(|seat| self.zones.owned(seat, SeatZone::Banish))
+                            == Some(instruction.source))
                     || [SeatZone::Deck, SeatZone::Banish]
                         .into_iter()
                         .any(|zone| self.zones.owned(actor, zone) == Some(instruction.source)))
@@ -1473,6 +1502,7 @@ impl<'p> Deployments<'p> {
         } else {
             (
                 Some(origin) == self.zones.owned(actor, SeatZone::Hand)
+                    || from_trash
                     || permitted
                     || (kind == DeploymentKind::Unit
                         && Some(origin) == self.zones.owned(actor, SeatZone::Champion)),
@@ -1588,6 +1618,9 @@ impl<'p> Deployments<'p> {
         let allowed = match instruction.map(|(rules, _)| rules.location) {
             Some(InstructedLocation::Base) => at_base,
             Some(InstructedLocation::Battlefields) => at_field,
+            Some(InstructedLocation::OriginalOrBase(site)) => {
+                at_base || (at_field && destination == site)
+            }
             Some(InstructedLocation::ControlledSites(locked)) => {
                 at_field
                     && controller == Some(actor)
@@ -1642,10 +1675,19 @@ impl<'p> Deployments<'p> {
             match rules.payment {
                 InstructedPayment::Printed | InstructedPayment::ReduceEnergy(_) => {}
                 InstructedPayment::WaiveEnergy => cost.energy = 0,
-                InstructedPayment::Free => {
+                InstructedPayment::Free | InstructedPayment::IgnoreAll => {
                     cost = BoxCost {
                         energy: 0,
                         power: PowerRequirement::None,
+                    };
+                }
+                InstructedPayment::AnyPower => {
+                    cost = BoxCost {
+                        energy: 0,
+                        power: PowerRequirement::OneOf {
+                            amount: 1,
+                            domains: RuneDomain::ALL.to_vec(),
+                        },
                     };
                 }
                 InstructedPayment::SinglePower(domain) => {
@@ -1681,12 +1723,14 @@ impl<'p> Deployments<'p> {
                 actor,
                 source,
             };
-            timing = validate_default(spec, origin_kind, &eval, instructed || permitted)?;
+            timing = validate_default(
+                spec,
+                origin_kind,
+                &eval,
+                instructed || permitted || from_trash,
+            )?;
             let grant = spec.default.as_ref().expect("validated default route");
-            if quote
-                .acceleration()
-                .is_some_and(|choice| choice as u16 & DeploymentAcceleration::Alternate as u16 != 0)
-            {
+            if alternative {
                 let [route] = spec.alt_routes.as_slice() else {
                     return Err(DeploymentError::InvalidSource);
                 };
@@ -1712,13 +1756,28 @@ impl<'p> Deployments<'p> {
                 let [stage] = bundle.stages.as_slice() else {
                     return Err(DeploymentError::Unsupported(id));
                 };
+                let (energy, rest) = match stage.payments.as_slice() {
+                    [
+                        PaymentRef::Resource {
+                            payer: None,
+                            resource,
+                            amount,
+                        },
+                        rest @ ..,
+                    ] if resource.id == u32::from(context.runes.energy().0) => (
+                        u32::try_from(eval.int(amount.index).map_err(VmError::from)?)
+                            .map_err(|_| DeploymentError::Unsupported(id))?,
+                        rest,
+                    ),
+                    other => (0, other),
+                };
                 let [
                     PaymentRef::Resource {
                         payer: None,
                         resource,
                         amount,
                     },
-                ] = stage.payments.as_slice()
+                ] = rest
                 else {
                     return Err(DeploymentError::Unsupported(id));
                 };
@@ -1729,14 +1788,14 @@ impl<'p> Deployments<'p> {
                 let amount = u32::try_from(eval.int(amount.index).map_err(VmError::from)?)
                     .map_err(|_| DeploymentError::Unsupported(id))?;
                 cost = BoxCost {
-                    energy: 0,
+                    energy,
                     power: PowerRequirement::OneOf {
                         amount,
                         domains: vec![domain],
                     },
                 };
             }
-            if spec.additional_cost.is_some() {
+            if spec.additional_cost.is_some() && !ignore_all {
                 if kind != DeploymentKind::Unit
                     || elect_optional
                     || !instructed
@@ -1749,10 +1808,11 @@ impl<'p> Deployments<'p> {
                     return Err(DeploymentError::Unsupported(id));
                 }
                 board_object_cost = Some(self.object_cost_options(world, spec, &eval, election)?);
-            } else if spec
-                .repeat_costs
-                .iter()
-                .any(|fee| fee.id.value == "exchange_energy")
+            } else if !ignore_all
+                && spec
+                    .repeat_costs
+                    .iter()
+                    .any(|fee| fee.id.value == "exchange_energy")
             {
                 board_object_cost = Some(ObjectCost::exchange(spec, &eval, election)?);
             }
@@ -1793,12 +1853,12 @@ impl<'p> Deployments<'p> {
                     return Err(DeploymentError::Unsupported(id));
                 }
                 let remaining = context.board.clockwork_calm_price(world, choice);
-                optional_fee = Some(read_optional_unit_fee(
-                    spec,
-                    &eval,
-                    context.runes,
-                    remaining,
-                )?);
+                let mut fee = read_optional_unit_fee(spec, &eval, context.runes, remaining)?;
+                // CR 356.5.a also waives non-standard costs (e.g. experience).
+                if ignore_all {
+                    fee.remaining = 0;
+                }
+                optional_fee = Some(fee);
             }
             if let Some(mask) = spec.entry_orientation {
                 orientation = orientation_code(mask, id)?;
@@ -1936,6 +1996,12 @@ impl<'p> Deployments<'p> {
             }
             if kind == DeploymentKind::Unit {
                 context.board.discount_unit(actor, &mut price);
+            }
+            if ignore_all {
+                price = BoxCost {
+                    energy: 0,
+                    power: PowerRequirement::None,
+                };
             }
             let ordinary = |world: &WorldState, pools: &ResourcePools| {
                 self.legends.quote_box_for(
@@ -2540,6 +2606,7 @@ pub(crate) enum InstructedLocation {
     Normal,
     Base,
     Battlefields,
+    OriginalOrBase(ZoneId),
     Fixed(ZoneId),
 }
 
@@ -2549,7 +2616,9 @@ pub(crate) enum InstructedPayment {
     Printed,
     WaiveEnergy,
     Free,
+    IgnoreAll,
     SinglePower(RuneDomain),
+    AnyPower,
 }
 
 fn deployment_scope<T>(kind: DeploymentKind, priority: &Priority<T>) -> SpendContext {

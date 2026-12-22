@@ -49,6 +49,7 @@ impl std::error::Error for LocalPlayCostError {}
 pub struct LocalPlayCosts<'p> {
     sources: ZoneId,
     rules: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
+    chosen: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
 }
 
 impl<'p> LocalPlayCosts<'p> {
@@ -59,9 +60,12 @@ impl<'p> LocalPlayCosts<'p> {
         let layer = pack_symbol(pack, "layer", "play_cost");
         let battlefield = pack_symbol(pack, "card_type", "battlefield");
         let mut rules: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>> = BTreeMap::new();
+        let chosen_layer = pack_symbol(pack, "layer", "chosen_spell_cost");
+        let mut chosen: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>> = BTreeMap::new();
         if let (Some(layer), Some(battlefield)) = (layer, battlefield) {
             for (index, definition) in pack.cards.iter().enumerate() {
-                if !crate::has_type(definition, battlefield) {
+                let is_site = crate::has_type(definition, battlefield);
+                if !is_site && chosen_layer.is_none() {
                     continue;
                 }
                 let card = CardDefId(index as u32);
@@ -75,7 +79,9 @@ impl<'p> LocalPlayCosts<'p> {
                     }
                     let spec = read_static_spec(pack, card, slot)
                         .map_err(LocalPlayCostError::Declaration)?;
-                    if spec.layer.id == layer {
+                    if Some(spec.layer.id) == chosen_layer {
+                        chosen.entry(card).or_default().push(spec);
+                    } else if is_site && spec.layer.id == layer {
                         rules.entry(card).or_default().push(spec);
                     }
                 }
@@ -84,7 +90,52 @@ impl<'p> LocalPlayCosts<'p> {
         Ok(Self {
             sources: zones.battlefield_cards,
             rules,
+            chosen,
         })
+    }
+
+    /// One energy-or-power reduction for each distinct selected source.
+    pub(crate) fn chosen_discounts(
+        &self,
+        board: &impl ExprHost,
+        zones: impl IntoIterator<Item = ZoneId>,
+        actor: SeatId,
+        spell: EntityRef,
+        resources: [u32; 2],
+    ) -> Result<Vec<EntityRef>, LocalPlayCostError> {
+        let mut sources = Vec::new();
+        if self.chosen.is_empty() {
+            return Ok(sources);
+        }
+        for source in zones
+            .into_iter()
+            .flat_map(|zone| board.zone_members(zone).unwrap_or_default())
+        {
+            let Some(card) = board.card_definition(source) else {
+                continue;
+            };
+            let Some(rules) = self.chosen.get(&card) else {
+                continue;
+            };
+            if board.controller(source) != Some(actor) {
+                continue;
+            }
+            for rule in rules {
+                let discounts = rule
+                    .modifiers_for_actor(board, source, spell, actor)
+                    .map_err(LocalPlayCostError::Evaluation)?;
+                if discounts.is_empty() {
+                    continue;
+                }
+                if discounts.len()!=2 || !resources.iter().all(|id|discounts.iter().any(|discount|matches!(discount,
+                    VmModifier::PlayCostDiscount{resource,discount:EvaluatedDiscount{amount:1,floor:0},destination:None,
+                    active_turn_only:false,first_matching_play_each_turn:false} if resource==id))) {
+                    return Err(LocalPlayCostError::InvalidModifier(card));
+                }
+                sources.push(source);
+            }
+        }
+        Ok(sources)
     }
 
     pub fn quote(

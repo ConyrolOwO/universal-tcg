@@ -171,12 +171,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 "public deck top rule takes no arguments",
             ));
         }
-        self.reveal_spell_at_top(origin)
-            .map(HostStep::Complete)
-            .map_err(|error| VmError::HostFailure(error.to_string()))
+        self.inspect_for_dialect(origin, 1, inspection_replacements::Continuation::DrawSpell)
+            .map_err(inspection_replacements::failure)
     }
 
-    fn reveal_spell_at_top(&mut self, origin: Origin) -> Result<()> {
+    pub(super) fn reveal_spell_at_top(&mut self, origin: Origin) -> Result<()> {
         let Window::Resolving(item) = self.turn.priority().window() else {
             return Err(VmError::InvalidChoice.into());
         };

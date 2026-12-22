@@ -167,6 +167,47 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         Ok(progress)
     }
 
+    pub(super) fn place_hand_card(
+        &mut self,
+        origin: Origin,
+        cards: &[EntityRef],
+        deck: ZoneId,
+        position: tcg_ir::vm::Placement,
+    ) -> Result<VmOutcome> {
+        let [card] = cards else {
+            return Err(VmError::InvalidChoice.into());
+        };
+        if self.entity_zone(*card) != self.zones().owned(origin.actor, SeatZone::Hand)
+            || !self
+                .private_hand_selection
+                .as_ref()
+                .is_some_and(|(id, actor, selected)| {
+                    Some(id.get()) == origin.chain_item
+                        && *actor == origin.actor
+                        && selected == cards
+                })
+        {
+            return Err(VmError::InvalidChoice.into());
+        }
+        let slot = match position {
+            tcg_ir::vm::Placement::Top => 0,
+            tcg_ir::vm::Placement::Bottom => u16::try_from(
+                self.world()
+                    .members(deck)
+                    .ok_or(WorldError::NoZone(deck))?
+                    .len(),
+            )?,
+        };
+        self.entry.world.move_entity(
+            card.entity,
+            Location { zone: deck, slot },
+            IncarnationChange::Advance,
+        )?;
+        self.private_hand_selection = None;
+        self.rebuild_observers(None)?;
+        Ok(applied(1, Some(deck)))
+    }
+
     pub(super) fn discard_hand_cards(
         &mut self,
         actor: SeatId,
@@ -194,7 +235,22 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             return Err(error.into());
         }
         world.commit(mark)?;
+        self.capture_discards(actor, cards)?;
         self.rebuild_observers(None)?;
         Ok(applied(i32::try_from(cards.len())?, Some(trash)))
+    }
+
+    pub(super) fn capture_discards(&mut self, actor: SeatId, cards: &[EntityRef]) -> Result<()> {
+        if let Some(kind) = self.event_kind("card_discarded") {
+            // The trigger is active in the destination, on the new incarnation.
+            for discarded in cards {
+                let subject = self
+                    .world()
+                    .bind_entity(discarded.entity)
+                    .ok_or(VmError::InvalidChoice)?;
+                self.capture_event(&board_event(kind, actor, Some(subject)), |_, _| 0)?;
+            }
+        }
+        Ok(())
     }
 }

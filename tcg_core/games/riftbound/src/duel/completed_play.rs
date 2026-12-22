@@ -42,6 +42,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         entered: EnteredDeployment,
     ) -> Result<()> {
         self.bind_ending_unit(id, entered.object);
+        self.finish_instructed_trigger(announced.paid.source, entered.object);
         let actor = entered.actor;
         let index = usize::from(actor.index());
         let ordinal = self.completed_ordinals[index]
@@ -106,14 +107,15 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .and_then(NonZeroU16::new)
             .ok_or(MatchError::OrdinalOverflow)?;
         let zones = self.zones();
+        // A transferred spell resolves for its controller but its placement
+        // receipt still describes the original zone at finalization.
+        let from = spell.finalized_by;
         let origin = match spell.origin() {
-            SpellOrigin::Hand => zones.owned(actor, SeatZone::Hand),
+            SpellOrigin::Hand => zones.owned(from, SeatZone::Hand),
             SpellOrigin::InstructedBanish | SpellOrigin::Banish => {
-                zones.owned(actor, SeatZone::Banish)
+                zones.owned(self.owner(arrived).unwrap_or(from), SeatZone::Banish)
             }
-            SpellOrigin::Trash | SpellOrigin::InstructedTrash => {
-                zones.owned(actor, SeatZone::Trash)
-            }
+            SpellOrigin::Trash | SpellOrigin::InstructedTrash => zones.owned(from, SeatZone::Trash),
             SpellOrigin::Concealed { private_zone, .. } => Some(private_zone),
         }
         .ok_or(SpellError::InvalidSource)?;

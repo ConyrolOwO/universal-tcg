@@ -66,6 +66,34 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .enumerate()
             .find(|(_, spec)| spec.bind.index == *bind)
             .ok_or(VmError::InvalidChoice)?;
+        if self.instruction_word(*location)? == "original_or_base" {
+            let targets = spell
+                .paid
+                .targets
+                .get(index)
+                .ok_or(VmError::InvalidChoice)?;
+            let view = self.view();
+            let eval = EvalContext {
+                program: spec.program(),
+                pack: self.pack,
+                host: &view,
+                actor: origin.actor,
+                source: origin.source,
+                registers: &Bindings::new(),
+                inputs: &Bindings::new(),
+                targets: &TargetBindings::new(),
+            };
+            let mut group = Vec::new();
+            for &unit in &targets.objects {
+                if let Some(site) = view.entity_zone(unit)
+                    && self.is_board_zone(site)
+                    && eval.filter(target_spec.item_filter.index, unit)?
+                {
+                    group.push((unit, site));
+                }
+            }
+            return self.banish_for_owner_replay(origin, parent, group);
+        }
         let Some([target]) = spell
             .paid
             .targets
@@ -96,6 +124,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             return Ok(());
         }
         let location = match self.instruction_word(*location)? {
+            "normal" => InstructedLocation::Normal,
             "same_location" => InstructedLocation::Fixed(site),
             "any_battlefield" => InstructedLocation::Battlefields,
             _ => return Err(VmError::Malformed("banished unit destination").into()),

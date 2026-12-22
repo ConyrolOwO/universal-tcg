@@ -97,6 +97,9 @@ impl<R: RngSource + Clone> RiftboundSession<'_, R> {
                     context.set_selection(&view, [target]);
                 }
             }
+            Decision::AnnounceTag(id) => {
+                context.set_chain(&view, *id);
+            }
             Decision::NameTag(id) => {
                 context.is_effect_resolution = true;
                 context.set_chain(&view, *id);

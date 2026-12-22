@@ -131,9 +131,25 @@ impl<'p> Spells<'p> {
             self.budget_target_deflect(context, eval, target)
                 .map(|tax| total + u32::from(tax))
         })?;
-        self.deflect_quote(context, priority, eval.actor, cost)
-            .plan(context.pools, if waived { 0 } else { total })
-            .ok_or(SpellError::Unaffordable)
+        let reductions = self.targeted_costs(
+            context,
+            eval.host,
+            (eval.actor, priority.active(), eval.source),
+            cost,
+        )?;
+        let mask = self.rebate_mask(eval.host, eval.actor, &reductions, targets.iter().copied());
+        let tax = if waived { 0 } else { total };
+        reductions.payment(
+            mask,
+            0,
+            tax,
+            eval.source,
+            Some(context.board.target_discount(eval.source)),
+            |base| {
+                self.deflect_quote(context, priority, eval.actor, base)
+                    .plan(context.pools, tax)
+            },
+        )
     }
 
     // A conditional, signed static keyword can contribute a numeric tax even

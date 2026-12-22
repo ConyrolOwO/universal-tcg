@@ -3,7 +3,7 @@
 use super::*;
 
 impl<R: RngSource + Clone> Duel<'_, R> {
-    pub(super) fn offer_revealed_play(
+    pub(in crate::duel) fn offer_revealed_play(
         &mut self,
         origin: Origin,
         parent: ChainId,

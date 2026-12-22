@@ -2,6 +2,49 @@
 //! without exposing speculative payment transactions to the trigger engine.
 
 use super::*;
+use tcg_ir::vm::{ChoiceKind, ChoiceRequest, SelectionVisibility};
+
+pub(super) const ORDER_RUNES: ResumePayload = ResumePayload([0xa7; 64]);
+
+impl<R: RngSource + Clone> Duel<'_, R> {
+    /// CR 417.5.a puts the chosen first rune nearest the top of the returned batch.
+    pub(super) fn order_recycled_runes(
+        &self,
+        player: SeatId,
+        candidates: Vec<EntityRef>,
+    ) -> std::result::Result<HostStep<VmOutcome>, VmError> {
+        let count = u16::try_from(candidates.len()).map_err(|_| VmError::InvalidChoice)?;
+        Ok(HostStep::NeedChoice {
+            request: ChoiceRequest {
+                player,
+                kind: ChoiceKind::Ordered {
+                    candidates,
+                    min: count,
+                    max: count,
+                    visibility: SelectionVisibility::Public,
+                },
+            },
+            payload: ORDER_RUNES,
+        })
+    }
+
+    pub(super) fn finish_recycling_runes(
+        &mut self,
+        actor: SeatId,
+        answer: &ChoiceAnswer,
+    ) -> std::result::Result<HostStep<VmOutcome>, VmError> {
+        let ChoiceAnswer::Entities(cards) = answer else {
+            return Err(VmError::InvalidChoice);
+        };
+        let deck = pack_symbol(self.pack, "zone", "rune_deck").ok_or(VmError::InvalidChoice)?;
+        let result = self
+            .return_to_owners(actor, cards, deck)
+            .map_err(|err| VmError::HostFailure(err.to_string()))?;
+        self.capture_recycled_runes()
+            .map_err(|err| VmError::HostFailure(err.to_string()))?;
+        Ok(HostStep::Complete(result))
+    }
+}
 
 impl<R: RngSource + Clone> Duel<'_, R> {
     pub(super) fn capture_recycled_runes(&mut self) -> Result<usize> {

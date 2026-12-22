@@ -595,11 +595,18 @@ impl<'p> Spells<'p> {
         )?;
         let chosen: Vec<_> = repeated.groups.iter().flatten().copied().collect();
         let mask = self.rebate_mask(&view, option.actor, &targeted, chosen.iter().copied());
-        let funding = self.deflect_quote(context, priority, option.actor, targeted.price(mask));
         let total_tax = self.group_tax(context, &eval, target, &chosen)?;
-        let mut costs = funding
-            .plan(context.pools, total_tax)
-            .ok_or(SpellError::Unaffordable)?;
+        let mut costs = targeted.payment(
+            mask,
+            0,
+            total_tax,
+            option.source,
+            Some(context.board.target_discount(option.source)),
+            |cost| {
+                self.deflect_quote(context, priority, option.actor, cost)
+                    .plan(context.pools, total_tax)
+            },
+        )?;
         if let Some(fee) = repeat.fee {
             let [printed] = &spec.repeat_costs[..] else {
                 return Err(SpellError::NeedsRule(SpellGapReason::Declaration));

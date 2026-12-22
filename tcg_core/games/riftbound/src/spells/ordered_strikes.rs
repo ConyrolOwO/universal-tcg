@@ -334,6 +334,7 @@ struct StrikeRoles<'p> {
 }
 
 struct StrikePrices<'a> {
+    source: EntityRef,
     rebates: TargetedCosts<'a>,
     candidates: BTreeMap<EntityRef, usize>,
 }
@@ -384,7 +385,11 @@ impl StrikePrices<'_> {
         pools: &ResourcePools,
         price: TargetPrice,
     ) -> Option<CostBundle> {
-        quote.plan_for_base(pools, self.rebates.price(price.mask), price.tax)
+        self.rebates
+            .payment(price.mask, 0, price.tax, self.source, None, |cost| {
+                quote.plan_for_base(pools, cost, price.tax)
+            })
+            .ok()
     }
 
     fn repeat_quote(
@@ -624,41 +629,23 @@ impl StrikeRoles<'_> {
             });
         }
 
-        // At most three battlefield bits. Keeping the least tax for each site
-        // set and waiver state avoids enumerating arbitrary-length strikes.
-        let masks = prices.rebates.count();
-        let mut tax = [[u32::MAX; 2]; 8];
-        tax[0][0] = 0;
+        // Keep only the cheapest completion per site, chosen source and waiver set.
+        let mut paths = vec![TargetPrice::default()];
         for (index, role) in self.roles.iter().enumerate() {
             let candidates = chosen
                 .get(index)
                 .map_or(role.candidates.as_slice(), std::slice::from_ref);
-            let mut next = [[u32::MAX; 2]; 8];
-            for &pick in candidates {
-                let rebate = prices.pick_price(pick).mask;
-                let (unchanged, waived) = if pick.waives {
-                    (1, 0)
-                } else {
-                    (0, u32::from(pick.deflect))
-                };
-                for (mask, [unwaived_tax, waived_tax]) in tax.into_iter().take(masks).enumerate() {
-                    let entry = &mut next[mask | rebate];
-                    entry[unchanged] = entry[unchanged].min(unwaived_tax.saturating_add(waived));
-                    entry[1] = entry[1].min(waived_tax);
+            let mut next = BTreeMap::new();
+            for path in paths {
+                for &pick in candidates {
+                    let total = path.combine(prices.pick_price(pick));
+                    let best = next.entry((total.mask, total.waived)).or_insert(total);
+                    best.tax = best.tax.min(total.tax);
                 }
             }
-            tax = next;
+            paths = next.into_values().collect();
         }
-        tax.into_iter()
-            .take(masks)
-            .enumerate()
-            .find_map(|(mask, [unwaived, waived])| {
-                let waived = waived < u32::MAX;
-                let tax = if waived { 0 } else { unwaived };
-                (tax < u32::MAX)
-                    .then(|| quote(TargetPrice { mask, tax, waived }))
-                    .flatten()
-            })
+        paths.into_iter().find_map(quote)
     }
 
     fn step(
@@ -1371,9 +1358,14 @@ impl<'p> Spells<'p> {
         };
         let prices = self.strike_prices(context, (priority.active(), option), &roles, &cost)?;
         let price = prices.combined(all.iter().copied());
-        let mut costs = prices
-            .plan(&quote, context.pools, price)
-            .ok_or(SpellError::Unaffordable)?;
+        let mut costs = prices.rebates.payment(
+            price.mask,
+            0,
+            price.tax,
+            option.source,
+            Some(context.board.target_discount(option.source)),
+            |cost| quote.plan_for_base(context.pools, cost, price.tax),
+        )?;
         if let Some(fee) = declaration.optional_fee {
             // A target-based rebate can cover part or all of the elected Power cost.
             // Record the election even when the combined payment uses no Power for it.
@@ -1479,6 +1471,7 @@ impl<'p> Spells<'p> {
             BTreeMap::new()
         };
         Ok(StrikePrices {
+            source: option.source,
             rebates,
             candidates,
         })

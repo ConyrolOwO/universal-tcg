@@ -153,10 +153,13 @@ pub struct BoardFacts {
     pub(crate) enter_ready_this_turn: [bool; 2],
     pub(crate) next_unit_ready: [bool; 2],
     pub(crate) next_unit_discounts: [Vec<(EntityRef, u32, u32)>; 2],
+    pub(crate) unit_cost_increase: [u32; 2],
+    pub(crate) chosen_champions: [Option<u32>; 2],
     pub(crate) site_events_this_turn: BTreeSet<(SeatId, ZoneId, u32)>,
     pub(crate) buff_layers: BTreeMap<EntityRef, u64>,
     pub(crate) buff_bonus: [u32; 2],
     pub(crate) free_hiding: [bool; 2],
+    pub(crate) target_discount: Option<(EntityRef, u16)>,
     pub(crate) buff_election: Option<crate::spells::buff_payment::BuffElection>,
     next_card_discounts: [(u32, u32); 2],
     pub(crate) next_spell_repeats: [u16; 2],
@@ -230,6 +233,13 @@ pub(crate) struct ActiveKeywordGrant {
 }
 
 impl BoardFacts {
+    pub(crate) fn with_chosen_champions(chosen_champions: [Option<u32>; 2]) -> Self {
+        Self {
+            chosen_champions,
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn grants_ready_entry(&self, actor: SeatId) -> bool {
         let index = usize::from(actor.index());
         self.enter_ready_this_turn[index] || self.next_unit_ready[index]
@@ -265,6 +275,7 @@ impl BoardFacts {
 
     pub(crate) fn expire_next_card_discounts(&mut self) {
         self.next_unit_discounts = Default::default();
+        self.unit_cost_increase = [0; 2];
         self.next_card_discounts = [(0, 0); 2];
     }
 
@@ -480,6 +491,7 @@ pub(crate) struct BoardCatalog<'p> {
     experience: Option<ResourceId>,
     power_resources: Vec<ResourceId>,
     entry_rules: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
+    entry_choices: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
     resource_rules: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
     scoring_rules: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
     destination_rules: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
@@ -512,6 +524,7 @@ pub(crate) struct BoardCatalog<'p> {
     equipped: Option<u32>,
     stunned: Option<(u32, u128)>,
     fury_threat: Option<u32>,
+    chosen_champion: Option<u32>,
 }
 
 impl<'p> BoardCatalog<'p> {
@@ -570,6 +583,7 @@ impl<'p> BoardCatalog<'p> {
         let mut unit_stats = BTreeMap::<_, Vec<_>>::new();
         let mut unit_keywords = BTreeMap::<_, Vec<_>>::new();
         let mut entry_rules = BTreeMap::<_, Vec<_>>::new();
+        let mut entry_choices = BTreeMap::<_, Vec<_>>::new();
         let mut resource_rules = BTreeMap::<_, Vec<_>>::new();
         let mut scoring_rules = BTreeMap::<_, Vec<_>>::new();
         let mut destination_rules = BTreeMap::<_, Vec<_>>::new();
@@ -605,6 +619,7 @@ impl<'p> BoardCatalog<'p> {
                         "unit_stats" => &mut unit_stats,
                         "unit_keywords" => &mut unit_keywords,
                         "entry_rules" => &mut entry_rules,
+                        "entry_choice" => &mut entry_choices,
                         "resource_policy" => &mut resource_rules,
                         "scoring_policy" => &mut scoring_rules,
                         "destination_policy" => &mut destination_rules,
@@ -665,6 +680,7 @@ impl<'p> BoardCatalog<'p> {
             keywords,
             traits: trait_ids,
             counters: symbols("counter").map(|(id, _)| id).collect(),
+            chosen_champion: crate::pack_symbol(pack, "counter", "chosen_champion"),
             fury_threat: symbols("counter")
                 .find(|&(_, name)| name == "enemy_fury_threat")
                 .map(|(id, _)| id),
@@ -691,6 +707,7 @@ impl<'p> BoardCatalog<'p> {
                 })
                 .collect(),
             entry_rules,
+            entry_choices,
             resource_rules,
             scoring_rules,
             destination_rules,
@@ -899,6 +916,14 @@ impl SpellState for SpellBoard<'_, '_> {
             .spell_locks
             .get(usize::from(actor.index()))
             == Some(&false)
+    }
+
+    fn target_discount(&self, source: EntityRef) -> Option<u16> {
+        self.services
+            .facts
+            .target_discount
+            .filter(|(spell, _)| *spell == source)
+            .map(|(_, energy)| energy)
     }
 
     fn buff_election(&self, actor: SeatId, source: EntityRef) -> Option<Option<EntityRef>> {
@@ -1933,6 +1958,17 @@ impl ExprHost for BoardView<'_, '_> {
     }
 
     fn counter(&self, entity: EntityRef, counter: u32) -> Option<i32> {
+        if self.model.catalog.chosen_champion == Some(counter) {
+            let owner = self.owner(entity)?;
+            let card = self
+                .model
+                .catalog
+                .pack
+                .cards
+                .get(self.card_definition(entity)?.0 as usize)?;
+            let chosen = self.services.facts.chosen_champions[usize::from(owner.index())];
+            return Some(i32::from(chosen == Some(card.name_key.to_native())));
+        }
         if self.model.catalog.moves_this_turn == Some(counter) {
             return Some(self.services.history.move_count(entity));
         }

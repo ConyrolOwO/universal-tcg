@@ -3,18 +3,88 @@
 use super::*;
 use tcg_ir::{
     eval::EvalContext,
-    play_spec::{CostOverrideRef, PlayGrantRef, TimingRef},
+    play_spec::{CostOverrideRef, PaymentRef, PlayGrantRef, TimingRef},
     vm::{Bindings, OfferPlayRequest, TargetBindings},
 };
 
 #[derive(Clone, Copy)]
 pub(super) struct PendingPlay {
     pub(super) rules: DirectedUnit,
-    source: EntityRef,
+    pub(super) source: EntityRef,
     optional: bool,
 }
 
 impl<R: RngSource + Clone> Duel<'_, R> {
+    /// CR Radiance, 2026-10-16. Snapshot the whole group first. All units
+    /// leave together, then each owner finalizes their own plays in turn order.
+    pub(super) fn banish_for_owner_replay(
+        &mut self,
+        origin: Origin,
+        parent: ChainId,
+        group: Vec<(EntityRef, ZoneId)>,
+    ) -> Result<()> {
+        if group.is_empty() {
+            return Ok(());
+        }
+        let active = self.turn.active();
+        let mut cards = Vec::new();
+        for &(unit, site) in &group {
+            let state = self
+                .world()
+                .resolve_entity(unit)
+                .ok_or(VmError::InvalidChoice)?;
+            let banish = self
+                .zones()
+                .owned(state.owner, SeatZone::Banish)
+                .ok_or(VmError::InvalidChoice)?;
+            cards.push((
+                unit,
+                site,
+                state.owner,
+                banish,
+                self.facts.is_copied_token(unit),
+                self.rules.combat.is_printed_token(state.definition)?,
+            ));
+        }
+        self.return_to_owners(
+            origin.actor,
+            &group.iter().map(|pair| pair.0).collect::<Vec<_>>(),
+            self.rules.instructed_units.banish_zone,
+        )?;
+        cards.sort_by_key(|card| card.2 != active);
+        for (unit, site, owner, banish, copied, token) in cards {
+            self.observe_showdown_move(site, banish)?;
+            if copied {
+                continue;
+            }
+            let Some(source) = self.world().bind_entity(unit.entity) else {
+                continue;
+            };
+            if self.entity_zone(source) != Some(banish) {
+                continue;
+            }
+            if token {
+                self.entry.world.retire_entity(source)?;
+                self.facts.retain_live(&self.entry.world);
+                continue;
+            }
+            self.instructed_units.pending.push(PendingPlay {
+                rules: DirectedUnit {
+                    parent,
+                    player: owner,
+                    instruction: UnitPlayInstruction {
+                        source: banish,
+                        location: InstructedLocation::OriginalOrBase(site),
+                        payment: InstructedPayment::Free,
+                    },
+                },
+                source,
+                optional: false,
+            });
+        }
+        Ok(())
+    }
+
     pub(in crate::duel) fn queue_banished_play(
         &mut self,
         request: OfferPlayRequest,
@@ -34,10 +104,6 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             return Err(VmError::InvalidChoice.into());
         }
         let player = request.player;
-        let source = self
-            .zones()
-            .owned(player, SeatZone::Banish)
-            .ok_or(VmError::InvalidChoice)?;
         let filter = grant.target_filter.ok_or(VmError::InvalidChoice)?;
         let view = self.view();
         let eval = EvalContext {
@@ -52,8 +118,36 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         };
         let energy = u32::from(self.rules.runes.energy().0);
         let payment = match grant.cost_override {
+            CostOverrideRef::Free => InstructedPayment::Free,
             CostOverrideRef::WaiveBase(resource) if resource.id == energy => {
                 InstructedPayment::WaiveEnergy
+            }
+            CostOverrideRef::Alternative(cost) => {
+                let [stage] = cost.stages.as_slice() else {
+                    return Err(VmError::InvalidChoice.into());
+                };
+                let [
+                    PaymentRef::AnyResource {
+                        resources,
+                        payer: None,
+                        amount,
+                    },
+                ] = stage.payments.as_slice()
+                else {
+                    return Err(VmError::InvalidChoice.into());
+                };
+                if !request.optional
+                    || eval.int(amount.index)? != 1
+                    || resources.len() != RuneDomain::ALL.len()
+                    || !RuneDomain::ALL.iter().all(|&domain| {
+                        resources.iter().any(|resource| {
+                            resource.id == u32::from(self.rules.runes.power(domain).0)
+                        })
+                    })
+                {
+                    return Err(VmError::InvalidChoice.into());
+                }
+                InstructedPayment::AnyPower
             }
             CostOverrideRef::Discount(costs) => {
                 let [discount] = costs.as_slice() else {
@@ -66,28 +160,89 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             }
             _ => return Err(VmError::InvalidChoice.into()),
         };
-        let rules = DirectedUnit {
-            player,
-            parent,
-            instruction: UnitPlayInstruction {
-                source,
-                location: InstructedLocation::Normal,
-                payment,
-            },
-        };
         let mut linked = Vec::new();
-        for card in view.zone_members(source).unwrap_or_default() {
-            if eval.filter(filter.index, card)? {
-                linked.push(PendingPlay {
-                    rules,
-                    source: card,
-                    optional: request.optional,
-                });
+        // A grant can point to a revealed opponent card. Only the exact
+        // allocation identified by the signed grant can change hands.
+        for owner in [
+            player,
+            SeatId::new(1 - player.index()).ok_or(VmError::InvalidChoice)?,
+        ] {
+            if owner != player && payment != InstructedPayment::Free {
+                continue;
+            }
+            let source = self
+                .zones()
+                .owned(owner, SeatZone::Banish)
+                .ok_or(VmError::InvalidChoice)?;
+            let rules = DirectedUnit {
+                player,
+                parent,
+                instruction: UnitPlayInstruction {
+                    source,
+                    location: InstructedLocation::Normal,
+                    payment,
+                },
+            };
+            for card in view.zone_members(source).unwrap_or_default() {
+                if eval.filter(filter.index, card)? {
+                    linked.push(PendingPlay {
+                        rules,
+                        source: card,
+                        optional: request.optional,
+                    });
+                }
             }
         }
         let count = i32::try_from(linked.len())?;
         self.instructed_units.pending.extend(linked);
         Ok(HostStep::Complete(applied(count, None)))
+    }
+
+    /// The nested replacement asks whether to play while the original
+    /// inspection is still suspended. The normal deployment pipeline handles
+    /// the declaration and actual resource payment at finalization.
+    pub(in crate::duel) fn inspection_play(
+        &mut self,
+        card: EntityRef,
+    ) -> Result<Option<EntityRef>> {
+        let Some(play) = self.instructed_units.pending.last().copied() else {
+            return Ok(None);
+        };
+        if play.source.entity != card.entity
+            || !matches!(play.rules.instruction.payment, InstructedPayment::AnyPower)
+        {
+            return Ok(None);
+        }
+        if self
+            .instructed_destinations(play.rules, play.source, false)?
+            .is_empty()
+        {
+            self.instructed_units.pending.pop();
+            return Ok(None);
+        }
+        Ok(Some(play.source))
+    }
+
+    pub(in crate::duel) fn decide_inspection_play(
+        &mut self,
+        card: EntityRef,
+        accepted: bool,
+    ) -> Result<()> {
+        let play = self
+            .instructed_units
+            .pending
+            .last_mut()
+            .filter(|play| {
+                play.source == card
+                    && matches!(play.rules.instruction.payment, InstructedPayment::AnyPower)
+            })
+            .ok_or(VmError::InvalidChoice)?;
+        if accepted {
+            play.optional = false;
+        } else {
+            self.instructed_units.pending.pop();
+        }
+        Ok(())
     }
 
     pub(in crate::duel) fn pending_after_spell(&self, id: ChainId) -> bool {
@@ -112,6 +267,43 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .iter()
             .position(|play| play.rules.parent == parent)
         {
+            let first = self.instructed_units.pending[index];
+            if matches!(
+                first.rules.instruction.location,
+                InstructedLocation::OriginalOrBase(_)
+            ) {
+                let mut actions = Vec::new();
+                for play in self.instructed_units.pending.clone() {
+                    if play.rules.parent == parent
+                        && play.rules.player == first.rules.player
+                        && matches!(
+                            play.rules.instruction.location,
+                            InstructedLocation::OriginalOrBase(_)
+                        )
+                        && self.entity_zone(play.source) == Some(play.rules.instruction.source)
+                        && !self
+                            .instructed_destinations(play.rules, play.source, false)?
+                            .is_empty()
+                    {
+                        actions.push(ActionSpec {
+                            kind: SELECT_INSTRUCTED_UNIT,
+                            subject: Some(play.source),
+                            ..ActionSpec::default()
+                        });
+                    }
+                }
+                if actions.len() > 1 {
+                    let request = self.next_priority_request()?;
+                    self.rebuild_observers(Some(ProjectionBallot {
+                        active: first.rules.player,
+                        schema: ChoiceSchema::Option,
+                        actions: &actions,
+                    }))?;
+                    self.priority_sequence = request.get();
+                    self.instructed_units.payment = Some((request, first, actions));
+                    return Ok(true);
+                }
+            }
             let play = self.instructed_units.pending.remove(index);
             let player = play.rules.player;
             let card = play.source;
@@ -142,7 +334,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 };
                 cost
             };
-            if !play.optional && cost.energy == 0 && cost.power == 0 {
+            if !play.optional
+                && ((cost.energy == 0 && cost.power == 0)
+                    || matches!(play.rules.instruction.payment, InstructedPayment::AnyPower))
+            {
                 self.stage_pending_play(play)?;
                 break;
             }

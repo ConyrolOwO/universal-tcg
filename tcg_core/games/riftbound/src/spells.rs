@@ -10,6 +10,7 @@ mod modal_cost;
 mod object_cost;
 mod opponent;
 mod ordered_strikes;
+pub(crate) mod remake;
 mod repeat_choice;
 mod resource_choice;
 mod stat_budget;
@@ -115,6 +116,10 @@ pub trait SpellState {
 
     fn may_play_spell(&self, _actor: SeatId) -> bool {
         true
+    }
+
+    fn target_discount(&self, _source: EntityRef) -> Option<u16> {
+        None
     }
 
     fn buff_election(&self, _actor: SeatId, _source: EntityRef) -> Option<Option<EntityRef>> {
@@ -535,6 +540,8 @@ impl SpellTargetBallot {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CastSpell {
+    /// Finalization is immutable. The active actor and current choices can change.
+    pub finalized_by: SeatId,
     pub definition: CardDefId,
     pub paid: PaidPlay,
     pub(crate) announcement_facts: tcg_ir::play_spec::completed_play::PlayFacts,
@@ -667,6 +674,10 @@ pub enum CounterResult<C> {
 
 #[derive(Debug)]
 pub enum SpellError {
+    ChooseDiscount {
+        source: EntityRef,
+        alternatives: Vec<(u16, u16)>,
+    },
     Unsupported(CardDefId),
     MissingSymbol(&'static str),
     InvalidSource,
@@ -703,6 +714,9 @@ impl fmt::Display for SpellError {
             }
             Self::StaleDeclaration => f.write_str("spell declaration is no longer current"),
             Self::NeedsRule(reason) => write!(f, "spell declaration needs {reason:?} handling"),
+            Self::ChooseDiscount { .. } => {
+                f.write_str("choose the energy or power reduction after declaring targets")
+            }
             Self::Unaffordable => f.write_str("insufficient resources for this spell"),
             Self::Spec(error) => error.fmt(f),
             Self::Activation(error) => error.fmt(f),
@@ -967,7 +981,9 @@ impl<'p> Spells<'p> {
         if preview.option != option {
             return Err(SpellError::StaleDeclaration);
         }
-        if let PreviewStep::Object(group) = preview.step {
+        if matches!(&preview.step, PreviewStep::Object(group) if group.pairs.is_empty())
+            && let PreviewStep::Object(group) = preview.step
+        {
             return Ok(SpellDeclaration::ObjectCost(SpellObjectBallot::new(
                 request, option, window, group,
             )));
@@ -1222,13 +1238,36 @@ impl<'p> Spells<'p> {
         };
         let quote = self.deflect_quote(context, priority, actor, &cost);
         let power_decision = has_target || power_amount(&cost.power) > 0;
-        let payment =
+        let chosen_discount = !spec.repeat_costs.is_empty()
+            && self
+                .targeted_costs(context, &view, (actor, priority.active(), source), &cost)?
+                .has_selected_discount();
+        let payment = if let ([_], Some(rule)) = (&spec.repeat_costs[..], target)
+            && chosen_discount
+            && rule.stat_budget.is_none()
+        {
+            self.preview_target_group(
+                context,
+                priority,
+                &eval,
+                option,
+                rule,
+                target_payment::TargetPayment {
+                    cost: &cost,
+                    locked: option.origin.locked_target_zone(spec),
+                    declared: &[],
+                    remaining: usize::from(context.board.paid_base_repeats(source)),
+                },
+            )?
+            .payment
+        } else {
             self.preview_payment(context, priority, actor, &cost, power_decision, |pools| {
                 let executions = 1 + u32::from(context.board.paid_base_repeats(source));
                 quote
                     .plan(pools, minimum_tax.saturating_mul(executions))
                     .is_some()
-            })?;
+            })?
+        };
         let step = match (&spec.repeat_costs[..], target) {
             ([], None) if selected.opponent => PreviewStep::Opponent(
                 opponent::opposing_seat(world, actor).ok_or(SpellError::WrongTargetShape)?,
@@ -1238,16 +1277,35 @@ impl<'p> Spells<'p> {
                 None => PreviewStep::Ready,
             },
             ([], Some(rule)) => PreviewStep::Target(self.target_group(world, &eval, rule)?),
-            ([repeat], Some(rule)) if matches!(rule.count, [0, 3] | [1, 1]) => PreviewStep::Repeat(
-                self.repeat_fee(
+            ([repeat], Some(rule)) if matches!(rule.count, [0, 3] | [1, 1]) => {
+                let mut fee = self.repeat_fee(
                     &quote,
                     context.pools,
                     &eval,
                     repeat,
                     minimum_tax
                         .saturating_mul(2 + u32::from(context.board.paid_base_repeats(source))),
-                )?,
-            ),
+                )?;
+                if !fee.payable && chosen_discount && rule.stat_budget.is_none() {
+                    let combined = fee.combined(&cost)?;
+                    fee.payable = self
+                        .preview_target_group(
+                            context,
+                            priority,
+                            &eval,
+                            option,
+                            rule,
+                            target_payment::TargetPayment {
+                                cost: &combined,
+                                locked: option.origin.locked_target_zone(spec),
+                                declared: &[],
+                                remaining: 1 + usize::from(context.board.paid_base_repeats(source)),
+                            },
+                        )
+                        .is_ok_and(|preview| preview.payment.can_continue());
+                }
+                PreviewStep::Repeat(fee)
+            }
             _ => return Err(SpellError::NeedsRule(SpellGapReason::Declaration)),
         };
         Ok(SpellPreview {
@@ -1482,6 +1540,14 @@ impl<'p> Spells<'p> {
             .find(|&trash| target_origin::requires_owned_zone(eval, rule.item_filter.index, trash))
     }
 
+    fn at_site(&self, host: &impl ExprHost, object: EntityRef, site: ZoneId) -> bool {
+        host.entity_zone(object) == Some(site)
+            || (host.entity_zone(object) == Some(self.zones.battlefield_cards)
+                && pack_symbol(self.pack, "relation", "site")
+                    .and_then(|relation| host.associated_zone(relation, object))
+                    == Some(site))
+    }
+
     fn matching_targets(
         &self,
         world: &WorldState,
@@ -1496,7 +1562,11 @@ impl<'p> Spells<'p> {
             .filter_map(|seat| self.zones.owned(seat, SeatZone::Base))
             .chain(self.zones.active_battlefields(world))
             .chain(std::iter::once(self.zones.battlefield_cards))
-            .filter(|_| explicit_zone.is_none());
+            .filter(|&z| {
+                explicit_zone.is_none()
+                    || (z == self.zones.battlefield_cards
+                        && explicit_zone.is_some_and(|site| self.zones.is_battlefield(world, site)))
+            });
         let mut targets = Vec::new();
         // A later role may constrain its candidates by an earlier selection.
         let mut bound = eval.targets.clone();
@@ -1505,6 +1575,12 @@ impl<'p> Spells<'p> {
             for &id in members {
                 let object = world.bind_entity(id).ok_or(WorldError::NoEntity(id))?;
                 if !entity_visible_to(world, eval.actor, object, |_, _, _, _| None) {
+                    continue;
+                }
+                if zone == self.zones.battlefield_cards
+                    && let Some(site) = explicit_zone
+                    && !self.at_site(eval.host, object, site)
+                {
                     continue;
                 }
                 let selected = [object];
@@ -1609,6 +1685,7 @@ impl<'p> Spells<'p> {
             paid.receipt.stages.push(vec![object.payment_fact()]);
         }
         let item = CastSpell {
+            finalized_by: paid.actor,
             definition: plan.spec.card,
             announcement_facts: Default::default(),
             origin: plan.origin,
@@ -1826,7 +1903,60 @@ impl<'p> Spells<'p> {
             chain_item: Some(id.get()),
         };
         let vm = if let Some(mode) = mode {
-            Vm::new_play_mode(self.pack, item.definition, mode, origin, targets)?
+            let spec = self
+                .cached_play(item.definition)?
+                .ok_or(SpellError::WrongTargetShape)?;
+            let options = &spec
+                .modes
+                .as_ref()
+                .ok_or(SpellError::WrongTargetShape)?
+                .options;
+            let selected = options
+                .iter()
+                .find(|option| option.id.index == mode)
+                .ok_or(SpellError::WrongTargetShape)?;
+            if selected.declared_zone.is_none() && selected.chain_target.is_none() {
+                Vm::new_play_mode(self.pack, item.definition, mode, origin, targets)?
+            } else {
+                // Each kind of input is stored densely, including repeated modes.
+                let preceding = item
+                    .paid
+                    .modes
+                    .iter()
+                    .take(usize::from(chain_index))
+                    .filter_map(|&index| options.get(usize::from(index)));
+                let zone_index = preceding
+                    .clone()
+                    .filter(|m| m.declared_zone.is_some())
+                    .count() as u16;
+                let target_index = preceding.filter(|m| m.chain_target.is_some()).count() as u16;
+                let zone = match item.execution_zone(zone_index) {
+                    Some(ExecutionZone::Declared(choice)) if selected.declared_zone.is_some() => {
+                        Some(choice)
+                    }
+                    _ => None,
+                };
+                let items = finalized_items(priority, Some(id));
+                let host = context.board.expressions(context.world);
+                let chain = selected
+                    .chain_target
+                    .as_ref()
+                    .and_then(|_| item.chain_target(target_index))
+                    .map(|choice| ChainResolution {
+                        choice,
+                        items: &items,
+                        host: &host,
+                    });
+                Vm::new_declared_play_mode(
+                    self.pack,
+                    item.definition,
+                    selected,
+                    origin,
+                    targets,
+                    zone,
+                    chain,
+                )?
+            }
         } else if let Some(choice) = item.chain_target(chain_index) {
             let items = finalized_items(priority, Some(id));
             let host = context.board.expressions(context.world);
@@ -1934,6 +2064,9 @@ impl<'p> Spells<'p> {
             },
             IncarnationChange::Advance,
         )?;
+        if let Some(owner) = world.entity(source.entity).map(|card| card.owner) {
+            world.set_controller(source.entity, owner)?;
+        }
         Ok(world.bind_entity(source.entity))
     }
 
@@ -1946,7 +2079,10 @@ impl<'p> Spells<'p> {
         intent: &VmIntent,
         prevented: impl FnOnce(&WorldState, &ChainEntry<C>) -> bool,
     ) -> Result<Option<CounterResult<C>>, SpellError> {
-        let VmIntent::CounterChainItem { item, owner_zone } = *intent else {
+        let VmIntent::CounterChainItem {
+            item, owner_zone, ..
+        } = *intent
+        else {
             return Ok(None);
         };
         let Window::Resolving(resolving) = priority.window() else {
@@ -2269,7 +2405,14 @@ impl<'p> Spells<'p> {
         let entity = world
             .resolve_entity(source)
             .ok_or(SpellError::InvalidSource)?;
-        if entity.controller != actor {
+        let foreign_grant = context
+            .board
+            .instructed_spell(actor, source)
+            .filter(|grant| grant.waive_power && grant.origin == SpellOrigin::InstructedBanish);
+        if entity.controller != actor
+            && !foreign_grant
+                .is_some_and(|grant| !grant.staged && entity.controller == entity.owner)
+        {
             return Err(SpellError::InvalidSource);
         }
         let origin = world
@@ -2283,14 +2426,21 @@ impl<'p> Spells<'p> {
                 (false, SpellOrigin::InstructedTrash) => SeatZone::Trash,
                 // Preview before the chosen card is banished and staged.
                 (false, SpellOrigin::InstructedBanish)
-                    if self.zones.owned(actor, SeatZone::Banish) == Some(origin) =>
+                    if self.zones.owned(entity.owner, SeatZone::Banish) == Some(origin) =>
                 {
                     SeatZone::Banish
                 }
                 (false, SpellOrigin::InstructedBanish) => SeatZone::Deck,
                 _ => return Err(SpellError::InvalidSource),
             };
-            if entity.owner != actor || self.zones.owned(actor, expected) != Some(origin) {
+            let zone_owner = if permission.staged {
+                actor
+            } else {
+                entity.owner
+            };
+            if (entity.owner != actor && (foreign_grant.is_none() || expected == SeatZone::Deck))
+                || self.zones.owned(zone_owner, expected) != Some(origin)
+            {
                 return Err(SpellError::InvalidSource);
             }
             (
@@ -2496,6 +2646,9 @@ impl<'p> Spells<'p> {
             _ => self.printed_cost(card)?,
         };
         let permission = context.board.instructed_spell(eval.actor, eval.source);
+        if permission.is_some_and(|grant| grant.waive_power) {
+            cost.power = PowerRequirement::None;
+        }
         if permission.is_some_and(|grant| grant.waive_energy) {
             cost.energy = 0;
         }
@@ -2770,9 +2923,9 @@ impl<B: SpellState> SpellPolicy<'_, '_, B> {
     fn allows_location(&self, world: &WorldState, target: EntityRef) -> bool {
         self.locked_target.is_none_or(|site| {
             world.resolve_entity(target).is_some()
-                && world
-                    .locate(target.entity)
-                    .is_some_and(|location| location.zone == site)
+                && self
+                    .rules
+                    .at_site(&self.board.expressions(world), target, site)
         })
     }
 

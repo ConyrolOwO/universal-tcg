@@ -22,6 +22,20 @@ impl BoardView<'_, '_> {
             .filter_map(|&id| self.world.bind_entity(id))
     }
 
+    pub(crate) fn tag_choices(&self, card: EntityRef) -> Vec<u32> {
+        self.card_definition(card)
+            .and_then(|id| self.model.catalog.entry_choices.get(&id))
+            .into_iter()
+            .flatten()
+            .filter_map(|rule| rule.modifiers_for(self, card, card).ok())
+            .flatten()
+            .filter_map(|modifier| match modifier {
+                VmModifier::AddTrait(id) => Some(id),
+                _ => None,
+            })
+            .collect()
+    }
+
     pub(crate) fn permits_energy_hide(&self, actor: SeatId) -> bool {
         let catalog = &self.model.catalog;
         let Some(id) = pack_symbol(catalog.pack, "trait", "hide_for_energy") else {
@@ -66,6 +80,39 @@ impl BoardView<'_, '_> {
                 reference,
             )
             .is_ok_and(|restriction| restriction.is_some_and(|value| value.name == action))
+        })
+    }
+
+    /// The replacement card is the unit template linked from the grantor's
+    /// signed gameplay payload, independent of either card's printed name.
+    pub(crate) fn unit_token_replacement(&self, actor: SeatId) -> Option<CardDefId> {
+        let catalog = &self.model.catalog;
+        let id = pack_symbol(catalog.pack, "trait", "replace_unit_token")?;
+        self.public_permanents().find_map(|source| {
+            let card = self.card_definition(source)?;
+            let rules = catalog.entry_rules.get(&card)?;
+            if !rules.iter().any(|rule| {
+                rule.modifiers_for_actor(self, source, source, actor)
+                    .is_ok_and(|changes| changes.contains(&VmModifier::AddTrait(id)))
+            }) {
+                return None;
+            }
+            let linked = printed_list(
+                catalog.pack,
+                &catalog.pack.cards[card.0 as usize],
+                "token_card_ids",
+            )?;
+            let [template] = linked.as_slice() else {
+                return None;
+            };
+            catalog
+                .pack
+                .cards
+                .iter()
+                .position(|card| {
+                    catalog.pack.strings[card.card_id.to_native() as usize].as_str() == *template
+                })
+                .map(|index| CardDefId(index as u32))
         })
     }
 
@@ -270,6 +317,13 @@ impl BoardView<'_, '_> {
         }
         if !unit {
             return self.discount_gear(actor, card, cost);
+        }
+        // Increases apply before discounts. Generated tokens bypass paid deployment.
+        if self.is_token(card) == Some(false) {
+            cost.energy = cost
+                .energy
+                .checked_add(self.services.facts.unit_cost_increase[usize::from(actor.index())])
+                .ok_or(VmError::Malformed("unit cost overflow"))?;
         }
         if catalog.unit_cost_rules.is_empty() {
             return Ok(());

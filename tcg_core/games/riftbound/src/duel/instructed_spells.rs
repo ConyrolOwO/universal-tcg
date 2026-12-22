@@ -67,7 +67,12 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         let Item::Trigger { prepared, .. } = &entry.payload else {
             return Err(VmError::InvalidChoice.into());
         };
-        if prepared.capture.is_reflexive() {
+        if prepared.capture.is_reflexive()
+            || matches!(
+                read_inline_play_grant(self.pack, request.grant)?.cost_override,
+                CostOverrideRef::Alternative(_)
+            )
+        {
             return self
                 .offer_instructed_replay(request)
                 .map(HostStep::Complete);
@@ -145,6 +150,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             exit: deck,
             energy_reduction,
             waive_energy: false,
+            waive_power: false,
             total_discount: 0,
             staged: false,
         };
@@ -229,6 +235,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 .ok_or(VmError::InvalidChoice)?,
             energy_reduction: 0,
             waive_energy: false,
+            waive_power: false,
             total_discount: 0,
             staged: false,
         })
@@ -265,6 +272,14 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         }
         match payment {
             InstructedPayment::Printed => {}
+            InstructedPayment::Free => {
+                permission.waive_energy = true;
+                permission.waive_power = true;
+                permission.exit = self
+                    .owner(source)
+                    .and_then(|owner| self.zones().owned(owner, SeatZone::Trash))
+                    .ok_or(VmError::InvalidChoice)?;
+            }
             InstructedPayment::WaiveEnergy => permission.waive_energy = true,
             InstructedPayment::ReduceEnergy(amount) => permission.total_discount = amount,
             _ => return Err(VmError::InvalidChoice.into()),
@@ -294,7 +309,10 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         if permission.parent != parent
             || self.facts.instructed_spell.is_some()
             || !self.is_live(source)
-            || self.entity_zone(source) != self.zones().owned(actor, SeatZone::Banish)
+            || self.entity_zone(source)
+                != self
+                    .owner(source)
+                    .and_then(|owner| self.zones().owned(owner, SeatZone::Banish))
         {
             return Err(VmError::InvalidChoice.into());
         }
@@ -303,6 +321,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             .owned(actor, SeatZone::Chain)
             .ok_or(VmError::InvalidChoice)?;
         let source = move_scoped_spell(&mut self.entry.world, source, chain)?;
+        self.entry.world.set_controller(source.entity, actor)?;
         self.facts.instructed_spell = Some(InstructedSpellPermission {
             source,
             staged: true,

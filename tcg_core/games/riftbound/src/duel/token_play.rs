@@ -18,6 +18,7 @@ use crate::{
 mod tests;
 
 const TOKEN_DESTINATION_ACTION: u16 = 261;
+pub(super) const TOKEN_REPLACEMENT: u16 = 1 << 14;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum TokenPlayError {
@@ -334,6 +335,7 @@ impl TokenDestinationBallot {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct PendingToken {
+    replacement: Option<CardDefId>,
     actor: SeatId,
     definition: CardDefId,
     object: EntityRef,
@@ -481,6 +483,16 @@ impl TokenPlays {
                 });
             }
         }
+        // The same locations and acceleration elections remain available.
+        // The replacement affects just this child, before chain admission.
+        if token.replacement.is_some() {
+            destinations.extend_from_within(..);
+            let start = actions.len();
+            actions.extend_from_within(..);
+            for action in &mut actions[start..] {
+                action.flags |= TOKEN_REPLACEMENT;
+            }
+        }
         Ok(Some(TokenDestinationBallot {
             token,
             destinations,
@@ -537,7 +549,7 @@ impl TokenPlays {
         let payment = context
             .accelerations
             .iter()
-            .find(|(mode, _)| *mode as u16 == flags)
+            .find(|(mode, _)| *mode as u16 == flags & !TOKEN_REPLACEMENT)
             .map(|(_, cost)| cost.clone());
         self.bind_destination(Some(destination));
         self.pending.front_mut().ok_or(stale)?.requested_ready |= payment.is_some();
@@ -549,12 +561,11 @@ impl TokenPlays {
         context: &TokenPlacementContext<'_>,
         mut permits_field: impl FnMut(SeatId, ZoneId) -> bool,
     ) -> std::result::Result<Option<(PendingToken, Vec<ZoneId>)>, TokenPlayError> {
-        let Some(token) = self
-            .pending
-            .front()
-            .copied()
-            .filter(|next| next.destination.is_none() || !context.accelerations.is_empty())
-        else {
+        let Some(token) = self.pending.front().copied().filter(|next| {
+            next.destination.is_none()
+                || !context.accelerations.is_empty()
+                || next.replacement.is_some()
+        }) else {
             return Ok(None);
         };
         if !matches!(context.window, Window::CleaningUp(_)) {
@@ -660,6 +671,7 @@ impl TokenPlays {
                 .bind_entity(physical)
                 .expect("new token exists in its Chain");
             new.push(PendingToken {
+                replacement: None,
                 actor,
                 definition: batch.definition,
                 object,
@@ -807,9 +819,18 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             return Ok(false);
         };
         let accelerations = self.token_accelerations(token);
-        if token.destination.is_some() && accelerations.is_empty() {
+        let replacement = (token.kind == DeploymentKind::Unit)
+            .then(|| self.view().unit_token_replacement(token.actor))
+            .flatten();
+        if token.destination.is_some() && accelerations.is_empty() && replacement.is_none() {
             return Ok(false);
         }
+        self.token_plays
+            .pending
+            .front_mut()
+            .expect("pending child")
+            .replacement = replacement;
+        let token = self.token_plays.pending.front().expect("pending child");
         let request = self.next_priority_request()?;
         let view = self.board.view(
             &self.entry.world,
@@ -887,7 +908,8 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             response,
             |_, site| permitted.contains(&site),
         )?;
-        let result = self.finalize_token_choice(id, token, payment);
+        let replace = ballot.actions[usize::from(response.option)].flags & TOKEN_REPLACEMENT != 0;
+        let result = self.finalize_token_choice(id, token, payment, replace);
         if result.is_ok() {
             self.invalidate_priority_ballot();
         } else {
@@ -918,7 +940,27 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         id: ChainId,
         token: PendingToken,
         payment: Option<CostBundle>,
+        replace: bool,
     ) -> Result<Window> {
+        let replacement = if replace {
+            let definition = token
+                .replacement
+                .ok_or(TokenPlayError::StaleDestinationChoice)?;
+            let (_, keywords) = template(
+                self.pack,
+                TokenBatch {
+                    definition,
+                    actor: token.actor,
+                    requires_unit: true,
+                    count: 1,
+                    ready: false,
+                },
+            )?;
+            Some((definition, keywords))
+        } else {
+            None
+        };
+        let accelerated = payment.is_some();
         // Chain admission has already been checked. Re-quote each child when
         // it reaches the front because its siblings may have spent resources.
         if let Some(costs) = payment {
@@ -929,6 +971,21 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 token.object,
                 &costs,
             )?;
+        }
+        if let Some((definition, keywords)) = replacement {
+            let child = self
+                .token_plays
+                .pending
+                .front_mut()
+                .ok_or(TokenPlayError::StaleDestinationChoice)?;
+            self.entry
+                .world
+                .set_definition(child.object.entity, definition)?;
+            self.entry
+                .world
+                .set_keywords(child.object.entity, keywords)?;
+            child.definition = definition;
+            child.requested_ready = accelerated;
         }
         self.promote_token_after_cleanup(id)?
             .ok_or_else(|| TokenPlayError::DestinationChoice.into())

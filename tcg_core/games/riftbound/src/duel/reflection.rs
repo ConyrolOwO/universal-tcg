@@ -222,6 +222,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             return Ok(());
         };
         let copy = self.unit_copies.queued.remove(index);
+        if token.definition != copy.expiry.definition {
+            // The original copy token was replaced before its play.
+            return Ok(());
+        }
         let Some(kind) = self.event_kind(COPY_TOKEN_ENTERED) else {
             return Err(MatchError::MissingSymbol(COPY_TOKEN_ENTERED).into());
         };

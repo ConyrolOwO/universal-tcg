@@ -257,9 +257,12 @@ impl<'p> Spells<'p> {
             } else {
                 picks.map(|(_, tax)| u32::from(tax)).sum()
             };
-            self.deflect_quote(context, priority, option.actor, prices.price(mask))
-                .plan(pools, tax)
-                .is_some()
+            prices
+                .payment(mask, 0, tax, option.source, None, |cost| {
+                    self.deflect_quote(context, priority, option.actor, cost)
+                        .plan(pools, tax)
+                })
+                .is_ok()
         };
         let viable = |field: &Field, pools: &ResourcePools| {
             (target.count[0] == 0 && quote(pools, None))
@@ -481,7 +484,7 @@ impl<'p> Spells<'p> {
         ));
         let min = if target.count[0] == 0
             && self
-                .zone_first_payment(context, priority, &eval, selected, &quoted)?
+                .zone_first_payment(context, priority, &eval, selected, &quoted, false)?
                 .is_some()
         {
             0
@@ -495,7 +498,7 @@ impl<'p> Spells<'p> {
             }
             quoted.push((object, tax));
             if self
-                .zone_first_payment(context, priority, &eval, selected, &quoted)?
+                .zone_first_payment(context, priority, &eval, selected, &quoted, false)?
                 .is_some()
             {
                 actions.push(ActionSpec {
@@ -532,11 +535,14 @@ impl<'p> Spells<'p> {
                 quoted.iter().map(|&(target, _)| target),
             );
             let prior = quoted.iter().map(|&(_, tax)| u32::from(tax)).sum::<u32>();
-            let quote = self.deflect_quote(context, priority, actor, prices.price(mask));
             let cap = target_payment::deflect_cap(total, |tax| {
-                quote
-                    .plan(context.pools, prior.saturating_add(tax))
-                    .is_some()
+                let tax = prior.saturating_add(tax);
+                prices
+                    .payment(mask, 0, tax, option.source, None, |cost| {
+                        self.deflect_quote(context, priority, actor, cost)
+                            .plan(context.pools, tax)
+                    })
+                    .is_ok()
             });
             Some(SpellTargetBudget {
                 max_total_stat: b.limit,
@@ -578,6 +584,7 @@ impl<'p> Spells<'p> {
         eval: &EvalContext<'_, '_, impl ExprHost>,
         selected: &SelectedSpell<'_>,
         targets: &[(EntityRef, u16)],
+        finalizing: bool,
     ) -> Result<Option<CostBundle>, SpellError> {
         let cost = self.box_cost(context, eval, selected.spec.card, selected.cost_override())?;
         let prices = self.targeted_costs(
@@ -600,9 +607,21 @@ impl<'p> Spells<'p> {
         } else {
             targets.iter().map(|&(_, tax)| u32::from(tax)).sum()
         };
-        Ok(self
-            .deflect_quote(context, priority, eval.actor, prices.price(mask))
-            .plan(context.pools, tax))
+        match prices.payment(
+            mask,
+            0,
+            tax,
+            eval.source,
+            finalizing.then(|| context.board.target_discount(eval.source)),
+            |cost| {
+                self.deflect_quote(context, priority, eval.actor, cost)
+                    .plan(context.pools, tax)
+            },
+        ) {
+            Ok(cost) => Ok(Some(cost)),
+            Err(SpellError::Unaffordable) => Ok(None),
+            Err(err) => Err(err),
+        }
     }
 
     pub(crate) fn cast_zone_first(
@@ -669,7 +688,7 @@ impl<'p> Spells<'p> {
                 })
                 .collect::<Result<_, _>>()?;
             let costs = self
-                .zone_first_payment(context, priority, &eval, &selected, &quoted)?
+                .zone_first_payment(context, priority, &eval, &selected, &quoted, true)?
                 .ok_or(SpellError::Unaffordable)?;
             (fields, costs)
         };

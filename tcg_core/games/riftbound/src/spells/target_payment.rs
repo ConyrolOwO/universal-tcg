@@ -58,15 +58,57 @@ pub(super) fn completions(
     prices
 }
 
+/// An optional group charged by its declared size. Payment is part of the
+/// total cost, not a Deflect tax, so a waiver cannot waive this component.
+pub(super) fn count_power(spec: &PlaySpecRef<'_>) -> Option<u32> {
+    let [target] = spec.targets.as_slice() else {
+        return None;
+    };
+    if target.count[0] != 0 || target.count[1] <= 1 {
+        return None;
+    }
+    let [stage] = spec.additional_cost.as_ref()?.stages.as_slice() else {
+        return None;
+    };
+    let [
+        PaymentRef::AnyResource {
+            payer: None,
+            resources,
+            amount,
+        },
+    ] = stage.payments.as_slice()
+    else {
+        return None;
+    };
+    let domains = [
+        "power_fury",
+        "power_body",
+        "power_calm",
+        "power_order",
+        "power_chaos",
+        "power_mind",
+    ];
+    (resources.len() == domains.len()
+        && domains
+            .iter()
+            .all(|&domain| resources.iter().any(|r| r.name == domain)))
+    .then_some(amount.index)
+}
+
 pub(super) struct TargetedCosts<'a> {
     base: &'a BoxCost,
+    chosen: Vec<EntityRef>,
     sites: Vec<ZoneId>,
     prices: Vec<BoxCost>,
 }
 
 impl TargetedCosts<'_> {
+    pub(super) fn has_selected_discount(&self) -> bool {
+        !self.chosen.is_empty()
+    }
+
     pub(super) fn is_active(&self) -> bool {
-        !self.sites.is_empty()
+        !self.sites.is_empty() || !self.chosen.is_empty()
     }
 
     pub(super) fn mask(&self, zone: ZoneId) -> usize {
@@ -76,12 +118,63 @@ impl TargetedCosts<'_> {
             .map_or(0, |index| 1 << index)
     }
 
-    pub(super) fn price(&self, mask: usize) -> &BoxCost {
-        self.prices.get(mask).unwrap_or(self.base)
+    fn chosen_mask(&self, target: EntityRef) -> usize {
+        self.chosen
+            .iter()
+            .position(|&object| object == target)
+            .map_or(0, |i| 1 << (self.sites.len() + i))
     }
 
-    pub(super) fn count(&self) -> usize {
-        self.prices.len()
+    pub(super) fn price(&self, mask: usize) -> &BoxCost {
+        let sites = mask & ((1 << self.sites.len()) - 1);
+        self.prices.get(sites).unwrap_or(self.base)
+    }
+
+    /// Enumerate each achievable energy/power split once. A repeated target
+    /// contributes a single bit to the entire cast. Include the additional
+    /// rainbow payment before either reduction and carry excess into Deflect.
+    pub(super) fn payment<T>(
+        &self,
+        mask: usize,
+        extra: u32,
+        tax: u32,
+        source: EntityRef,
+        election: Option<Option<u16>>,
+        mut quote: impl FnMut(&BoxCost) -> Option<T>,
+    ) -> Result<T, SpellError> {
+        let count = (mask >> self.sites.len()).count_ones();
+        let mut base = self.price(mask).clone();
+        if extra > 0 {
+            base.power.adjust_rainbow(extra, 0);
+        }
+        if count == 0 {
+            return quote(&base).ok_or(SpellError::Unaffordable);
+        }
+        let mut offers = Vec::new();
+        let power = base.power.total().saturating_add(tax);
+        let used = count.min(base.energy.saturating_add(power));
+        for energy in used.saturating_sub(power)..=used.min(base.energy) {
+            let mut cost = base.clone();
+            cost.energy -= energy;
+            cost.power.adjust_rainbow(0, used - energy);
+            if let Some(result) = quote(&cost) {
+                if election.is_none() || election == Some(Some(energy as u16)) {
+                    return Ok(result);
+                }
+                offers.push(((energy as u16, (used - energy) as u16), result));
+            }
+        }
+        if election.flatten().is_some() {
+            return Err(SpellError::StaleDeclaration);
+        }
+        match offers.len() {
+            0 => Err(SpellError::Unaffordable),
+            1 => Ok(offers.remove(0).1),
+            _ => Err(SpellError::ChooseDiscount {
+                source,
+                alternatives: offers.into_iter().map(|(choice, _)| choice).collect(),
+            }),
+        }
     }
 }
 
@@ -108,8 +201,24 @@ impl<'p> Spells<'p> {
         let mut costs = TargetedCosts {
             base,
             sites: Vec::new(),
+            chosen: self
+                .local_costs
+                .chosen_discounts(
+                    host,
+                    self.zones
+                        .owned(actor, SeatZone::Base)
+                        .into_iter()
+                        .chain(self.zones.active_battlefields(context.world)),
+                    actor,
+                    spell,
+                    [self.energy, u32::from(context.rune_rules.wild().0)],
+                )
+                .map_err(SpellError::LocalPlayCost)?,
             prices: Vec::new(),
         };
+        if costs.chosen.len() + 3 >= usize::BITS as usize {
+            return Err(SpellError::WrongTargetShape);
+        }
         let amount = base.power.total();
         if amount == 0 {
             return Ok(costs);
@@ -164,7 +273,8 @@ impl<'p> Spells<'p> {
             {
                 return mask;
             }
-            mask | host.entity_zone(target).map_or(0, |zone| costs.mask(zone))
+            mask | costs.chosen_mask(target)
+                | host.entity_zone(target).map_or(0, |zone| costs.mask(zone))
         })
     }
 
@@ -190,6 +300,65 @@ impl<'p> Spells<'p> {
             (option.actor, priority.active(), option.source),
             cost,
         )?;
+        let card = eval
+            .host
+            .card_definition(option.source)
+            .ok_or(SpellError::InvalidSource)?;
+        if let Some(index) = self.cached_play(card)?.and_then(|spec| count_power(spec)) {
+            // The chosen objects determine both the additional payment and
+            // reductions. Preserve zero, then quote each attainable group size.
+            let mut by_discount = targets.clone();
+            by_discount.sort_by_key(|&(object, _)| {
+                std::cmp::Reverse(
+                    self.rebate_mask(eval.host, option.actor, &targeted, [object])
+                        .count_ones(),
+                )
+            });
+            let mut max = 0;
+            let mut chosen = Vec::new();
+            for &(object, _) in &by_discount {
+                chosen.push(object);
+                let bindings = TargetBindings::from([(rule.bind.index, chosen.clone())]);
+                let bound = EvalContext {
+                    targets: &bindings,
+                    ..*eval
+                };
+                let extra = bound.int(index).map_err(VmError::from)?;
+                if extra != chosen.len() as i32 {
+                    return Err(SpellError::WrongTargetShape);
+                }
+                let mask =
+                    self.rebate_mask(eval.host, option.actor, &targeted, chosen.iter().copied());
+                if targeted
+                    .payment(mask, extra as u32, 0, option.source, None, |cost| {
+                        self.deflect_quote(context, priority, option.actor, cost)
+                            .plan(context.pools, 0)
+                    })
+                    .is_ok()
+                {
+                    max = chosen.len() as u16;
+                }
+            }
+            let payment =
+                self.preview_payment(context, priority, option.actor, cost, true, |pools| {
+                    self.deflect_quote(context, priority, option.actor, cost)
+                        .plan(pools, 0)
+                        .is_some()
+                        || max > 0
+                })?;
+            let mut group = payable_group_with_waivers(
+                targets,
+                [0, max.min(rule.count[1])],
+                Vec::new(),
+                |_| true,
+            );
+            group.weights = group.candidates.iter().map(|&object| (object, 1)).collect();
+            return Ok(SpellPreview {
+                option,
+                step: PreviewStep::Target(group),
+                payment,
+            });
+        }
         let pair = rule.count == [2, 2];
         let joint = targeted.is_active() || remaining > 0 || !declared.is_empty();
         if pair || (rule.count[1] == 1 && joint) {
@@ -241,9 +410,12 @@ impl<'p> Spells<'p> {
             let payable = |pools: &ResourcePools, current: TargetPrice| {
                 suffix.iter().any(|later| {
                     let total = later.combine(current);
-                    self.deflect_quote(context, priority, option.actor, targeted.price(total.mask))
-                        .plan(pools, total.tax)
-                        .is_some()
+                    targeted
+                        .payment(total.mask, 0, total.tax, option.source, None, |cost| {
+                            self.deflect_quote(context, priority, option.actor, cost)
+                                .plan(pools, total.tax)
+                        })
+                        .is_ok()
                 })
             };
             let payment =
@@ -325,16 +497,17 @@ impl<'p> Spells<'p> {
             let funding =
                 self.deflect_quote(context, priority, option.actor, targeted.price(available));
             let quote = |pools: &ResourcePools, tax: u32| {
-                funding
-                    .plan(
-                        pools,
-                        if waived {
-                            0
-                        } else {
-                            reserved.saturating_add(tax)
-                        },
-                    )
-                    .is_some()
+                let tax = if waived {
+                    0
+                } else {
+                    reserved.saturating_add(tax)
+                };
+                targeted
+                    .payment(available, 0, tax, option.source, None, |cost| {
+                        self.deflect_quote(context, priority, option.actor, cost)
+                            .plan(pools, tax)
+                    })
+                    .is_ok()
             };
             let payment =
                 self.preview_payment(context, priority, option.actor, cost, true, |pools| {
@@ -388,9 +561,28 @@ impl<'p> Spells<'p> {
             cost,
         )?;
         let mask = self.rebate_mask(eval.host, eval.actor, &targeted, group.iter().copied());
-        self.deflect_quote(context, priority, eval.actor, targeted.price(mask))
-            .plan(context.pools, tax)
-            .ok_or(SpellError::Unaffordable)
+        let card = eval
+            .host
+            .card_definition(eval.source)
+            .ok_or(SpellError::InvalidSource)?;
+        let extra = if let Some(index) = self.cached_play(card)?.and_then(|spec| count_power(spec))
+        {
+            u32::try_from(eval.int(index).map_err(VmError::from)?)
+                .map_err(|_| SpellError::WrongTargetShape)?
+        } else {
+            0
+        };
+        targeted.payment(
+            mask,
+            extra,
+            tax,
+            eval.source,
+            Some(context.board.target_discount(eval.source)),
+            |cost| {
+                self.deflect_quote(context, priority, eval.actor, cost)
+                    .plan(context.pools, tax)
+            },
+        )
     }
 
     pub(super) fn taxed_targets(

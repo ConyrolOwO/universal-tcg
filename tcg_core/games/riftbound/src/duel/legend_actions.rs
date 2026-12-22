@@ -245,6 +245,16 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     lki: before,
                     marked: 0,
                     traits: 0,
+                    token: crate::board_view::printed_list(
+                        self.pack,
+                        &self.pack.cards[state.definition.0 as usize],
+                        "super_types",
+                    )
+                    .is_some_and(|labels| {
+                        labels
+                            .iter()
+                            .any(|label| label.eq_ignore_ascii_case("token"))
+                    }),
                 },
             )?;
         }

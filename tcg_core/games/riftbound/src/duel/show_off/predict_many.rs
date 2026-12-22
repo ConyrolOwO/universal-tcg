@@ -105,7 +105,12 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .completed
             .get(&origin.source)
             .ok_or_else(invalid)?;
-        self.start_private_prediction(origin, count)
+        self.inspect_for_dialect(
+            origin,
+            count as usize,
+            inspection_replacements::Continuation::PrivateOrder,
+        )
+        .map_err(inspection_replacements::failure)
     }
 
     pub(in crate::duel) fn start_signed_prefix_prediction(
@@ -137,7 +142,12 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         {
             return Err(invalid());
         }
-        self.start_private_prediction(origin, u32::from(count))
+        self.inspect_for_dialect(
+            origin,
+            usize::from(count),
+            inspection_replacements::Continuation::PrivateOrder,
+        )
+        .map_err(inspection_replacements::failure)
     }
 
     pub(in crate::duel) fn start_private_prediction(
