@@ -5,19 +5,20 @@ mod projection;
 #[cfg(test)]
 mod tests;
 
-use std::{error::Error, fmt, num::NonZeroU32, sync::Arc};
+use std::{collections::BTreeSet, error::Error, fmt, num::NonZeroU32, sync::Arc};
 
 use sha2::{Digest, Sha256};
 use tcg_core::{
     SeatId, SnapshotIdentity,
+    deck_validator::LegalityPolicy,
     random::{RngError, RngSource, Xoshiro256PlusPlus},
 };
 use tcg_ir::vm::{ChoiceAnswer, ChoiceKind};
-use tcg_pack::{DeckSpec, game_pack::PackView};
+use tcg_pack::{ArchivedLegalityStatus, DeckSpec, game_pack::PackView};
 
 use crate::{
     duel::Duel,
-    setup::{Opening, OpeningProgress},
+    setup::{OpeningProgress, PreparedOpening},
 };
 
 use super::{Decision, RiftboundSession, SessionInput, SessionProgress, SessionRequest};
@@ -25,7 +26,10 @@ use codec::{Reader, Writer};
 pub use projection::observation_bytes;
 
 const MAGIC: &[u8; 8] = b"TCGRBCK\0";
-const VERSION: u16 = 1;
+// Keep all Standard prefixes byte-for-byte stable, including the checksum.
+const STANDARD_VERSION: u16 = 1;
+const WAIVED_VERSION: u16 = 2;
+const BANLIST_WAIVED: u8 = 1;
 const CHECKSUM_BYTES: usize = 32;
 
 type Result<T> = std::result::Result<T, CheckpointError>;
@@ -108,7 +112,39 @@ impl RngSource for CheckpointRng {
 }
 
 impl MatchOrigin {
+    /// Sorted, distinct banned card IDs across all registered sections of both decks.
+    /// This is an audit of the locked pack, independent of construction validation.
+    pub fn banned_cards(&self, pack: &PackView<'_>) -> Vec<String> {
+        let mut hits = BTreeSet::new();
+        for (card, legality) in pack.body.cards.iter().zip(pack.body.legality.cards.iter()) {
+            if !matches!(legality.status, ArchivedLegalityStatus::Banned) {
+                continue;
+            }
+            let Some(id) = pack.body.strings.get(card.card_id.to_native() as usize) else {
+                continue; // Construction validation rejects invalid pack indices.
+            };
+            if self
+                .decks
+                .iter()
+                .flat_map(|d| d.sections.values().flatten())
+                .any(|entry| entry.count > 0 && entry.card_id == id.as_str())
+            {
+                hits.insert(id.as_str().to_owned());
+            }
+        }
+        hits.into_iter().collect()
+    }
+
     pub fn start<'p>(&self, pack: &PackView<'p>) -> Result<RiftboundSession<'p, CheckpointRng>> {
+        self.start_with_policy(pack, LegalityPolicy::Standard)
+    }
+
+    /// Reconstruct a replay under an explicit deck policy, including both mulligans.
+    pub fn start_with_policy<'p>(
+        &self,
+        pack: &PackView<'p>,
+        policy: LegalityPolicy,
+    ) -> Result<RiftboundSession<'p, CheckpointRng>> {
         let state = match &self.random {
             CheckpointRandom::Seed(seed) => {
                 ReplayRandom::Seeded(Xoshiro256PlusPlus::from_seed(*seed))
@@ -118,13 +154,9 @@ impl MatchOrigin {
                 cursor: 0,
             },
         };
-        let mut opening = Opening::new(
-            pack,
-            [&self.decks[0], &self.decks[1]],
-            self.first,
-            CheckpointRng { state },
-        )
-        .map_err(engine)?;
+        let mut opening = PreparedOpening::new_with_policy(pack, self.decks.each_ref(), policy)
+            .and_then(|prepared| prepared.start(self.first, CheckpointRng { state }))
+            .map_err(engine)?;
         for selected in &self.mulligans {
             let OpeningProgress::Mulligan { actor, request_id } = opening.advance() else {
                 return Err(CheckpointError::Diverged("mulligan window"));
@@ -376,13 +408,32 @@ pub fn save<R: RngSource + Clone>(
     origin: &MatchOrigin,
     journal: &[JournalChoice],
 ) -> Result<Vec<u8>> {
+    save_with_policy(pack, session, origin, journal, LegalityPolicy::Standard)
+}
+
+/// Record the waiver only when a banned card actually occurs in the registered decks.
+/// Ordinary decks retain the original v1 wire format and checkpoint digest.
+pub fn save_with_policy<R: RngSource + Clone>(
+    pack: &PackView<'_>,
+    session: &RiftboundSession<'_, R>,
+    origin: &MatchOrigin,
+    journal: &[JournalChoice],
+    policy: LegalityPolicy,
+) -> Result<Vec<u8>> {
     let pack_id = identity(pack);
     if session.duel().rules.pack_sha256 != pack_id.pack_sha256 {
         return Err(CheckpointError::IdentityMismatch);
     }
     let mut checkpoint = Writer::default();
     checkpoint.raw(MAGIC);
-    checkpoint.u16(VERSION);
+    if origin.banned_cards(pack).is_empty() {
+        checkpoint.u16(STANDARD_VERSION);
+    } else if policy == LegalityPolicy::AllowBanned {
+        checkpoint.u16(WAIVED_VERSION);
+        checkpoint.u8(BANLIST_WAIVED);
+    } else {
+        return Err(CheckpointError::Format("banned card without waiver"));
+    }
     checkpoint.identity(pack_id);
     checkpoint.origin(origin)?;
     checkpoint.list(journal, Writer::journal_choice)?;
@@ -406,20 +457,29 @@ pub fn restore<'p>(
         return Err(CheckpointError::ChecksumMismatch);
     }
     let mut checkpoint = Reader::new(payload);
-    if checkpoint.take(MAGIC.len())? != MAGIC || checkpoint.u16()? != VERSION {
-        return Err(CheckpointError::Format("header or version"));
+    if checkpoint.take(MAGIC.len())? != MAGIC {
+        return Err(CheckpointError::Format("header"));
     }
+    let policy = match checkpoint.u16()? {
+        STANDARD_VERSION => LegalityPolicy::Standard,
+        WAIVED_VERSION if checkpoint.take(1)? == [BANLIST_WAIVED] => LegalityPolicy::AllowBanned,
+        WAIVED_VERSION => return Err(CheckpointError::Format("banlist_waived flag")),
+        _ => return Err(CheckpointError::Format("version")),
+    };
     let pack_id = identity(pack);
     if checkpoint.identity()? != pack_id {
         return Err(CheckpointError::IdentityMismatch);
     }
     let origin = checkpoint.origin()?;
+    if policy == LegalityPolicy::AllowBanned && origin.banned_cards(pack).is_empty() {
+        return Err(CheckpointError::Format("waiver without banned card"));
+    }
     let journal = checkpoint.list(38, Reader::journal_choice)?;
     let expected = checkpoint.bytes()?;
     if !checkpoint.is_empty() {
         return Err(CheckpointError::Format("trailing bytes"));
     }
-    let mut session = origin.start(pack)?;
+    let mut session = origin.start_with_policy(pack, policy)?;
     for choice in journal {
         choice.replay(&mut session)?;
     }

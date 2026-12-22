@@ -132,6 +132,14 @@ struct NameCopies<'a> {
     card_ids: BTreeSet<&'a str>,
 }
 
+/// 离线回放可显式豁免禁卡，其他合法状态和附加约束始终按规则包裁决。
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum LegalityPolicy {
+    #[default]
+    Standard,
+    AllowBanned,
+}
+
 /// 索引借用归档字符串。组牌界面可复用索引连续校验同一快照下的构筑。
 pub struct DeckValidator<'a> {
     pack: &'a ArchivedGamePack,
@@ -141,6 +149,7 @@ pub struct DeckValidator<'a> {
     format: &'a str,
     sections: BTreeMap<&'a str, SectionLimits>,
     cards: BTreeMap<&'a str, IndexedCard<'a>>,
+    waived_copy_limit: Option<u16>,
     format_constraints: BTreeMap<&'a str, &'a ArchivedCellValue>,
 }
 
@@ -174,8 +183,27 @@ impl<'a> DeckValidator<'a> {
             format,
             sections,
             cards,
+            waived_copy_limit: None,
             format_constraints,
         })
+    }
+
+    /// 禁卡的归档上限为零。豁免时恢复游戏指定的同名上限，包内如有更严的默认上限则取较小值。
+    /// 此策略仅作用于返回的校验器，Standard 始终拒绝禁卡。
+    pub fn with_policy(mut self, policy: LegalityPolicy, waived_copy_limit: u16) -> Self {
+        self.waived_copy_limit = match policy {
+            LegalityPolicy::Standard => None,
+            LegalityPolicy::AllowBanned => Some(
+                self.pack
+                    .legality
+                    .default_copy_limit
+                    .as_ref()
+                    .map_or(waived_copy_limit, |limit| {
+                        limit.to_native().min(waived_copy_limit)
+                    }),
+            ),
+        };
+        self
     }
 
     pub fn validate(&self, deck: &DeckSpec) -> Result<ResolvedDeck, Vec<DeckViolation>> {
@@ -252,8 +280,12 @@ impl<'a> DeckValidator<'a> {
                     violations.push(DeckViolation::UnknownCard(location()));
                     continue;
                 };
-                match card.status {
+                let copy_limit = match card.status {
                     LegalityStatus::Legal | LegalityStatus::Limited1 | LegalityStatus::Limited2 => {
+                        card.copy_limit
+                    }
+                    LegalityStatus::Banned if self.waived_copy_limit.is_some() => {
+                        self.waived_copy_limit
                     }
                     LegalityStatus::Unknown => {
                         violations.push(DeckViolation::UnknownLegality(location()));
@@ -266,14 +298,14 @@ impl<'a> DeckValidator<'a> {
                         });
                         continue;
                     }
-                }
+                };
 
                 // The checked section total bounds every per-card subtotal within the section.
                 *cards.entry(card.card).or_default() += u16::from(line.count);
                 let group = names.entry(card.name_key).or_default();
                 group.count += u64::from(line.count);
                 group.card_ids.insert(line.card_id.as_str());
-                if let Some(limit) = card.copy_limit {
+                if let Some(limit) = copy_limit {
                     group.limit = Some(group.limit.map_or(limit, |current| current.min(limit)));
                 }
                 if let Some(exception) = card.exception {
@@ -682,6 +714,100 @@ mod tests {
         );
         assert!(violations.iter().any(|item| matches!(item, DeckViolation::CopyLimitExceeded { name_key, count: 4, limit: 2, card_ids } if name_key == "shared" && card_ids == &["one", "one-alt"])));
         assert!(violations.iter().any(|item| matches!(item, DeckViolation::CopyLimitExceeded { name_key, count: 2, limit: 1, .. } if name_key == "exclusive")));
+    }
+
+    #[test]
+    fn waiver_only_changes_banned_and_preserves_cross_section_name_limits() {
+        let mut fixture = fixture();
+        fixture.legality.default_copy_limit = None;
+        let bytes = encode(&fixture);
+        let pack = read_pack(&bytes).unwrap();
+        let spec = deck(&[("main", vec![entry("prohibited", 3), entry("repeatable", 1)])]);
+        let strict = DeckValidator::new(&pack).unwrap();
+        assert!(matches!(
+            strict.validate(&spec).unwrap_err().as_slice(),
+            [DeckViolation::CardNotLegal {
+                status: LegalityStatus::Banned,
+                ..
+            }]
+        ));
+        let waived = strict.with_policy(LegalityPolicy::AllowBanned, 3);
+        assert!(waived.validate(&spec).is_ok());
+        let mut excess = spec.clone();
+        excess
+            .sections
+            .insert("reserve".into(), vec![entry("prohibited", 1)]);
+        assert!(matches!(
+            waived.validate(&excess).unwrap_err().as_slice(),
+            [DeckViolation::CopyLimitExceeded {
+                count: 4,
+                limit: 3,
+                ..
+            }]
+        ));
+        assert!(
+            waived
+                .with_policy(LegalityPolicy::Standard, 3)
+                .validate(&spec)
+                .is_err()
+        );
+
+        fixture.legality.default_copy_limit = Some(2);
+        let bytes = encode(&fixture);
+        let pack = read_pack(&bytes).unwrap();
+        let waived = DeckValidator::new(&pack)
+            .unwrap()
+            .with_policy(LegalityPolicy::AllowBanned, 3);
+        assert!(matches!(
+            waived.validate(&spec).unwrap_err().as_slice(),
+            [DeckViolation::CopyLimitExceeded {
+                count: 3,
+                limit: 2,
+                ..
+            }]
+        ));
+    }
+
+    #[test]
+    fn waiver_does_not_admit_not_legal_unreleased_or_unknown() {
+        let mut fixture = fixture();
+        for (card, status) in fixture
+            .legality
+            .cards
+            .iter_mut()
+            .zip([LegalityStatus::NotLegal, LegalityStatus::Unreleased])
+        {
+            card.status = status;
+            card.copy_limit = Some(0);
+        }
+        let bytes = encode(&fixture);
+        let pack = read_pack(&bytes).unwrap();
+        let spec = deck(&[(
+            "main",
+            vec![
+                entry("prohibited", 1),
+                entry("one", 1),
+                entry("one-alt", 1),
+                entry("unverified", 1),
+            ],
+        )]);
+        let validator = DeckValidator::new(&pack)
+            .unwrap()
+            .with_policy(LegalityPolicy::AllowBanned, 3);
+        assert!(matches!(
+            validator.validate(&spec).unwrap_err().as_slice(),
+            [
+                DeckViolation::CardNotLegal {
+                    status: LegalityStatus::NotLegal,
+                    ..
+                },
+                DeckViolation::CardNotLegal {
+                    status: LegalityStatus::Unreleased,
+                    ..
+                },
+                DeckViolation::UnknownLegality(_),
+            ]
+        ));
     }
 
     #[test]

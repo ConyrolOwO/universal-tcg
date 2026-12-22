@@ -101,15 +101,92 @@ fn progression<R: RngSource + Clone>(
     SessionInput::Option(0)
 }
 
-#[test]
-#[ignore = "requires the frozen tournament validation pack"]
-fn tournament_pending_requests_restore_with_the_same_observation_and_resume() {
+fn validation_pack() -> PackBytes {
     let path = std::env::var_os("TCG_RIFTBOUND_SETUP_PACK")
         .or_else(|| std::env::var_os("TCG_RIFTBOUND_V136_PACK"))
         .expect("set TCG_RIFTBOUND_SETUP_PACK or TCG_RIFTBOUND_V136_PACK to the validation pack");
     let data = fs::read(path).unwrap();
     let mut bytes = PackBytes::with_capacity(data.len());
     bytes.extend_from_slice(&data);
+    bytes
+}
+
+#[test]
+#[ignore = "requires the frozen V136 pack"]
+fn waiver_roundtrip_rejects_flag_changes_even_with_a_new_checksum() {
+    fn resign(bytes: &mut [u8]) {
+        let (payload, checksum) = bytes.split_at_mut(bytes.len() - CHECKSUM_BYTES);
+        checksum.copy_from_slice(&Sha256::digest(payload));
+    }
+
+    let bytes = validation_pack();
+    let pack = read_pack(&bytes).unwrap();
+    let mut origin = MatchOrigin {
+        decks: [deck(), deck()],
+        first: None,
+        random: CheckpointRandom::Seed(2),
+        mulligans: [vec![2, 0], vec![1]],
+    };
+    let policy = LegalityPolicy::AllowBanned;
+    let mut clean = origin.start(&pack).unwrap();
+    clean.advance().unwrap();
+    let mut standard = save(&pack, &clean, &origin, &[]).unwrap();
+    assert_eq!(
+        standard,
+        save_with_policy(&pack, &clean, &origin, &[], policy).unwrap()
+    );
+    let version = MAGIC.len();
+    let flag = version + size_of::<u16>();
+    assert_eq!(&standard[version..flag], &[1, 0]);
+    standard[version..flag].copy_from_slice(&WAIVED_VERSION.to_le_bytes());
+    standard.insert(flag, BANLIST_WAIVED);
+    resign(&mut standard);
+    assert!(matches!(
+        restore(&pack, &standard),
+        Err(CheckpointError::Format("waiver without banned card"))
+    ));
+
+    for deck in &mut origin.decks {
+        deck.sections.get_mut("battlefields").unwrap()[0].card_id = "riftbound:star-spring".into();
+    }
+    origin.decks[1].sections.get_mut("battlefields").unwrap()[1].card_id =
+        "riftbound:emperor-s-dais".into();
+    assert_eq!(
+        origin.banned_cards(&pack),
+        ["riftbound:emperor-s-dais", "riftbound:star-spring"]
+    );
+    assert!(origin.start(&pack).is_err());
+    let mut session = origin.start_with_policy(&pack, policy).unwrap();
+    session.advance().unwrap();
+    assert!(save(&pack, &session, &origin, &[]).is_err());
+    let mut saved = save_with_policy(&pack, &session, &origin, &[], policy).unwrap();
+    assert_eq!(&saved[version..=flag], &[2, 0, 1]);
+    let restored = restore(&pack, &saved).unwrap();
+    assert_eq!(
+        saved,
+        save_with_policy(&pack, &restored, &origin, &[], policy).unwrap()
+    );
+
+    saved[flag] = 0;
+    resign(&mut saved);
+    assert!(matches!(
+        restore(&pack, &saved),
+        Err(CheckpointError::Format("banlist_waived flag"))
+    ));
+    // A syntactically valid v1 header has to pass strict construction again.
+    saved[version..flag].copy_from_slice(&STANDARD_VERSION.to_le_bytes());
+    saved.remove(flag);
+    resign(&mut saved);
+    assert!(matches!(
+        restore(&pack, &saved),
+        Err(CheckpointError::Engine(_))
+    ));
+}
+
+#[test]
+#[ignore = "requires the frozen tournament validation pack"]
+fn tournament_pending_requests_restore_with_the_same_observation_and_resume() {
+    let bytes = validation_pack();
     let pack = read_pack(&bytes).unwrap();
     let origin = MatchOrigin {
         decks: [tournament_deck(BUDAPEST_04), tournament_deck(BUDAPEST_05)],

@@ -6,7 +6,7 @@ use tcg_core::{
     CardDefId,
     deck_validator::{
         ArchivedConstraint, ConstraintContext, ConstraintDecision, DeckValidator, DeckViolation,
-        ResolvedDeck, ResolvedDeckEntry,
+        LegalityPolicy, ResolvedDeck, ResolvedDeckEntry,
     },
 };
 use tcg_pack::{
@@ -30,8 +30,26 @@ pub fn validate_constructed(
     pack: &PackView<'_>,
     deck: &DeckSpec,
 ) -> Result<ResolvedDeck, Vec<DeckViolation>> {
-    let validator = constructed_validator(pack).map_err(|error| vec![error])?;
+    validate_constructed_with_policy(pack, deck, LegalityPolicy::Standard)
+}
+
+/// For offline replays, waive only the banlist and enforce every other constructed rule.
+pub fn validate_constructed_with_policy(
+    pack: &PackView<'_>,
+    deck: &DeckSpec,
+    policy: LegalityPolicy,
+) -> Result<ResolvedDeck, Vec<DeckViolation>> {
+    let validator = constructed_validator_with_policy(pack, policy).map_err(|error| vec![error])?;
     validate_constructed_with(&validator, deck)
+}
+
+pub(crate) fn constructed_validator_with_policy<'a>(
+    pack: &PackView<'a>,
+    policy: LegalityPolicy,
+) -> Result<DeckValidator<'a>, DeckViolation> {
+    // V136 stores per-card limits but no format-wide default. The same name
+    // can occupy at most three slots across main, chosen champion and sideboard.
+    Ok(constructed_validator(pack)?.with_policy(policy, 3))
 }
 
 pub(crate) fn constructed_validator<'a>(

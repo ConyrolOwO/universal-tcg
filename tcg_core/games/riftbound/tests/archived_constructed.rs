@@ -1,8 +1,14 @@
 use serde_json::Value;
 use std::{env, error::Error, fs, path::PathBuf};
-use tcg_core::deck_validator::{DeckValidator, DeckViolation};
-use tcg_pack::{DeckEntry, DeckSpec, LegalityStatus, read_pack};
-use tcg_riftbound::deck::validate_constructed;
+use tcg_core::{
+    deck_validator::{DeckValidator, DeckViolation, LegalityPolicy},
+    random::ScriptedRng,
+};
+use tcg_pack::{DeckEntry, DeckSpec, LegalityStatus, PackView, read_pack};
+use tcg_riftbound::{
+    deck::{validate_constructed, validate_constructed_with_policy},
+    setup::{Opening, OpeningError, PreparedOpening},
+};
 
 fn replace(deck: &mut DeckSpec, section: &str, count: u8, card_id: &str) {
     let lines = deck.sections.get_mut(section).unwrap();
@@ -22,6 +28,62 @@ fn replace(deck: &mut DeckSpec, section: &str, count: u8, card_id: &str) {
         count,
         preferred_printing_id: None,
     });
+}
+
+fn check_banlist_waiver(pack: &PackView<'_>, ornn: &DeckSpec) {
+    let policy = LegalityPolicy::AllowBanned;
+    let mut waived = ornn.clone();
+    let banned = "riftbound:zhonya-s-hourglass";
+    replace(&mut waived, "main", 3, banned);
+    let decks = [ornn, &waived];
+    assert!(matches!(
+        PreparedOpening::new(pack, decks),
+        Err(OpeningError::IllegalDeck { .. })
+    ));
+    assert!(matches!(
+        Opening::new(pack, decks, None, ScriptedRng::new(&[])),
+        Err(OpeningError::IllegalDeck { .. })
+    ));
+    PreparedOpening::new_with_policy(pack, decks, policy).unwrap();
+    let validate = |deck: &DeckSpec| validate_constructed_with_policy(pack, deck, policy);
+    validate(&waived).unwrap();
+
+    // The chosen champion consumes one of the forty slots in V136.
+    let mut short = waived.clone();
+    let main = short.sections.get_mut("main").unwrap();
+    main.last_mut().unwrap().count -= 1;
+    assert!(matches!(
+        validate(&short).unwrap_err().as_slice(),
+        [DeckViolation::SectionCount { section, count: 38, min: 39, .. }] if section == "main"
+    ));
+    let mut missing = waived.clone();
+    missing.sections.remove("legend");
+    assert!(matches!(
+        validate(&missing).unwrap_err().as_slice(),
+        [DeckViolation::SectionCount { section, count: 0, .. }] if section == "legend"
+    ));
+    let mut excess = waived.clone();
+    replace(&mut excess, "sideboard", 1, banned);
+    assert!(matches!(
+        validate(&excess).unwrap_err().as_slice(),
+        [DeckViolation::CopyLimitExceeded {
+            count: 4,
+            limit: 3,
+            ..
+        }]
+    ));
+    for (section, card, expected) in [
+        ("runes", "riftbound:fury-rune", "domains"),
+        ("chosen_champion", "riftbound:irelia-fervent", "champion"),
+        ("main", "riftbound:lilting-lullaby", "signature_identity"),
+    ] {
+        let mut invalid = waived.clone();
+        replace(&mut invalid, section, 1, card);
+        assert!(matches!(
+            validate(&invalid).unwrap_err().as_slice(),
+            [DeckViolation::ConstraintViolation { code, .. }] if code == expected
+        ));
+    }
 }
 
 #[test]
@@ -79,6 +141,7 @@ fn frozen_tournament_constructed_rules() -> Result<(), Box<dyn Error>> {
     }
     assert!(!failed);
     let (_, ornn) = decks.iter().find(|(id, _)| id == "budapest-ornn").unwrap();
+    check_banlist_waiver(&pack, ornn);
     assert!(matches!(
         DeckValidator::new(&pack)
             .unwrap()

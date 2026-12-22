@@ -6,7 +6,7 @@ use tcg_core::{
     CardDefId, EntityId, EntityRef, EntityState, IncarnationChange, Location, SeatId, SeatMask,
     WorldError, WorldState, ZoneId, ZoneSpec,
     choice::ChoiceSchema,
-    deck_validator::{DeckViolation, ResolvedDeck},
+    deck_validator::{DeckViolation, LegalityPolicy, ResolvedDeck},
     observation::{
         ActionSpec, Ballot, CandidateAction, ObservationCache, ObservationError, ObservationView,
         ObservedCard, OpaqueHandle,
@@ -16,7 +16,7 @@ use tcg_core::{
 use tcg_pack::{ArchivedGamePack, DeckSpec, PackView};
 
 use crate::{
-    deck::{constructed_validator, validate_constructed_with},
+    deck::{constructed_validator_with_policy, validate_constructed_with},
     pack_symbol,
 };
 
@@ -361,9 +361,20 @@ pub struct PreparedOpening<'pack> {
 impl<'pack> PreparedOpening<'pack> {
     /// Preserve the incoming order of entries and copies in each dealt section.
     pub fn new(pack: &PackView<'pack>, decks: [&DeckSpec; 2]) -> Result<Self, OpeningError> {
-        let validator = constructed_validator(pack).map_err(|error| OpeningError::IllegalDeck {
-            seat: A,
-            violations: vec![error],
+        Self::new_with_policy(pack, decks, LegalityPolicy::Standard)
+    }
+
+    /// Apply the same explicit construction policy to both seats before dealing.
+    pub fn new_with_policy(
+        pack: &PackView<'pack>,
+        decks: [&DeckSpec; 2],
+        policy: LegalityPolicy,
+    ) -> Result<Self, OpeningError> {
+        let validator = constructed_validator_with_policy(pack, policy).map_err(|error| {
+            OpeningError::IllegalDeck {
+                seat: A,
+                violations: vec![error],
+            }
         })?;
         let validate = |seat, deck| {
             validate_constructed_with(&validator, deck)
