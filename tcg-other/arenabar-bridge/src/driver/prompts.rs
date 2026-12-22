@@ -9,14 +9,14 @@ use tcg_riftbound::{
 const ORDER_TRIGGER: u16 = 0x341;
 const DECLINE_INSTRUCTED_UNIT: u16 = 0x2b2;
 
-struct Prompt<'a> {
-    command: &'a Value,
-    frame: &'a Value,
-    span: &'a [Value],
+pub(super) struct Prompt<'a> {
+    pub(super) command: &'a Value,
+    pub(super) frame: &'a Value,
+    pub(super) span: &'a [Value],
 }
 
 impl<'a> Prompt<'a> {
-    fn read(c: &Intent, r: &'a Value, t: &'a Value) -> Option<Self> {
+    pub(super) fn read(c: &Intent, r: &'a Value, t: &'a Value) -> Option<Self> {
         let command = &t["commands"][c.source.command_index];
         let frame_id = command["payload"]["frameId"].as_str()?;
         let [first, last] = c.source.source_event_seq_range;
@@ -31,7 +31,7 @@ impl<'a> Prompt<'a> {
         })
     }
 
-    fn event(&self, kind: &str) -> Option<&Value> {
+    pub(super) fn event(&self, kind: &str) -> Option<&'a Value> {
         let mut matching = self
             .span
             .iter()
@@ -163,7 +163,7 @@ impl<'a> Prompt<'a> {
     }
 }
 
-fn card_is(s: &RiftboundSession<'_, TapeRng>, id: u16, slug: &str) -> bool {
+pub(super) fn card_is(s: &RiftboundSession<'_, TapeRng>, id: u16, slug: &str) -> bool {
     let duel = s.duel();
     let pack = duel.pack();
     duel.world()

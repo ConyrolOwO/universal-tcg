@@ -1,7 +1,7 @@
 card: riftbound:ezreal-prodigy
 play:
   default:
-    origin_zones: [hand]
+    origin_zones: [hand, champion]
     timing: {kind: inherit}
     cost_override: {kind: base}
     duration: {kind: static}

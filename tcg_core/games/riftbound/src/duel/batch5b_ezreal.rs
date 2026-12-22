@@ -335,3 +335,56 @@ fn named_tag_is_public_resets_on_replay_and_gear_never_counts_as_a_unit_ability(
         assert!(!game.facts.named_tags.contains_key(&entered));
     }
 }
+
+#[test]
+#[ignore = "requires the V136 candidate at TCG_RIFTBOUND_V136_PACK"]
+fn rb_ours_007_ezreal_can_be_played_from_the_champion_zone_or_hand() {
+    use sha2::{Digest, Sha256};
+    let bytes = candidate_archive();
+    let pack = read_pack(&bytes).unwrap();
+    let historical = matches!(
+        format!("{:x}", Sha256::digest(&bytes[..])).as_str(),
+        "8f59d925655fdef79ba48efbac7a568d3abad360273e3655dff6ab53fd2636d3"
+            | "e0c68a1d63a4d1262b54bf38b156037392967efa8746250c9f7412f74014744e"
+            | "588ca7dbbe3fa487b72980bb571ee3b38947127dbc535befb314b9b9e7518950"
+    );
+    let mut game = fixture(&pack);
+    let champion = zone(&game, SeatZone::Champion);
+    let chosen = game.world().members(champion).unwrap()[0];
+    let hand = put(&mut game, "ezreal-prodigy", A, SeatZone::Hand);
+    assert_eq!(
+        game.world().entity(chosen).unwrap().definition,
+        game.world().entity(hand.entity).unwrap().definition
+    );
+    let base = zone(&game, SeatZone::Base);
+    let mut session = Session::new(game);
+    let request = next(&mut session);
+    let view = session.observe(A).unwrap();
+    let options = view.candidates().unwrap();
+    let play = |entity| {
+        options.iter().position(|c| {
+            c.kind == PriorityActionKind::PlayUnit as u16
+                && c.aux == u16::from(base.0)
+                && c.subject
+                    .and_then(|h| session.duel().visible_choice_entity(A, h))
+                    .is_some_and(|r| r.entity == entity)
+        })
+    };
+    assert!(play(hand.entity).is_some());
+    assert_eq!(play(chosen).is_some(), !historical);
+    if let Some(index) = play(chosen) {
+        session
+            .submit(A, request.request, &SessionInput::Option(index as u16))
+            .unwrap();
+        next(&mut session);
+        assert!(
+            session
+                .duel()
+                .world()
+                .members(base)
+                .unwrap()
+                .contains(&chosen)
+        );
+        assert!(session.duel().world().members(champion).unwrap().is_empty());
+    }
+}

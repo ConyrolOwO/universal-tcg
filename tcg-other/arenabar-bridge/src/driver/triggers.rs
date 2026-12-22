@@ -2,6 +2,77 @@
 use super::*;
 use tcg_riftbound::setup::SeatZone;
 
+pub(super) mod optional;
+pub(super) mod placement;
+
+pub(super) fn early_cost(c: &Intent, r: &Value, t: &Value) -> bool {
+    optional::paid_first(c, r, t).is_some()
+}
+
+// CR 383.3.b、条目 42113。仅定案模式，不得在开放反应前支付模式内的摸牌费用。
+pub(super) fn early_draw_cost(c: &Intent, r: &Value, t: &Value) -> bool {
+    c.kind() == "confirmPromptChoice"
+        && c.token_choice == Some(false)
+        && prompts::Prompt::read(c, r, t).is_some_and(|p| draw_receipt(&p).is_some())
+}
+
+fn draw_receipt(prompt: &prompts::Prompt<'_>) -> Option<()> {
+    let actor = prompt.command["issuedBy"].as_str()?;
+    let payload = &prompt.command["payload"];
+    let source = payload["cardInstanceId"].as_str()?;
+    let data = &prompt.frame["data"];
+    let item = &data["resume"]["resolutionScope"]["lifecycle"]["item"];
+    let confirmed = prompt.event("promptChoiceConfirmed")?;
+    let spent = prompt.event("cardDestroyed")?;
+    let gain = prompt.event("energyGained")?;
+    let cost = prompt.event("costPaid")?;
+    let [payment] = cost["autoGainCards"].as_array()?.as_slice() else {
+        return None;
+    };
+    let index = |kind: &str| prompt.span.iter().position(|z| z["type"] == kind);
+    (prompt.frame["kind"] == "prompt"
+        && prompt.frame["promptKind"] == "promptChoice"
+        && data["playerId"] == actor
+        && data["cardInstanceId"] == source
+        && data["resume"]["sourceCardId"] == source
+        && item["itemId"].is_string()
+        && item["chainId"].is_string()
+        && payload["selectedOptionId"] == "draw"
+        && confirmed["selectedOptionId"] == "draw"
+        && confirmed["playerId"] == actor
+        && confirmed["cardInstanceId"] == source
+        && spent["controllerIdAtDestroy"] == actor
+        && spent["isIndicator"] == true
+        && payment.is_string()
+        && spent["cardInstanceId"] == *payment
+        && gain["playerId"] == actor
+        && gain["colored"]["universal"] == 1
+        && gain["generic"] == 0
+        && cost["playerId"] == actor
+        && cost["cardInstanceId"] == source
+        && index("promptChoiceConfirmed")? < index("cardDestroyed")?
+        && index("cardDestroyed")? < index("energyGained")?
+        && index("energyGained")? < index("costPaid")?
+        && !prompt.span.iter().any(|e| {
+            e["type"] == "resolutionItemResolving" || e["commandId"] != prompt.command["commandId"]
+        })
+        && prompt
+            .span
+            .windows(2)
+            .skip(index("costPaid")? + 1)
+            .any(|pair| {
+                let a = &pair[0]["payload"];
+                let b = &pair[1]["payload"];
+                pair[0]["type"] == "resolutionItemConfirmed"
+                    && pair[1]["type"] == "reactionWindowEntryAdded"
+                    && a["chainId"] == item["chainId"]
+                    && a["itemId"] == item["itemId"]
+                    && b["sourcePlayer"] == actor
+                    && b["sourceCardId"] == source
+            }))
+    .then_some(())
+}
+
 pub(super) struct Evidence<'a> {
     pub(super) command: &'a Value,
     pub(super) before: &'a [Value],
@@ -179,6 +250,7 @@ impl Order {
 
     pub(super) fn choose(
         &mut self,
+        session: &RiftboundSession<'_, TapeRng>,
         offer: &Offer,
         cursor: &mut Cursor,
         steps: &[Intent],
@@ -192,12 +264,24 @@ impl Order {
         if cmd.kind() != "confirmOrder" || cmd.seat != offer.actor {
             return None;
         }
+        let evidence = Evidence::new(cmd, r, t)?;
         if first {
-            Evidence::new(cmd, r, t)?.confirmed_order(cmd.order.len())?;
+            evidence.confirmed_order(cmd.order.len())?;
             self.remaining = cmd.order.iter().copied().collect::<Option<_>>()?;
             self.source = source;
         }
-        let choice = self.next(offer)?;
+        let choice = if offer.options.iter().any(|c| c.subject.is_none()) {
+            self.next(&placement::departed(session, offer, &evidence)?)?
+        } else if let [a, b] = self.remaining.as_slice()
+            && first
+            && a == b
+        {
+            let choice = placement::holds(session, offer, &evidence, *a, r)?;
+            self.remaining.clear();
+            choice
+        } else {
+            self.next(offer)?
+        };
         if first {
             cursor.next();
         }
@@ -349,6 +433,33 @@ pub(super) fn choose(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn draw_branch_requires_an_actual_early_payment_for_the_announced_item() {
+        let command = json!({"commandId":"q","issuedBy":"p","payload":{"cardInstanceId":"a","selectedOptionId":"draw"}});
+        let frame = json!({"kind":"prompt","promptKind":"promptChoice","data":{"playerId":"p","cardInstanceId":"a","resume":{"sourceCardId":"a","resolutionScope":{"lifecycle":{"item":{"itemId":"i","chainId":"c"}}}}}});
+        let mut span = [
+            json!({"commandId":"q","type":"promptChoiceConfirmed","payload":{"selectedOptionId":"draw","cardInstanceId":"a","playerId":"p"}}),
+            json!({"commandId":"q","type":"cardDestroyed","payload":{"controllerIdAtDestroy":"p","cardInstanceId":"g","isIndicator":true}}),
+            json!({"commandId":"q","type":"energyGained","payload":{"playerId":"p","colored":{"universal":1},"generic":0}}),
+            json!({"commandId":"q","type":"costPaid","payload":{"playerId":"p","cardInstanceId":"a","autoGainCards":["g"]}}),
+            json!({"commandId":"q","type":"resolutionItemConfirmed","payload":{"itemId":"i","chainId":"c"}}),
+            json!({"commandId":"q","type":"reactionWindowEntryAdded","payload":{"sourcePlayer":"p","sourceCardId":"a"}}),
+        ];
+        let check = |span: &[Value]| {
+            draw_receipt(&prompts::Prompt {
+                command: &command,
+                frame: &frame,
+                span,
+            })
+        };
+        assert_eq!(check(&span), Some(()));
+        span.swap(3, 5);
+        assert_eq!(check(&span), None);
+        span.swap(3, 5);
+        span[3]["payload"]["autoGainCards"] = json!(["other"]);
+        assert_eq!(check(&span), None);
+    }
 
     fn order_offer(subjects: &[u16]) -> Offer {
         Offer {

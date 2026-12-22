@@ -898,6 +898,8 @@ impl<'a> DuelObservation<'a> {
 /// Immutable verified rules reused by matches of a frozen pack.
 pub struct DuelRules<'p> {
     pub(super) explicit_deflect: bool,
+    // Only archived journals may use the former eager Hold projection.
+    legacy_scoring: bool,
     pack_sha256: [u8; 32],
     zones: Zones,
     events: std::collections::BTreeMap<&'p str, EventKind>,
@@ -1011,6 +1013,7 @@ impl<'p> DuelRules<'p> {
         }
         Ok(Arc::new(Self {
             explicit_deflect: false,
+            legacy_scoring: false,
             pack_sha256: pack.header.content_sha256,
             zones,
             events,
@@ -3071,13 +3074,24 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         }
         let uncontrolled = matches!(score.kind, UnitScoringKind::Conquer)
             && self.uncontrolled_conquest == Some(score.site);
-        let activate_conquer = score.kind == UnitScoringKind::Hold
-            && self.battlefield_sources().any(|site| {
-                site.site == score.site
-                    && self
-                        .view()
-                        .scoring_rule(score.actor, site.card, "hold_activates_conquer")
-            });
+        let arena = self.battlefield_sources().find(|site| {
+            score.kind == UnitScoringKind::Hold
+                && site.site == score.site
+                && self
+                    .view()
+                    .scoring_rule(score.actor, site.card, "hold_activates_conquer")
+        });
+        if !self.rules.legacy_scoring
+            && let Some(site) = arena
+            && let Some(kind) = self.event_kind(site_event)
+        {
+            self.pending_triggers
+                .push(CapturedTrigger::from_conquer_activation(
+                    kind,
+                    site,
+                    score.actor,
+                ));
+        }
         if let Some(kind) = self.event_kind(unit_event) {
             let unit = pack_symbol(self.pack, "card_type", "unit")
                 .ok_or(MatchError::MissingSymbol("unit"))?;
@@ -3099,7 +3113,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                         UnitScoringKind::Conquer => "hold",
                         UnitScoringKind::Hold => "conquer",
                     };
-                    if activate_conquer
+                    if (self.rules.legacy_scoring && arena.is_some())
                         || self.rules.triggers.mirrors_score(&self.view(), object)?
                     {
                         let hidden = (score.kind == UnitScoringKind::Conquer
@@ -3197,6 +3211,51 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         self.capture_local_field("battlefield_score", score.actor, score.site)?;
         for capture in &mut self.pending_triggers[first..] {
             capture.group_score(score.kind, score.site);
+        }
+        Ok(())
+    }
+
+    // CR 383.4.g.1–2. At resolution, activate the conquer effects of units
+    // still here. The named condition alone is satisfied. No score, actual
+    // conquest, battlefield trigger or additional-conquest multiplier occurs.
+    fn activate_local_conquer(&mut self, site: ZoneId) -> Result<()> {
+        let Some(kind) = self.event_kind("conquer") else {
+            return Ok(());
+        };
+        let unit =
+            pack_symbol(self.pack, "card_type", "unit").ok_or(MatchError::MissingSymbol("unit"))?;
+        let first = self.pending_triggers.len();
+        for object in self.zone_members(site).unwrap_or_default() {
+            let Some(actor) = self.controller(object) else {
+                continue;
+            };
+            if self.has_card_type(object, unit) != Some(true) {
+                continue;
+            }
+            let mut event = self.caused_board_event(kind, actor, Some(object), Some(object));
+            event.payload.to = Some(site);
+            let captures = self.rules.triggers.capture_filtered(
+                &self.entry.world,
+                &self.view(),
+                &event,
+                self.turn.active(),
+                |_, _| 0,
+                |source| source == object || self.attachment_live(source, object),
+            )?;
+            self.append_trigger_captures(captures)?;
+            // Hunt is itself both a Conquer and a Hold effect (CR 823.1.b).
+            self.capture_hunt(
+                kind,
+                BattlefieldScore {
+                    actor,
+                    site,
+                    kind: UnitScoringKind::Conquer,
+                },
+                object,
+            )?;
+        }
+        for capture in &mut self.pending_triggers[first..] {
+            capture.group_score(UnitScoringKind::Conquer, site);
         }
         Ok(())
     }
@@ -3963,6 +4022,11 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 })
             }
             Item::Trigger { prepared, .. } => {
+                if let Some(site) = prepared.capture.conquer_activation() {
+                    self.turn.priority_mut().begin_resolution(id)?;
+                    self.activate_local_conquer(site)?;
+                    return self.finish_spell(id);
+                }
                 if let Some(hunt) = prepared.capture.hunt() {
                     self.turn.priority_mut().begin_resolution(id)?;
                     let origin = Origin {

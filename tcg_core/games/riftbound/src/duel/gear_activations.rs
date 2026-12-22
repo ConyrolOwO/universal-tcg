@@ -34,7 +34,7 @@ const RECYCLE_TRASH: u16 = 0x36;
 const DISCARD_HAND: u16 = 0x3c;
 const DESTROY_UNIT: u16 = 0x3d;
 const BANISH_SOURCE: u16 = 0x3e;
-const EXHAUST_HOST: u16 = 0x37;
+const EXHAUST_UNIT: u16 = 0x37;
 const SELF_DISEMPOWER: u16 = 0x38;
 const SELF_DESTROY: u16 = 0x3a;
 const EXHAUST_DONOR: u16 = 0x3b;
@@ -175,7 +175,16 @@ pub(super) struct ActivationPrice {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum EquipPrice {
     Power,
-    Exhaust,
+    Exhaust(EntityRef),
+}
+
+impl EquipPrice {
+    fn payer(self) -> Option<EntityRef> {
+        match self {
+            Self::Power => None,
+            Self::Exhaust(unit) => Some(unit),
+        }
+    }
 }
 
 struct ActivationPlan {
@@ -862,7 +871,7 @@ fn target_priced(profile: &Profile<'_>) -> bool {
         })
 }
 
-fn pays_by_exhausting_host(spec: &ActivationSpecRef<'_>) -> bool {
+fn offers_exhaust_price(spec: &ActivationSpecRef<'_>) -> bool {
     spec.cost.stages[0].payments.iter().any(|payment| {
         matches!(
             payment,
@@ -1332,7 +1341,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let mut power = None;
         let mut exhaust = None;
         let mut disempower = None;
-        let mut exhaust_host = None;
+        let mut exhaust_unit = None;
         let mut card_cost = None;
         let mut experience = None;
         for payment in &spec.cost.stages[0].payments {
@@ -1440,16 +1449,17 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     candidates,
                     count: [0, 1],
                     bind: Some(bind),
-                } if exhaust_host.is_none() => {
-                    let selected = if election.equipment == Some(EquipPrice::Exhaust) {
-                        let Some(host) = election.host else {
-                            return Ok(None);
-                        };
-                        if !eval.filter(candidates.index, host).map_err(VmError::from)? {
+                } if exhaust_unit.is_none() => {
+                    let selected = if let Some(EquipPrice::Exhaust(unit)) = election.equipment {
+                        // RB-OURS-005. The printed cost selects its own object. Signed
+                        // historical filters still require the previously bound host.
+                        if election.host.is_none()
+                            || !eval.filter(candidates.index, unit).map_err(VmError::from)?
+                        {
                             return Ok(None);
                         }
-                        exhaust_host = Some((candidates.index, host));
-                        vec![host]
+                        exhaust_unit = Some((candidates.index, unit));
+                        vec![unit]
                     } else {
                         Vec::new()
                     };
@@ -1683,16 +1693,20 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .find(|(price, _)| election.discounted.is_none_or(|elected| elected == *price));
         let mut costs = if let Some((_, costs)) = quoted {
             costs
-        } else if election.host.is_none() && pays_by_exhausting_host(spec) {
+        } else if election.host.is_none() && offers_exhaust_price(spec) {
             let Some(hosts) = spec.targets.first() else {
                 return Ok(None);
             };
             let mut legal_exhaust = false;
-            for host in board.entities() {
-                if hosts
+            'hosts: for host in board.entities() {
+                if !hosts
                     .matches_announcement(&eval, host)
                     .map_err(VmError::from)?
-                    && self
+                {
+                    continue;
+                }
+                for payer in self.ready_equip_payers(actor) {
+                    if self
                         .gear_activation_plan(
                             board,
                             actor,
@@ -1700,14 +1714,15 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                             profile,
                             ActivationElection {
                                 host: Some(host),
-                                equipment: Some(EquipPrice::Exhaust),
+                                equipment: Some(EquipPrice::Exhaust(payer)),
                                 ..election
                             },
                         )?
                         .is_some()
-                {
-                    legal_exhaust = true;
-                    break;
+                    {
+                        legal_exhaust = true;
+                        break 'hosts;
+                    }
                 }
             }
             if !legal_exhaust {
@@ -1733,9 +1748,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 },
             });
         }
-        if let Some((filter, host)) = exhaust_host {
+        if let Some((filter, host)) = exhaust_unit {
             costs.stages[0].push(Payment::Objects {
-                action: EXHAUST_HOST,
+                action: EXHAUST_UNIT,
                 selection: TargetSelection {
                     spec: TargetSpec {
                         count: [1, 1],
@@ -2090,7 +2105,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             }
             return Ok(Some(payable));
         }
-        if !pays_by_exhausting_host(&profile.spec) {
+        if !offers_exhaust_price(&profile.spec) {
             return Ok(Some(candidates));
         }
         let mut payable = Vec::new();
@@ -2198,6 +2213,21 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         Ok(0)
     }
 
+    fn ready_equip_payers(&self, actor: SeatId) -> impl Iterator<Item = EntityRef> + '_ {
+        self.world().entities().filter_map(move |(entity, state)| {
+            let unit = EntityRef {
+                entity,
+                incarnation: state.incarnation,
+            };
+            (state.orientation == READY
+                && self.controller(unit) == Some(actor)
+                && self
+                    .entity_zone(unit)
+                    .is_some_and(|zone| self.is_board_zone(zone)))
+            .then_some(unit)
+        })
+    }
+
     pub(super) fn equip_prices(
         &self,
         choice: GearActivationOption,
@@ -2211,12 +2241,15 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .iter()
             .find(|profile| profile.slot == choice.slot)
             .ok_or(BallotError::StaleRequest)?;
-        if !pays_by_exhausting_host(&profile.spec) {
+        if !offers_exhaust_price(&profile.spec) {
             return Ok(None);
         }
         let board = self.view();
         let mut choices = Vec::new();
-        for equipment in [EquipPrice::Power, EquipPrice::Exhaust] {
+        for equipment in std::iter::once(EquipPrice::Power).chain(
+            self.ready_equip_payers(choice.actor)
+                .map(EquipPrice::Exhaust),
+        ) {
             if self
                 .gear_activation_plan(
                     &board,
@@ -2246,7 +2279,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .iter()
             .find(|profile| profile.slot == choice.slot)
             .ok_or(BallotError::StaleRequest)?;
-        Ok(pays_by_exhausting_host(&profile.spec))
+        Ok(offers_exhaust_price(&profile.spec))
     }
 
     pub(super) fn activate_gear(&mut self, choice: GearActivationOption) -> Result<ChainId> {
@@ -2358,9 +2391,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             || fresh.slot != choice.slot
             || fresh.actor != choice.actor
             || (fresh != choice
-                && equipment != Some(EquipPrice::Exhaust)
+                && !matches!(equipment, Some(EquipPrice::Exhaust(_)))
                 && !target_priced(profile))
-            || (pays_by_exhausting_host(&profile.spec) != equipment.is_some())
+            || (offers_exhaust_price(&profile.spec) != equipment.is_some())
         {
             return Err(BallotError::StaleRequest.into());
         }
@@ -2459,6 +2492,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             timing: request.grant.timing,
             runes: &self.rules.runes,
             target,
+            equip_payer: equipment.and_then(EquipPrice::payer),
             granted_targets: if pair { declared } else { &[] },
             card_cost: card_cost.as_ref(),
             donor,
@@ -2612,10 +2646,8 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             {
                 this.capture_orientation_change(choice.actor, choice.source)?;
             }
-            if equipment == Some(EquipPrice::Exhaust)
-                && let Some(host) = target
-            {
-                this.capture_orientation_change(choice.actor, host)?;
+            if let Some(EquipPrice::Exhaust(unit)) = equipment {
+                this.capture_orientation_change(choice.actor, unit)?;
             }
             this.capture_gear_activation(choice.actor, choice.source)?;
             Ok(())
@@ -2656,6 +2688,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             timing: request.grant.timing,
             runes: &self.rules.runes,
             target: None,
+            equip_payer: None,
             granted_targets: targets,
             card_cost: None,
             donor: None,
@@ -2712,7 +2745,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let Some(profile) = self.weaponmaster_profile(gear, actor, host)? else {
             return Ok(None);
         };
-        if pays_by_exhausting_host(&profile.spec) {
+        if offers_exhaust_price(&profile.spec) {
             let choice = GearActivationOption {
                 actor,
                 source: gear,
@@ -2749,7 +2782,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let Some(profile) = self.weaponmaster_profile(gear, actor, host)? else {
             return Ok(false);
         };
-        if pays_by_exhausting_host(&profile.spec) != alternative.is_some() {
+        if offers_exhaust_price(&profile.spec) != alternative.is_some() {
             return Err(BallotError::InvalidOption.into());
         }
         let election = ActivationElection {
@@ -2777,6 +2810,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             timing: request.grant.timing,
             runes: &self.rules.runes,
             target: Some(host),
+            equip_payer: alternative.and_then(EquipPrice::payer),
             granted_targets: &[],
             card_cost: card_cost.as_ref(),
             donor: None,
@@ -2790,8 +2824,8 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             &mut self.entry.rng,
         )
         .map_err(DeploymentError::from)?;
-        if alternative == Some(EquipPrice::Exhaust) {
-            self.capture_orientation_change(actor, host)?;
+        if let Some(EquipPrice::Exhaust(unit)) = alternative {
+            self.capture_orientation_change(actor, unit)?;
         }
         if card_cost
             .as_ref()
@@ -2809,6 +2843,7 @@ struct ActivationPayment<'a> {
     timing: u16,
     runes: &'a RuneRules,
     target: Option<EntityRef>,
+    equip_payer: Option<EntityRef>,
     granted_targets: &'a [EntityRef],
     card_cost: Option<&'a ActivationCardCost>,
     donor: Option<(u32, EntityRef)>,
@@ -2836,6 +2871,7 @@ impl PlayPolicy for ActivationPayment<'_> {
             && source == self.source
             && world.resolve_entity(target).is_some_and(|state| {
                 self.target == Some(target)
+                    || self.equip_payer == Some(target)
                     || self.granted_targets.contains(&target)
                     || self.donor == Some((filter, target))
                     || target == source && state.orientation == READY
@@ -2896,15 +2932,15 @@ impl PlayPolicy for ActivationPayment<'_> {
                 {
                     return context.set_orientation(donor, EXHAUSTED);
                 }
-                EXHAUST_HOST
-                    if let Some(host) = self.target
-                        && choices == [host]
+                EXHAUST_UNIT
+                    if let Some(unit) = self.equip_payer
+                        && choices == [unit]
                         && context
                             .world()
-                            .resolve_entity(host)
+                            .resolve_entity(unit)
                             .is_some_and(|state| state.orientation == READY) =>
                 {
-                    return context.set_orientation(host, EXHAUSTED);
+                    return context.set_orientation(unit, EXHAUSTED);
                 }
                 // The host commits the checked destroy through the board intent
                 // pipeline, including death replacements and LKI observers.

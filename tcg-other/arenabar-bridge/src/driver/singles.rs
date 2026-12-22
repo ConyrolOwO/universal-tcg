@@ -140,10 +140,77 @@ pub(super) fn folded(
         && end.player == other
 }
 
+// CR 468.2、468.5。亡语结算确认和征服可以同属一条源命令，核对实际获分席位和战场。
+pub(super) fn conquest(
+    prev: &Intent,
+    current: &Intent,
+    r: &Value,
+    t: &Value,
+    diff: &Value,
+) -> bool {
+    let Some(ev) = triggers::Evidence::new(current, r, t) else {
+        return false;
+    };
+    let Some((conquest, grant, end)) = ev
+        .event("battlefieldConquered")
+        .zip(ev.event("scoreGranted"))
+        .zip(ev.event("combatSettled"))
+        .map(|((a, b), c)| (a, b, c))
+    else {
+        return false;
+    };
+    let Some(actor) = r["initialSnapshot"]["playerOrder"]
+        .as_array()
+        .and_then(|players| players.iter().position(|p| p == &grant["playerId"]))
+    else {
+        return false;
+    };
+    let Some(site) = conquest["battlefieldId"].as_str() else {
+        return false;
+    };
+    current.i() == prev.i() + 1
+        && grant["battlefieldId"] == site
+        && end["battlefieldId"] == site
+        && conquest["playerId"] == grant["playerId"]
+        && end["newControllerId"] == grant["playerId"]
+        && grant["reason"] == "conquest"
+        && grant["points"] == 1
+        && ev
+            .events
+            .iter()
+            .all(|e| e["commandId"] == ev.command["commandId"] && e["type"] != "costPaid")
+        && single_conquest(diff, actor)
+}
+
+fn single_conquest(diff: &Value, actor: usize) -> bool {
+    let scores = &diff["scores"];
+    diff.as_object().is_some_and(|d| d.len() == 1)
+        && actor < 2
+        && scores["source"].as_array().is_some_and(|s| s.len() == 2)
+        && scores["kernel"].as_array().is_some_and(|s| s.len() == 2)
+        && scores["source"][1 - actor] == scores["kernel"][1 - actor]
+        && scores["source"][actor]
+            .as_u64()
+            .and_then(|n| n.checked_add(1))
+            .is_some_and(|after| scores["kernel"][actor] == after)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use tcg_core::EntityId;
+
+    #[test]
+    fn rb_bridge_027_conquest_receipt_rejects_other_seat_and_extra_changes() {
+        let mut delta = json!({"scores":{"kernel":[1,2],"source":[1,1]}});
+        assert!(single_conquest(&delta, 1));
+        assert!(!single_conquest(&delta, 0));
+        delta["scores"]["kernel"][1] = json!(3);
+        assert!(!single_conquest(&delta, 1));
+        delta["scores"]["kernel"][1] = json!(2);
+        delta["hands"] = json!({"source":[0,1],"kernel":[1,1]});
+        assert!(!single_conquest(&delta, 1));
+    }
 
     #[test]
     fn rb_bridge_016_requires_every_physical_opposing_hand_card_once() {

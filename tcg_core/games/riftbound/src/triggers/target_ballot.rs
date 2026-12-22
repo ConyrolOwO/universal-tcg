@@ -1,4 +1,4 @@
-//! Seat-local choices for an ordinary captured trigger with at most one required target.
+//! Seat-local target selection and Deflect finalization for captured triggers.
 
 use std::{fmt, num::NonZeroU32};
 
@@ -289,9 +289,9 @@ impl TriggerTargetBallot {
         })
     }
 
-    pub(crate) fn with_deflect(
-        &self,
-        request: NonZeroU32,
+    pub(crate) fn deflect(
+        request: TriggerTargetRequest,
+        capture: CapturedTrigger,
         announcement: Announcement,
         amount: u16,
         destination: Option<tcg_core::ZoneId>,
@@ -299,11 +299,8 @@ impl TriggerTargetBallot {
         use crate::triggers::zone_ballot::deflect::{DECLINE_LOCAL_DEFLECT, PAY_LOCAL_DEFLECT};
 
         Self {
-            request: TriggerTargetRequest {
-                request,
-                ..self.request
-            },
-            capture: self.capture.clone(),
+            request,
+            capture,
             stage: TriggerTargetStage::Deflect,
             actions: [PAY_LOCAL_DEFLECT, DECLINE_LOCAL_DEFLECT]
                 .map(|kind| ActionSpec {

@@ -100,6 +100,7 @@ enum CaptureBody {
     Archived,
     Reflexive { optional_fee: Option<(u32, u32)> },
     Hunt(crate::scoring::HuntTrigger),
+    ActivateConquer(ZoneId),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -148,15 +149,59 @@ impl CapturedTrigger {
         definition: CardDefId,
         hunt: crate::scoring::HuntTrigger,
     ) -> Self {
+        Self::score_trigger(
+            event,
+            definition,
+            hunt.origin,
+            hunt.dispatch.kind,
+            hunt.dispatch.site,
+            CaptureBody::Hunt(hunt),
+        )
+    }
+
+    pub(crate) fn from_conquer_activation(
+        event: EventKind,
+        site: crate::setup::SelectedBattlefield,
+        actor: SeatId,
+    ) -> Self {
+        Self::score_trigger(
+            event,
+            site.definition,
+            Origin {
+                actor,
+                source: site.card,
+                chain_item: None,
+            },
+            crate::scoring::UnitScoringKind::Hold,
+            site.site,
+            CaptureBody::ActivateConquer(site.site),
+        )
+    }
+
+    pub(crate) fn conquer_activation(&self) -> Option<ZoneId> {
+        match self.body {
+            CaptureBody::ActivateConquer(site) => Some(site),
+            _ => None,
+        }
+    }
+
+    fn score_trigger(
+        event: EventKind,
+        definition: CardDefId,
+        origin: Origin,
+        kind: crate::scoring::UnitScoringKind,
+        site: ZoneId,
+        body: CaptureBody,
+    ) -> Self {
         Self {
             event,
-            donor: hunt.origin.source,
+            donor: origin.source,
             text_instance: 0,
             modal_wave: None,
             extra_disarm: 0,
             donor_definition: definition,
-            origin: hunt.origin,
-            chooser: hunt.origin.actor,
+            origin,
+            chooser: origin.actor,
             slot: u32::MAX,
             captures: Vec::new(),
             scheduled_selection: None,
@@ -166,12 +211,9 @@ impl CapturedTrigger {
             payment_required: false,
             ordinal: 1,
             total: 1,
-            placement_event: Some(PlacementEvent::Score(
-                hunt.dispatch.kind,
-                hunt.dispatch.site,
-            )),
+            placement_event: Some(PlacementEvent::Score(kind, site)),
             completed_zone_lock: None,
-            body: CaptureBody::Hunt(hunt),
+            body,
         }
     }
 
@@ -1469,14 +1511,6 @@ pub(crate) fn matches_event_filter(
     {
         return Ok(false);
     }
-    if !subject_already_checked && let Some(predicate) = filter.subject {
-        let Some(subject) = payload.subject else {
-            return Ok(false);
-        };
-        if !context.filter(predicate.index, subject.object)? {
-            return Ok(false);
-        }
-    }
     for (expected, actual) in [(filter.from, payload.from), (filter.to, payload.to)] {
         if let Some(expected) = expected
             && actual != Some(context.zone(expected.index)?)
@@ -1501,6 +1535,15 @@ pub(crate) fn matches_event_filter(
             played.placement,
             played.facts,
         )? {
+            return Ok(false);
+        }
+    }
+    // CR 350.1、707–710。先匹配打出类型，只有单位才可按当前战力判断是否为强力单位。
+    if !subject_already_checked && let Some(predicate) = filter.subject {
+        let Some(subject) = payload.subject else {
+            return Ok(false);
+        };
+        if !context.filter(predicate.index, subject.object)? {
             return Ok(false);
         }
     }

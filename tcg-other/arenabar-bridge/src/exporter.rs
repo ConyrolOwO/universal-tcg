@@ -456,15 +456,18 @@ impl Batch {
         source["standard_clean"] = json!(standard_clean);
         source["with_banned_cards"] = json!(with_banned_cards);
         atomic(&pin, &serde_json::to_vec_pretty(&source)?)?;
-        let manifest = json!({"schema_version":2,"pack_sha256":assets.sha,"entries":rows.len(),"selected":selected,
+        let mut manifest = json!({"schema_version":2,"pack_sha256":assets.sha,"entries":rows.len(),"selected":selected,
             "allow_banned": self.allow_banned, "standard_clean":standard_clean,"with_banned_cards":with_banned_cards,
             "verified_steps":verified_steps,
-            "bridge_terminal_declines":terminal_declines,"processed":processed,"elapsed_seconds":elapsed,"games_per_second":processed as f64/elapsed,
+            "bridge_terminal_declines":terminal_declines,"processed":processed,
             "counts":totals,"by_outcome":outcomes,"top_failures":reasons,"banned_games_by_card":bans});
         atomic(
             &self.root.join("manifest.json"),
             &serde_json::to_vec_pretty(&manifest)?,
         )?;
+        // 计时仅随本次命令返回，确保两次完整导出可逐字节核验（含清单）。
+        manifest["elapsed_seconds"] = json!(elapsed);
+        manifest["games_per_second"] = json!(processed as f64 / elapsed);
         Ok(manifest)
     }
 }
