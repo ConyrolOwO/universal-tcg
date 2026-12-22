@@ -46,7 +46,7 @@ pub(in crate::driver) fn folded(
     source.is_some_and(|e| Some(e.entity.0) == cmd.card) && corroborate(&confirm, &pick).is_some()
 }
 
-fn optional_source(confirm: &Evidence<'_>, pick: &Evidence<'_>) -> Option<()> {
+pub(super) fn optional_source(confirm: &Evidence<'_>, pick: &Evidence<'_>) -> Option<()> {
     let actor = confirm.command["issuedBy"].as_str()?;
     let payload = &confirm.command["payload"];
     let card = payload["cardInstanceId"].as_str()?;

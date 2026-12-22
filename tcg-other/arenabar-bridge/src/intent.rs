@@ -6,6 +6,7 @@ use serde_json::Value;
 use std::collections::HashMap;
 use tcg_core::{EntityId, SeatId};
 use tcg_riftbound::{duel::RiftboundSession, setup::SeatZone};
+pub(crate) mod prediction;
 
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
 #[cfg_attr(test, derive(Default))]
@@ -18,6 +19,8 @@ pub struct Source {
 #[derive(Clone, Debug, Serialize)]
 #[cfg_attr(test, derive(Default))]
 pub struct Intent {
+    #[serde(skip)]
+    pub prediction: Option<prediction::Prediction>,
     pub source: Source,
     pub seat: u8,
     pub end_index: usize,
@@ -293,7 +296,9 @@ pub fn fold(
             gains.extend(list(&cost["autoGainCards"]).iter().map(entity));
             recycle.extend(list(&cost["reclaimedRuneIds"]).iter().map(entity));
         }
-        if kind == "chooseTargets"
+        // An optional extra cost can settle both the reserved Deflect rune
+        // and the printed cost in the same confirmation (e.g. Rampage).
+        if matches!(kind, "chooseTargets" | "confirmExtraCost")
             && span.iter().any(|e| {
                 e["type"] == "costPaid"
                     && e["payload"]["purpose"] == "spellShield"
@@ -527,7 +532,18 @@ pub fn fold(
         {
             targets[0] = chain_target(c, f, &events[..start], span).and_then(entity);
         }
+        let prediction = if p["orderedRemainingIds"].is_array() {
+            frame.and_then(|f| prediction::read(c, f, span, &events[end..], cards, entity))
+        } else {
+            None
+        };
+        if let Some(pred) = &prediction
+            && pred.recycled.len() > 1
+        {
+            reclaimed = pred.bottom.clone().unwrap_or_default();
+        }
         steps.push(Intent {
+            prediction,
             reveal: (matches!(kind, "chooseTargets" | "passReactionFocus") && targets.is_empty())
                 .then(|| {
                     span.iter()

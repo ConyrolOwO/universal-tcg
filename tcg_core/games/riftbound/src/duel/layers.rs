@@ -190,12 +190,20 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             return result;
         };
         let view = self.view();
+        use super::archived_packs::{BATCH10, MERGED_952, TOURNAMENT, WAVE_ONE, WAVE_TWO};
+        let include_static = !matches!(
+            self.rules.pack_sha256,
+            TOURNAMENT | BATCH10 | WAVE_ONE | WAVE_TWO | MERGED_952
+        );
         for site in self.battlefield_control() {
             for &id in self.world().members(site.site).into_iter().flatten() {
                 if let Some(unit) = self.world().bind_entity(id)
-                    && view
+                    // CR 137.3.a、810.1.c，条目 42089。贴附加值属于持续层，
+                    // 不必出现在额外关键词的计数中。仍保留复制文字的独立来源。
+                    && ((include_static && view.has_keyword(unit, keyword) == Some(true))
+                    || view
                         .extra_keyword_amount(unit, keyword)
-                        .is_some_and(|amount| amount > 0)
+                        .is_some_and(|amount| amount > 0))
                 {
                     result.push(unit);
                 }

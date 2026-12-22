@@ -10,6 +10,7 @@ pub(super) fn check(root: &Path) -> Result<()> {
         ("M00030", 112),
         ("M07471", 30),
         ("M03140", 35),
+        ("M10362", 28),
         ("M08591", 34),
         ("M02106", 14),
         ("M02779", 12),
@@ -21,7 +22,7 @@ pub(super) fn check(root: &Path) -> Result<()> {
     ] {
         passed(root, series, command)?;
     }
-    // 时点不符、同意后空目标、同一死亡事件的未区分重复来源均不可代选。
+    // 时点不符、同意后空目标均不可代选。
     for (series, command, reason) in [
         ("M12115", 26, "confirmOptional / TriggerTarget"),
         ("M00254", 65, "confirmOptional / TriggerFee"), // 早于后续的独立装备支付
@@ -29,7 +30,6 @@ pub(super) fn check(root: &Path) -> Result<()> {
         ("M02681", 63, "chooseTargets / TriggerTarget"),
         ("M07741", 9, "confirmOrder / TriggerOrder"),
         ("M00078", 22, "confirmOrder / TriggerOrder"),
-        ("M10362", 28, "confirmOrder / TriggerOrder"),
         ("M00983", 69, "confirmPromptChoice / TokenProducer"),
         ("M02454", 81, "confirmPromptChoice / TokenProducer"),
     ] {

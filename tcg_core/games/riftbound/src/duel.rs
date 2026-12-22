@@ -2,6 +2,7 @@
 
 mod action_observers;
 mod activation_receipts;
+mod archived_packs;
 mod battlefield_exchange;
 mod board_grants;
 mod board_resolution;
@@ -910,6 +911,8 @@ pub struct DuelRules<'p> {
     pub(super) explicit_deflect: bool,
     // Only archived journals may use the former eager Hold projection.
     legacy_scoring: bool,
+    // Authenticated pre-952 replay only. Never enabled when constructing a new game.
+    prior_merge_replay: bool,
     pack_sha256: [u8; 32],
     zones: Zones,
     events: std::collections::BTreeMap<&'p str, EventKind>,
@@ -1024,6 +1027,7 @@ impl<'p> DuelRules<'p> {
         Ok(Arc::new(Self {
             explicit_deflect: false,
             legacy_scoring: false,
+            prior_merge_replay: false,
             pack_sha256: pack.header.content_sha256,
             zones,
             events,
@@ -3416,8 +3420,10 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         self.require_no_pending_triggers()?;
         self.turn.finish_draw()?;
         // Both pools empty before any main-phase-start abilities add resources.
-        self.turn.empty_rune_pools(&mut self.resources)?;
-        self.clear_legend_resources()?;
+        if !self.rules.prior_merge_replay {
+            self.turn.empty_rune_pools(&mut self.resources)?;
+            self.clear_legend_resources()?;
+        }
         if let Some(kind) = self.event_kind("immediate_main_phase_start") {
             self.capture_delayed_event(&board_event(kind, self.turn.active(), None))?;
         }
@@ -5177,6 +5183,14 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let world = &self.entry.world;
         let view = self.view();
         let recycle = pack_symbol(self.pack, "zone", "deck") == Some(zone_kind);
+        // CR 186.1。回手作为费用时仍算一次完整移区，衍生物到手后立即消失。
+        // 保留历史包原有的手牌投影及移动轨迹。
+        use archived_packs::{BATCH10, MERGED_952, TOURNAMENT, WAVE_ONE, WAVE_TWO};
+        let return_to_hand = pack_symbol(self.pack, "zone", "hand") == Some(zone_kind)
+            && !matches!(
+                self.rules.pack_sha256,
+                TOURNAMENT | BATCH10 | WAVE_ONE | WAVE_TWO | MERGED_952
+            );
         let mut moves = targets
             .iter()
             .filter_map(|&card| {
@@ -5207,7 +5221,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     // Banish/replay effects perform their own printed-token cleanup.
                     let retire = before.is_some()
                         && (self.facts.is_copied_token(card)
-                            || (recycle && view.is_token(card) == Some(true)));
+                            || ((recycle || return_to_hand) && view.is_token(card) == Some(true)));
                     Ok((card, entity.owner, destination, before, retire))
                 })
             })
@@ -5227,7 +5241,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let mark = world.begin()?;
         let result = (|| {
             for &(card, owner, zone, before, retire) in &moves {
-                if retire {
+                if retire && !return_to_hand {
                     world.retire_entity(card)?;
                     continue;
                 }
@@ -5237,6 +5251,13 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     Location { zone, slot },
                     IncarnationChange::Advance,
                 )?;
+                if retire {
+                    let arrived = world
+                        .bind_entity(card.entity)
+                        .ok_or(WorldError::NoEntity(card.entity))?;
+                    world.retire_entity(arrived)?;
+                    continue;
+                }
                 world.set_controller(card.entity, owner)?;
                 if before.is_some() {
                     world.set_orientation(card.entity, READY)?;

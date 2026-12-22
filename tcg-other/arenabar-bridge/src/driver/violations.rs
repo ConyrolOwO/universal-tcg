@@ -135,6 +135,9 @@ pub(super) fn classify(
     r: &Value,
     t: &Value,
 ) -> Option<&'static str> {
+    if let Some(code) = triggers::violations::classify(cards, detail, offer, c, next, r, t) {
+        return Some(code);
+    }
     let ev = Evidence::new(c, r, t)?;
     if c.seat != offer.actor
         || ev
@@ -289,7 +292,14 @@ fn locked_target(ev: &Evidence<'_>, next: &Evidence<'_>, u: &Value) -> Option<()
     let targets = &ev.command["payload"]["targetIds"];
     let fee = &next.command["payload"]["targetIds"];
     let second = &next.target_frame()?["resume"];
-    let confirmed = next.event("resolutionItemConfirmed")?;
+    let mut matches = next
+        .events
+        .iter()
+        .filter(|e| e["type"] == "resolutionItemConfirmed" && same(&e["payload"], item));
+    let confirmed = &matches.next()?["payload"];
+    if matches.next().is_some() {
+        return None;
+    }
     let discard = next.event("cardsDiscarded")?;
     let tap = next.event("cardTapped")?;
     (u["sourceCard"]["id"] == source

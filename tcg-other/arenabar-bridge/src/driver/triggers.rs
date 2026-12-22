@@ -2,8 +2,10 @@
 use super::*;
 use tcg_riftbound::setup::SeatZone;
 
+pub(super) mod dragon;
 pub(super) mod optional;
 pub(super) mod placement;
+pub(super) mod violations;
 
 pub(super) fn early_cost(c: &Intent, r: &Value, t: &Value) -> bool {
     optional::paid_first(c, r, t).is_some()
@@ -13,7 +15,9 @@ pub(super) fn early_cost(c: &Intent, r: &Value, t: &Value) -> bool {
 pub(super) fn early_draw_cost(c: &Intent, r: &Value, t: &Value) -> bool {
     c.kind() == "confirmPromptChoice"
         && c.token_choice == Some(false)
-        && prompts::Prompt::read(c, r, t).is_some_and(|p| draw_receipt(&p).is_some())
+        && prompts::Prompt::read(c, r, t).is_some_and(|p| {
+            draw_receipt(&p).is_some() || w3_states::recycled_before_reaction(&p).is_some()
+        })
 }
 
 fn draw_receipt(prompt: &prompts::Prompt<'_>) -> Option<()> {
@@ -270,7 +274,14 @@ impl Order {
             self.remaining = cmd.order.iter().copied().collect::<Option<_>>()?;
             self.source = source;
         }
-        let choice = if offer.options.iter().any(|c| c.subject.is_none()) {
+        let choice = if first
+            && let [a, b] = self.remaining.as_slice()
+            && a == b
+            && let Some(choice) = placement::repeated(session, offer, &evidence, *a)
+        {
+            self.remaining.clear();
+            choice
+        } else if offer.options.iter().any(|c| c.subject.is_none()) {
             self.next(&placement::departed(session, offer, &evidence)?)?
         } else if let [a, b] = self.remaining.as_slice()
             && first

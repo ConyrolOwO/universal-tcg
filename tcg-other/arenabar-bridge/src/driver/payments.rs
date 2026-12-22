@@ -51,6 +51,9 @@ pub(super) fn shield(steps: &[Intent], pos: usize, r: &Value, t: &Value) -> Opti
         return None;
     }
     let (i, cast) = declaration(steps, pos)?;
+    if matches!(pos - i, 2 | 4) && repeated_deflect(&steps[i..], r, t).is_some() {
+        return Some(());
+    }
     let ev = Evidence::new(c, r, t)?;
     let f = ev.target_frame()?;
     let pending = &f["pendingCommandPayload"];
@@ -119,6 +122,150 @@ pub(super) fn shield(steps: &[Intent], pos: usize, r: &Value, t: &Value) -> Opti
         }
     }
     None
+}
+
+// Charm's "base" means the selected enemy's base, not the caster's.
+pub(super) fn enemy_base(
+    s: &RiftboundSession<'_, TapeRng>,
+    offer: &Offer,
+    steps: &[Intent],
+    pos: usize,
+    r: &Value,
+    t: &Value,
+) -> Option<SessionInput> {
+    let c = steps.get(pos)?;
+    if c.kind() != "chooseTargets"
+        || !c.targets.is_empty()
+        || offer.actor != c.seat
+        || !matches!(
+            offer.phase,
+            SessionPhase::Priority(PriorityPrompt::OrderedStrike { .. })
+        )
+    {
+        return None;
+    }
+    let (i, cast) = declaration(steps, pos)?;
+    if !prompts::card_is(s, cast.card?, "riftbound:charm")
+        || !(pos == i + 2 || pos == i + 3 && steps[i + 2].frame_target.is_some())
+    {
+        return None;
+    }
+    let pick = &steps[i + 1];
+    let [Some(id)] = pick.targets.as_slice() else {
+        return None;
+    };
+    let ev = Evidence::new(c, r, t)?;
+    let f = ev.target_frame()?;
+    let card = f["resume"]["sourceCardId"].as_str()?;
+    let actor = ev.command["issuedBy"].as_str()?;
+    let source = Evidence::new(cast, r, t)?;
+    let target = Evidence::new(pick, r, t)?;
+    if ev.command["payload"]["targetLocation"]["zone"] != "base"
+        || f["purpose"] != "effect"
+        || f["effectIndex"] != 1
+        || f["resume"]["sourcePlayer"] != actor
+        || source.command["payload"]["cardInstanceId"] != card
+        || target.target_frame()?["resume"]["sourceCardId"] != card
+        || confirmed_spell(&ev, card, actor)?["targetIds"] != target.command["payload"]["targetIds"]
+    {
+        return None;
+    }
+    let d = s.duel();
+    let controller = d.world().entity(tcg_core::EntityId(*id))?.controller;
+    if controller.index() == offer.actor {
+        return None;
+    }
+    let base = d
+        .zones()
+        .owned(controller, tcg_riftbound::setup::SeatZone::Base)?;
+    offer.pick(|a| a.kind == 0x2b1 && a.subject == Some(*id) && a.aux == u16::from(base.0))
+}
+
+// CR 809.1.c. One charge per choice even when the confirmed item lists
+// the same target only once. Both selections still go through OrderedStrike.
+fn repeated_deflect(steps: &[Intent], r: &Value, t: &Value) -> Option<()> {
+    let [cast, first, fee, second, another, ..] = steps else {
+        return None;
+    };
+    let original = Evidence::new(cast, r, t)?;
+    let actor = original.command["issuedBy"].as_str()?;
+    let card = original.command["payload"]["cardInstanceId"].as_str()?;
+    let [Some(unit)] = first.targets.as_slice() else {
+        return None;
+    };
+    if second.targets != first.targets || fee.targets == another.targets {
+        return None;
+    }
+    let mut payments = Vec::new();
+    for (n, (pick, pay)) in [(first, fee), (second, another)].into_iter().enumerate() {
+        if pick.i() != cast.i() + 2 * n + 1
+            || pay.i() != pick.i() + 1
+            || pay.frame_target != Some(*unit)
+            || !contains_payment(&cast.recycle, &pay.targets)
+            || pay.targets.len() != 1
+        {
+            return None;
+        }
+        let a = Evidence::new(pick, r, t)?;
+        let b = Evidence::new(pay, r, t)?;
+        let f = a.target_frame()?;
+        let g = b.target_frame()?;
+        let pending = &g["pendingCommandPayload"];
+        let chosen = &a.command["payload"]["targetIds"];
+        if f["purpose"] != "effect"
+            || g["purpose"] != "runeCost"
+            || g["pendingCommandType"] != "spellShield"
+            || pending["shieldCost"] != 1
+            || pending["priorTargetIds"] != *chosen
+            || pending["shieldTargetId"] != chosen[0]
+            || !b.command["payload"]["declined"].is_null()
+            || b.event("effectResolved")?["targetIds"] != *chosen
+            || [f, g].iter().any(|x| {
+                x["resume"]["sourceCardId"] != card
+                    || x["resume"]["sourcePlayer"] != actor
+                    || x["effectIndex"] != n
+            })
+            || [a, b].iter().any(|x| {
+                x.command["issuedBy"] != actor
+                    || x.events
+                        .iter()
+                        .any(|e| e["commandId"] != x.command["commandId"])
+            })
+        {
+            return None;
+        }
+        payments.push(&t["commands"][pay.i()]["payload"]["targetIds"]);
+    }
+    let receipt = Evidence::new(another, r, t)?;
+    let chosen = &t["commands"][first.i()]["payload"]["targetIds"];
+    if confirmed_spell(&receipt, card, actor)?["targetIds"] != *chosen {
+        return None;
+    }
+    let (mut returned, mut paid, mut base, mut targeted) = (0, 0, 0, 0);
+    for event in receipt.events {
+        let p = &event["payload"];
+        if p["playerId"] != actor {
+            continue;
+        }
+        match event["type"].as_str()? {
+            "runeReclaimed" if payments.contains(&&p["cardInstanceIds"]) => {
+                if paid != returned || payments.get(paid)? != &&p["cardInstanceIds"] {
+                    return None;
+                }
+                returned += 1;
+            }
+            "costPaid" if p["purpose"] == "spellShield" => {
+                if returned != paid + 1 || p["cardInstanceId"] != chosen[0] {
+                    return None;
+                }
+                paid += 1;
+            }
+            "costPaid" if p["cardInstanceId"] == card => base += 1,
+            "enemyTargeted" => targeted += 1,
+            _ => (),
+        }
+    }
+    (base == 1 && paid == 2 && returned == 2 && targeted == 2).then_some(())
 }
 
 fn contains_payment(recycled: &[Option<u16>], selected: &[Option<u16>]) -> bool {
