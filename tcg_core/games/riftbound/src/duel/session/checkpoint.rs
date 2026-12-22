@@ -133,6 +133,15 @@ impl MatchOrigin {
         pack: &PackView<'p>,
         policy: LegalityPolicy,
     ) -> Result<RiftboundSession<'p, CheckpointRng>> {
+        self.archived_session(pack, policy, false)
+    }
+
+    fn archived_session<'p>(
+        &self,
+        pack: &PackView<'p>,
+        policy: LegalityPolicy,
+        old_scoring: bool,
+    ) -> Result<RiftboundSession<'p, CheckpointRng>> {
         // Pack header content digests, not external file checksums.
         const TOURNAMENT: [u8; 32] = [
             0xc7, 0xba, 0x40, 0x34, 0x25, 0x7a, 0x6f, 0x42, 0xec, 0xf0, 0xbf, 0x4c, 0xc3, 0xb5,
@@ -144,13 +153,22 @@ impl MatchOrigin {
             0x66, 0x46, 0x1a, 0xaf, 0xd7, 0x63, 0x92, 0x06, 0xb9, 0x97, 0xfa, 0x05, 0x0b, 0xb4,
             0xe0, 0x6a, 0x5e, 0xc9,
         ];
-        if !matches!(pack.header.content_sha256, TOURNAMENT | BATCH10) {
+        const WAVE_ONE: [u8; 32] = [
+            0x24, 0xda, 0x5e, 0xc8, 0x65, 0xd7, 0xac, 0x6a, 0x88, 0xdd, 0x32, 0x5b, 0x1e, 0x7a,
+            0xf8, 0x1f, 0xcc, 0x91, 0xc4, 0x1f, 0xad, 0x41, 0x15, 0x90, 0x3c, 0xf5, 0xb3, 0x93,
+            0xc4, 0x48, 0xe9, 0xb8,
+        ];
+        let wave_one = pack.header.content_sha256 == WAVE_ONE;
+        if !(matches!(pack.header.content_sha256, TOURNAMENT | BATCH10) || wave_one && old_scoring)
+        {
             return Err(CheckpointError::IdentityMismatch);
         }
         let mut session = self.start_with_policy(pack, policy)?;
         let rules = Arc::get_mut(&mut session.duel.rules)
             .ok_or(CheckpointError::Format("shared opening rules"))?;
-        rules.gear_activations.legacy_projection = true;
+        rules.gear_activations.legacy_projection = !wave_one;
+        rules.explicit_deflect = wave_one;
+        rules.legacy_scoring = old_scoring;
         Ok(session)
     }
 
@@ -492,6 +510,8 @@ pub enum ReplayProjection {
     Default,
     Explicit,
     Legacy,
+    /// Authenticated pre-fix journals only, with the original Hold projection.
+    PriorScoring,
 }
 
 impl ReplayProjection {
@@ -502,6 +522,7 @@ impl ReplayProjection {
         policy: LegalityPolicy,
     ) -> Result<RiftboundSession<'p, CheckpointRng>> {
         match self {
+            Self::PriorScoring => origin.archived_session(pack, policy, true),
             Self::Legacy => origin.start_legacy_projection(pack, policy),
             Self::Default => origin.start_with_policy(pack, policy),
             Self::Explicit => {
@@ -591,6 +612,7 @@ fn restore_checked<'p>(
                 origin
                     .start_legacy_projection(pack, policy)
                     .and_then(replay)
+                    .or_else(|_| origin.archived_session(pack, policy, true).and_then(replay))
                     .map_err(|_| error)
             })
         }

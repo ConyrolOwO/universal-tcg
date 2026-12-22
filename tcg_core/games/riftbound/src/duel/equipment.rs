@@ -573,9 +573,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                         cost_ref: u16::try_from(choice.power).unwrap_or(u16::MAX),
                         ..ActionSpec::default()
                     },
-                    EquipPrice::Exhaust => ActionSpec {
+                    EquipPrice::Exhaust(unit) => ActionSpec {
                         kind: SELECT_EQUIPMENT_EXHAUST,
-                        subject: Some(host),
+                        subject: Some(unit),
                         ..ActionSpec::default()
                     },
                 })
@@ -702,7 +702,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             } else {
                 price = match action.kind {
                     SELECT_EQUIPMENT_POWER => Some(EquipPrice::Power),
-                    SELECT_EQUIPMENT_EXHAUST => Some(EquipPrice::Exhaust),
+                    SELECT_EQUIPMENT_EXHAUST => Some(EquipPrice::Exhaust(
+                        visible.ok_or(BallotError::StaleProjection)?,
+                    )),
                     _ => return Err(BallotError::InvalidOption.into()),
                 };
             }

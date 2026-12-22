@@ -110,19 +110,17 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                             kind: equipment::SELECT_EQUIPMENT_POWER,
                             ..ActionSpec::default()
                         },
-                        EquipPrice::Exhaust => ActionSpec {
+                        EquipPrice::Exhaust(unit) => ActionSpec {
                             kind: equipment::SELECT_EQUIPMENT_EXHAUST,
-                            subject: Some(origin.source),
+                            subject: Some(unit),
                             ..ActionSpec::default()
                         },
                     })
                     .collect();
                 (
                     ChoiceKind::Modes {
-                        candidates: actions
-                            .iter()
-                            .map(|action| u32::from(action.kind))
-                            .collect(),
+                        // Distinguish multiple payers with the same action kind.
+                        candidates: (0..actions.len() as u32).collect(),
                     },
                     actions,
                 )
@@ -200,11 +198,17 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .filter(|pending| pending.origin == origin && payload == EQUIP_INSTRUCTION)
             .ok_or(VmError::InvalidChoice)?;
         let (price, recycled) = match answer {
-            ChoiceAnswer::Mode(mode) if *mode == u32::from(equipment::SELECT_EQUIPMENT_POWER) => {
-                (Some(EquipPrice::Power), &[][..])
-            }
-            ChoiceAnswer::Mode(mode) if *mode == u32::from(equipment::SELECT_EQUIPMENT_EXHAUST) => {
-                (Some(EquipPrice::Exhaust), &[][..])
+            ChoiceAnswer::Mode(mode) => {
+                let action = pending
+                    .actions
+                    .get(*mode as usize)
+                    .ok_or(VmError::InvalidChoice)?;
+                let price = match (action.kind, action.subject) {
+                    (equipment::SELECT_EQUIPMENT_POWER, None) => EquipPrice::Power,
+                    (equipment::SELECT_EQUIPMENT_EXHAUST, Some(unit)) => EquipPrice::Exhaust(unit),
+                    _ => return Err(VmError::InvalidChoice),
+                };
+                (Some(price), &[][..])
             }
             ChoiceAnswer::Entities(cards) => (None, cards.as_slice()),
             _ => return Err(VmError::InvalidChoice),
@@ -293,7 +297,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             if action.kind == equipment::SELECT_EQUIPMENT_RECYCLE {
                 cards.push(subject.ok_or(BallotError::StaleProjection)?);
             } else if response.options.len() == 1 {
-                mode = Some(u32::from(action.kind));
+                mode = Some(index as u32);
             } else {
                 return Err(BallotError::InvalidOption.into());
             }

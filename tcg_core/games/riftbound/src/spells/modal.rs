@@ -711,8 +711,13 @@ impl<'p> Spells<'p> {
                     grant: PlayGrant {
                         origin_kinds: vec![selected.origin_kind],
                         timing: selected.timing_id,
-                        delivery: Delivery::Queued {
-                            zone: selected.chain,
+                        // 受指示打出的牌已暂存在链区。复用当前实体，避免再移动一次。
+                        delivery: if selected.origin.instructed() {
+                            Delivery::DeferredInPlace
+                        } else {
+                            Delivery::Queued {
+                                zone: selected.chain,
+                            }
                         },
                     },
                     modes: ballot.selected.iter().map(|pick| pick.index).collect(),

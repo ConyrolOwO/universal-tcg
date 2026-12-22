@@ -154,6 +154,25 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             chooser,
             response,
         )?;
+        // 普通赛事继续自动支付。显式会话保留已经绑定的整组目标，复用单体法盾的付款窗口。
+        if self.rules.explicit_deflect
+            && amount > 0
+            && !self.pending_triggers[index].payment_required
+        {
+            let fee = TriggerTargetBallot::deflect(
+                TriggerTargetRequest {
+                    request: self.next_priority_request()?,
+                    ..ballot.request
+                },
+                self.pending_triggers[index].clone(),
+                announcement,
+                amount,
+                None,
+            );
+            return Ok(TriggerTargetSubmission::Choice(
+                self.publish_trigger_targets(fee)?,
+            ));
+        }
         self.commit_trigger_group(index, announcement, amount)
     }
 

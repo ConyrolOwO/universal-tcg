@@ -2381,8 +2381,10 @@ impl<'p> Spells<'p> {
         let modal = spec.modes.is_some();
         if (spec.declared_zone.is_some() && !ordered_strikes::has_ordered_targets(spec))
             || (modal
-                && (!matches!(origin, SpellOrigin::Hand | SpellOrigin::Banish)
-                    || !spec.targets.is_empty()
+                && (!matches!(
+                    origin,
+                    SpellOrigin::Hand | SpellOrigin::Banish | SpellOrigin::InstructedBanish
+                ) || !spec.targets.is_empty()
                     || !spec.alt_routes.is_empty()
                     || spec.additional_cost.is_some()
                     || spec.chain_target.is_some()

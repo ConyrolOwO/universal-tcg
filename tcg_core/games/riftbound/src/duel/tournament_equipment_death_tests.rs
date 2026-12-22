@@ -884,3 +884,85 @@ fn v136_call_to_glory_elects_a_buff_before_targets_keeps_deflect_and_settles_let
         assert_eq!(duel.derived_stat(enemy, might), Some(enemy_might + 3));
     }
 }
+
+#[test]
+#[ignore = "requires the V136 candidate at TCG_RIFTBOUND_V136_PACK"]
+fn rb_ours_005_equip_exhausts_the_selected_unit_independently_of_its_host() {
+    use sha2::{Digest, Sha256};
+
+    let bytes = candidate_archive();
+    let pack = read_pack(&bytes).unwrap();
+    let mut duel = setup_duel_without_abandoned_hall(&pack, DECK);
+    let base = duel.zones().owned(A, SeatZone::Base).unwrap();
+    let other = duel.zones().owned(B, SeatZone::Base).unwrap();
+    let host = place(&mut duel, "riftbound:veteran-poro", A, base);
+    let payer = place(&mut duel, "riftbound:pit-rookie", A, base);
+    let enemy = place(&mut duel, "riftbound:pit-rookie", B, other);
+    let gear = place(&mut duel, "riftbound:blade-of-the-exile", A, base);
+    let might = pack_symbol(duel.pack, "stat", "might").unwrap();
+    let printed = duel.derived_stat(host, might).unwrap();
+    let activation = duel
+        .discover_gear_activations(A)
+        .unwrap()
+        .into_iter()
+        .find(|a| a.source == gear)
+        .unwrap();
+    let payers = |host| {
+        duel.equip_prices(activation, host, false)
+            .unwrap()
+            .unwrap()
+            .into_iter()
+            .filter_map(|price| match price {
+                gear_activations::EquipPrice::Exhaust(unit) => Some(unit),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    // These three signed packs still contain the old filter bound to host.
+    if matches!(
+        format!("{:x}", Sha256::digest(&bytes[..])).as_str(),
+        "8f59d925655fdef79ba48efbac7a568d3abad360273e3655dff6ab53fd2636d3"
+            | "e0c68a1d63a4d1262b54bf38b156037392967efa8746250c9f7412f74014744e"
+            | "588ca7dbbe3fa487b72980bb571ee3b38947127dbc535befb314b9b9e7518950"
+    ) {
+        assert_eq!(payers(host), [host]);
+        assert_eq!(payers(payer), [payer]);
+        return;
+    }
+    assert_eq!(payers(host), [host, payer]);
+    assert_eq!(payers(payer), [host, payer]);
+    let PrioritySubmission::EquipmentHost(request) =
+        duel.select_gear_activation(activation).unwrap()
+    else {
+        panic!("missing host")
+    };
+    let option = choose_subject(&duel, A, host);
+    let PrioritySubmission::EquipmentCost(request) = duel
+        .submit_equipment_host_choice(A, PriorityResponse { request, option })
+        .unwrap()
+    else {
+        panic!("missing cost")
+    };
+    let payment = choose_subject(&duel, A, payer);
+    let id = duel
+        .submit_equipment_cost(
+            A,
+            crate::spells::SpellTargetResponse {
+                request,
+                options: &[payment],
+            },
+        )
+        .unwrap();
+    assert_eq!(duel.orientation(payer), Some(Orientation::Exhausted));
+    assert_eq!(duel.orientation(host), Some(Orientation::Ready));
+    assert_eq!(duel.orientation(enemy), Some(Orientation::Ready));
+    resolve_activation(&mut duel, id);
+    assert_eq!(duel.derived_stat(host, might), Some(printed + 3));
+    assert!(
+        duel.equip_prices(activation, payer, false)
+            .unwrap()
+            .unwrap()
+            .iter()
+            .all(|p| *p != gear_activations::EquipPrice::Exhaust(payer))
+    );
+}

@@ -188,8 +188,12 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                         if funds.quote(self.world(), source.actor, charge).is_none() {
                             return self.remove_unavailable_trigger(request.index);
                         }
-                        let ballot = ballot.with_deflect(
-                            self.next_priority_request()?,
+                        let ballot = TriggerTargetBallot::deflect(
+                            TriggerTargetRequest {
+                                request: self.next_priority_request()?,
+                                ..request
+                            },
+                            capture.clone(),
                             announcement,
                             charge,
                             destination,
@@ -227,13 +231,14 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 let capture = self.pending_triggers[request.index].clone();
                 let actor = capture.origin.actor;
                 let source = capture.origin.source;
-                let target = *announcement
-                    .targets
-                    .values()
-                    .flatten()
-                    .next()
-                    .ok_or(TriggerTargetError::StaleRequest)?;
-                if funds.amount(&self.rules.triggers, &view, actor, target)? != amount {
+                // CR 356.2.a.2、405.1。法盾属于定案费用，按整组目标复核，不能只读取首项。
+                let mut total = 0_u16;
+                for &target in announcement.targets.values().flatten() {
+                    total = total
+                        .checked_add(funds.amount(&self.rules.triggers, &view, actor, target)?)
+                        .ok_or(TriggerTargetError::StaleRequest)?;
+                }
+                if total != amount {
                     return Err(TriggerTargetError::StaleRequest.into());
                 }
                 if capture.payment_required {
@@ -327,7 +332,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         }
     }
 
-    fn publish_trigger_targets(&mut self, ballot: TriggerTargetBallot) -> Result<PriorityPrompt> {
+    pub(super) fn publish_trigger_targets(
+        &mut self,
+        ballot: TriggerTargetBallot,
+    ) -> Result<PriorityPrompt> {
         self.rebuild_observers(Some(ballot.projection()))?;
         self.priority_sequence = ballot.request().request.get();
         let prompt = trigger_prompt(&ballot);

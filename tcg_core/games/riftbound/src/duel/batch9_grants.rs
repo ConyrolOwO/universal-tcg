@@ -409,6 +409,160 @@ fn relentless_storm_uses_completed_mighty_play_and_an_optional_exhaustion() {
     }
 }
 
+#[test]
+#[ignore = "requires the V136 candidate at TCG_RIFTBOUND_V136_PACK"]
+fn rb_ours_006_relentless_storm_skips_spells_before_testing_might() {
+    let bytes = candidate_archive();
+    let pack = read_pack(&bytes).unwrap();
+    let mut g = funded(&pack);
+    let source = legend(&mut g, "relentless-storm");
+    let spell = put(&mut g, "mobilize", A, SeatZone::Hand);
+    let count = cards_at(&g, SeatZone::Runes).len();
+    let mut s = Session::new(g);
+    act(&mut s, spell, PriorityActionKind::PlaySpell, None);
+    settle(&mut s);
+    assert_eq!(s.duel().turn.priority().window(), Window::Main(A));
+    assert!(s.duel().pending_triggers().is_empty());
+    assert_eq!(pose(s.duel(), source), READY);
+    let runes = cards_at(s.duel(), SeatZone::Runes);
+    assert_eq!(runes.len(), count + 1);
+    assert_eq!(pose(s.duel(), runes[count]), EXHAUSTED);
+}
+
+#[test]
+#[ignore = "requires the V136 candidate at TCG_RIFTBOUND_V136_PACK"]
+fn rb_ours_008_twilight_exhausts_to_grant_tank_only_to_a_friendly_unit() {
+    use sha2::{Digest, Sha256};
+
+    let bytes = candidate_archive();
+    let pack = read_pack(&bytes).unwrap();
+    let mut g = funded(&pack);
+    let source = legend(&mut g, "eye-of-twilight");
+    let ally = put(&mut g, "daring-poro", A, SeatZone::Base);
+    let enemy = put(&mut g, "veteran-poro", B, SeatZone::Base);
+    let tank = pack_symbol(pack.body, "keyword", "Tank").unwrap();
+    let mut s = Session::new(g);
+    let options = offers(&mut s, source, PriorityActionKind::ActivateGear);
+    // 三份旧包都将关键词指令包在分支内，必须保留原历史票面。
+    if matches!(
+        format!("{:x}", Sha256::digest(&bytes[..])).as_str(),
+        "8f59d925655fdef79ba48efbac7a568d3abad360273e3655dff6ab53fd2636d3"
+            | "e0c68a1d63a4d1262b54bf38b156037392967efa8746250c9f7412f74014744e"
+            | "588ca7dbbe3fa487b72980bb571ee3b38947127dbc535befb314b9b9e7518950"
+    ) {
+        assert!(options.is_empty());
+        return;
+    }
+    assert_eq!(options.len(), 1);
+    let mut combat = s.duel().clone();
+    let site = combat.zones().fields[0];
+    place(&mut combat, "riftbound:daring-poro", A, site);
+    place(&mut combat, "riftbound:daring-poro", B, site);
+    combat.fields[0].controller = Some(B);
+    combat.sync_site_controllers();
+    combat
+        .open_showdown_members(
+            ShowdownStart {
+                battlefield: site,
+                attacker: A,
+                previous_controller: Some(B),
+                combat: true,
+            },
+            false,
+        )
+        .unwrap();
+    assert_eq!(
+        offers(
+            &mut Session::new(combat),
+            source,
+            PriorityActionKind::ActivateGear
+        ),
+        options
+    );
+    assert_eq!(s.duel().has_keyword(ally, tank), Some(false));
+    act(&mut s, source, PriorityActionKind::ActivateGear, None);
+    assert_eq!(candidates(&mut s), [ally]);
+    select(&mut s, ally);
+    settle(&mut s);
+    assert_eq!(pose(s.duel(), source), EXHAUSTED);
+    assert_eq!(s.duel().has_keyword(ally, tank), Some(true));
+    assert_eq!(s.duel().has_keyword(enemy, tank), Some(false));
+    let mut g = s.duel().clone();
+    advance_turn(&mut g, A);
+    assert_eq!(g.has_keyword(ally, tank), Some(false));
+}
+
+#[test]
+#[ignore = "requires the V136 candidate at TCG_RIFTBOUND_V136_PACK"]
+fn rb_ours_011_group_deflect_charges_all_targets_only_after_explicit_payment() {
+    let bytes = candidate_archive();
+    let pack = read_pack(&bytes).unwrap();
+    for explicit in [false, true] {
+        let mut g = funded(&pack);
+        for domain in RuneDomain::ALL {
+            g.resources.set(A, g.rules.runes.power(domain), 0).unwrap();
+        }
+        let unit = put(&mut g, "bilgewater-tracker", A, SeatZone::Hand);
+        let enemy1 = put(&mut g, "navori-scout", B, SeatZone::Base);
+        let enemy2 = put(&mut g, "navori-scout", B, SeatZone::Base);
+        let runes = cards_at(&g, SeatZone::Runes);
+        let last = runes.last().unwrap().entity;
+        let first = runes[0].entity;
+        assert_ne!(first, last);
+        let mut s = Session::new(g);
+        if explicit {
+            s.enable_explicit_deflect().unwrap();
+        }
+        deploy(&mut s, unit);
+        let request = next(&mut s);
+        let selected =
+            [enemy1, enemy2].map(|object| public_projection_tests::handle(s.duel(), A, object));
+        let indices = s
+            .observe(A)
+            .unwrap()
+            .candidates()
+            .unwrap()
+            .iter()
+            .enumerate()
+            .filter_map(|(i, c)| c.subject.filter(|h| selected.contains(h)).map(|_| i as u16))
+            .collect::<Vec<_>>();
+        assert_eq!(indices.len(), 2);
+        s.submit(A, request.request, &SessionInput::Set(indices))
+            .unwrap();
+        if explicit {
+            let payment = next(&mut s);
+            assert_eq!(cards_at(s.duel(), SeatZone::Runes), runes);
+            assert!(s.duel().turn().priority().chain().is_empty());
+            assert!(
+                s.submit(B, payment.request, &SessionInput::Option(0))
+                    .is_err()
+            );
+            let resolve = |handle| s.duel().visible_choice_entity(A, handle).map(|e| e.entity);
+            let option = s
+                .observe(A)
+                .unwrap()
+                .candidates()
+                .unwrap()
+                .iter()
+                .position(|choice| {
+                    choice.kind == 0x2d8
+                        && choice.flags == 0
+                        && choice.cost_ref == 2
+                        && choice.subject.and_then(resolve) == Some(last)
+                        && choice.target.and_then(resolve) == Some(first)
+                })
+                .unwrap() as u16;
+            s.submit(A, payment.request, &SessionInput::Option(option))
+                .unwrap();
+            let deck = cards_at(s.duel(), SeatZone::RuneDeck);
+            assert_eq!(deck[deck.len() - 2].entity, last);
+            assert_eq!(deck[deck.len() - 1].entity, first);
+        }
+        assert_eq!(cards_at(s.duel(), SeatZone::Runes).len() + 2, runes.len());
+        assert!(!s.duel().turn().priority().chain().is_empty());
+    }
+}
+
 fn pay_for_gold(s: &mut Session<'_>, donor: EntityRef) -> EntityRef {
     settle(s);
     choose(s, |a| a.kind == trigger_fee::PAY_TRIGGER_FEE);

@@ -190,6 +190,49 @@ fn grand_plaza_checks_only_local_friendly_units_on_hold() {
 
 #[test]
 #[ignore = "requires the V136 candidate at TCG_RIFTBOUND_V136_PACK"]
+fn rb_ours_009_hold_and_later_conquer_activation_each_trigger_hunt_once() {
+    use sha2::{Digest, Sha256};
+    let bytes = candidate_archive();
+    let pack = read_pack(&bytes).unwrap();
+    let mut g = site(&pack, "riftbound:reckoner-s-arena");
+    let [here, other] = g.zones().fields;
+    place(&mut g, "riftbound:gemhand-hunter", A, here);
+    place(&mut g, "riftbound:master-yi-tempered", A, other);
+    let xp =
+        tcg_core::play::ResourceId(pack_symbol(g.pack, "resource", "experience").unwrap() as u8);
+    hold(&mut g);
+    let mut s = Session::new(g);
+    // The frozen tournament pack predates the Arena scoring trait. It can
+    // only dispatch the unit's own Hold, with no Arena trigger or second Hunt.
+    if format!("{:x}", Sha256::digest(&bytes[..]))
+        == "8f59d925655fdef79ba48efbac7a568d3abad360273e3655dff6ab53fd2636d3"
+    {
+        assert!(pack_symbol(pack.body, "trait", "hold_activates_conquer").is_none());
+        let before = s.duel().resources.amount(A, xp).unwrap();
+        settle(&mut s);
+        assert_eq!(total(s.duel(), A), 1);
+        assert_eq!(s.duel().resources.amount(A, xp), Some(before + 1));
+        return;
+    }
+    assert_eq!(next(&mut s).phase, SessionPhase::TriggerOrder);
+    let pending = s.duel().pending_triggers();
+    assert_eq!(pending.len(), 2);
+    assert_eq!(
+        pending
+            .iter()
+            .filter(|t| t.conquer_activation() == Some(here))
+            .count(),
+        1
+    );
+    assert_eq!(pending.iter().filter(|t| t.hunt().is_some()).count(), 1);
+    let before = s.duel().resources.amount(A, xp).unwrap();
+    settle(&mut s);
+    assert_eq!(total(s.duel(), A), 1);
+    assert_eq!(s.duel().resources.amount(A, xp), Some(before + 2));
+}
+
+#[test]
+#[ignore = "requires the V136 candidate at TCG_RIFTBOUND_V136_PACK"]
 fn arena_dispatches_only_local_unit_conquer_effects_without_an_extra_point() {
     let bytes = candidate_archive();
     let pack = read_pack(&bytes).unwrap();
