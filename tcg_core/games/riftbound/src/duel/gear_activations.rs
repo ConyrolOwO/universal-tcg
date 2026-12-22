@@ -304,6 +304,7 @@ fn self_filter(program: RuleProgram<'_>, filter: u32) -> Option<bool> {
 enum BodyProfile {
     ExchangePositions,
     RelocateFromLegend,
+    ExperienceTarget,
     RelocateSelf,
     RelocateOther,
     RelocateToDonor,
@@ -342,6 +343,7 @@ impl BodyProfile {
                 | Self::DestroyAndInspect
                 | Self::ExchangePositions
                 | Self::RelocateFromLegend
+                | Self::ExperienceTarget
                 | Self::Equip
                 | Self::ReturnObject
                 | Self::ShowdownRecall
@@ -373,6 +375,7 @@ impl BodyProfile {
         matches!(
             self,
             Self::DisempowerTarget
+                | Self::ExperienceTarget
                 | Self::ReturnObject
                 | Self::RestrictTarget
                 | Self::Granted { targeted: true }
@@ -628,6 +631,17 @@ fn body_profile(pack: &ArchivedGamePack, spec: &ActivationSpecRef<'_>) -> Option
             if op == Opcode::Branch {
                 return (operation == symbol_tag("grant_play_modifier_until_turn_end"))
                     .then_some(BodyProfile::PlayModifier);
+            }
+            // 主行动传奇以经验和横置为费用。逐目标执行依赖结算时重验后的绑定。
+            if (operation == symbol_tag("add_counters") || operation == symbol_tag("move"))
+                && matches!(spec.active_zones.as_slice(), [zone] if zone.name == "legend")
+                && matches!(spec.cost.stages.as_slice(), [stage] if matches!(stage.payments.as_slice(),
+                    [PaymentRef::Resource { resource, .. }, PaymentRef::Object {
+                        action: ObjectCostActionRef::Exhaust, candidates, count: [1, 1], bind: None,
+                    }] if resource.name == "experience" && self_filter(program, candidates.index) == Some(true)
+                ))
+            {
+                return Some(BodyProfile::ExperienceTarget);
             }
             if operation == symbol_tag("add_modifier") && spec.id.value == "rules-named-tag" {
                 return Some(BodyProfile::NamedTag);
@@ -984,6 +998,7 @@ impl<'p> GearActivations<'p> {
                                 | BodyProfile::RelocateOther
                                 | BodyProfile::ExchangePositions
                                 | BodyProfile::RelocateFromLegend
+                                | BodyProfile::ExperienceTarget
                                 | BodyProfile::RestrictTarget
                                 | BodyProfile::BanishReplaySelf
                                 | BodyProfile::BattlefieldGear
@@ -1369,7 +1384,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     {
                         energy = Some(amount);
                     } else if resource.name == "experience"
-                        && profile.body == BodyProfile::Equip
+                        && matches!(
+                            profile.body,
+                            BodyProfile::Equip | BodyProfile::ExperienceTarget
+                        )
                         && experience.is_none()
                     {
                         let resource = tcg_core::play::ResourceId(u8::try_from(resource.id)?);
@@ -1991,7 +2009,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         activation: &mut ActivatedGear,
     ) -> Result<bool> {
         let Some(profile) = self.rules.gear_activations.profiles.iter().find(|profile| {
-            profile.slot == activation.slot && profile.body == BodyProfile::OrientGroup
+            profile.slot == activation.slot
+                && matches!(
+                    profile.body,
+                    BodyProfile::OrientGroup | BodyProfile::ExperienceTarget
+                )
         }) else {
             return Ok(true);
         };

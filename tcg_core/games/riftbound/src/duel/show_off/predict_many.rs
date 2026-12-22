@@ -267,7 +267,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         // CR 417.5: simultaneously recycled cards go under the deck in random order.
         let mut rng = self.entry.rng.clone();
         let mut recycled = prediction.recycled.clone();
-        tcg_core::random::shuffle(&mut recycled, &mut rng)?;
+        if !self.rules.prior_merge_replay {
+            tcg_core::random::shuffle(&mut recycled, &mut rng)?;
+        }
         let mark = world.begin()?;
         let result = (|| {
             for &card in &recycled {
@@ -283,6 +285,13 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             return Err(error.into());
         }
         world.commit(mark)?;
+        if self.rules.prior_merge_replay {
+            for &card in &prediction.original {
+                self.predict
+                    .mark_private_deck_card(prediction.origin.actor, card, prediction.deck);
+            }
+            return Ok(());
+        }
         self.entry.rng = rng;
         self.predict
             .forget_cards(prediction.deck, &prediction.original);

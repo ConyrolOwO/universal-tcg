@@ -141,6 +141,10 @@ mod player_information_tests;
 pub(super) mod public_projection_tests;
 #[path = "ravenbloom_tests.rs"]
 mod ravenbloom_tests;
+#[path = "rb_ours_wave3_cards_tests.rs"]
+mod rb_ours_wave3_cards_tests;
+#[path = "rb_ours_wave3_states.rs"]
+mod rb_ours_wave3_states;
 #[path = "rule_receipt_tests.rs"]
 mod rule_receipt_tests;
 #[path = "spell_modal_tests.rs"]

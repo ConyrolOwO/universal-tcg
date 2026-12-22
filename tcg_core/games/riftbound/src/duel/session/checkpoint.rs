@@ -142,22 +142,7 @@ impl MatchOrigin {
         policy: LegalityPolicy,
         old_scoring: bool,
     ) -> Result<RiftboundSession<'p, CheckpointRng>> {
-        // Pack header content digests, not external file checksums.
-        const TOURNAMENT: [u8; 32] = [
-            0xc7, 0xba, 0x40, 0x34, 0x25, 0x7a, 0x6f, 0x42, 0xec, 0xf0, 0xbf, 0x4c, 0xc3, 0xb5,
-            0xf9, 0x02, 0x29, 0x89, 0x32, 0x49, 0xd7, 0xed, 0x3c, 0xa6, 0xa2, 0x41, 0x72, 0x85,
-            0x37, 0xab, 0x8f, 0x03,
-        ];
-        const BATCH10: [u8; 32] = [
-            0xe8, 0xb5, 0x04, 0xc4, 0x2d, 0x1e, 0x4a, 0xdd, 0x12, 0xbb, 0x89, 0x5e, 0xd3, 0x9e,
-            0x66, 0x46, 0x1a, 0xaf, 0xd7, 0x63, 0x92, 0x06, 0xb9, 0x97, 0xfa, 0x05, 0x0b, 0xb4,
-            0xe0, 0x6a, 0x5e, 0xc9,
-        ];
-        const WAVE_ONE: [u8; 32] = [
-            0x24, 0xda, 0x5e, 0xc8, 0x65, 0xd7, 0xac, 0x6a, 0x88, 0xdd, 0x32, 0x5b, 0x1e, 0x7a,
-            0xf8, 0x1f, 0xcc, 0x91, 0xc4, 0x1f, 0xad, 0x41, 0x15, 0x90, 0x3c, 0xf5, 0xb3, 0x93,
-            0xc4, 0x48, 0xe9, 0xb8,
-        ];
+        use crate::duel::archived_packs::{BATCH10, TOURNAMENT, WAVE_ONE};
         let wave_one = pack.header.content_sha256 == WAVE_ONE;
         if !(matches!(pack.header.content_sha256, TOURNAMENT | BATCH10) || wave_one && old_scoring)
         {
@@ -169,6 +154,28 @@ impl MatchOrigin {
         rules.gear_activations.legacy_projection = !wave_one;
         rules.explicit_deflect = wave_one;
         rules.legacy_scoring = old_scoring;
+        Ok(session)
+    }
+
+    // The two tournament-era packs and Wave 1 keep their original ballots and scoring.
+    // Wave 2 already had corrected Hold and Deflect. None consumed a shuffle word for
+    // simultaneous prediction or cleared the pools between Draw and Main.
+    fn before_merge<'p>(
+        &self,
+        pack: &PackView<'p>,
+        policy: LegalityPolicy,
+    ) -> Result<RiftboundSession<'p, CheckpointRng>> {
+        use crate::duel::archived_packs::WAVE_TWO;
+        let mut session = if pack.header.content_sha256 == WAVE_TWO {
+            let mut session = self.start_with_policy(pack, policy)?;
+            session.enable_explicit_deflect()?;
+            session
+        } else {
+            self.archived_session(pack, policy, true)?
+        };
+        Arc::get_mut(&mut session.duel.rules)
+            .ok_or(CheckpointError::Format("shared opening rules"))?
+            .prior_merge_replay = true;
         Ok(session)
     }
 
@@ -512,6 +519,8 @@ pub enum ReplayProjection {
     Legacy,
     /// Authenticated pre-fix journals only, with the original Hold projection.
     PriorScoring,
+    /// Pre-952 archives only. Retain the recorded pool boundary and prediction tape.
+    PriorMerge,
 }
 
 impl ReplayProjection {
@@ -522,6 +531,7 @@ impl ReplayProjection {
         policy: LegalityPolicy,
     ) -> Result<RiftboundSession<'p, CheckpointRng>> {
         match self {
+            Self::PriorMerge => origin.before_merge(pack, policy),
             Self::PriorScoring => origin.archived_session(pack, policy, true),
             Self::Legacy => origin.start_legacy_projection(pack, policy),
             Self::Default => origin.start_with_policy(pack, policy),
@@ -613,9 +623,16 @@ fn restore_checked<'p>(
                     .start_legacy_projection(pack, policy)
                     .and_then(replay)
                     .or_else(|_| origin.archived_session(pack, policy, true).and_then(replay))
+                    .or_else(|_| origin.before_merge(pack, policy).and_then(replay))
                     .map_err(|_| error)
             })
         }
+        // A historical tape may end exactly where the new shuffle requests its first word.
+        // Replay from the authenticated origin and require every original boundary byte.
+        Err(error @ CheckpointError::Engine(_)) => origin
+            .before_merge(pack, policy)
+            .and_then(replay)
+            .map_err(|_| error),
         result => result,
     }
 }
