@@ -1137,6 +1137,23 @@
         "payments"
       ]
     },
+    "DamageGroup": {
+      "description": "A fixed-amount slice in a simultaneous multi-group damage allocation.",
+      "type": "object",
+      "properties": {
+        "amount": {
+          "$ref": "#/$defs/IntExpr"
+        },
+        "targets": {
+          "$ref": "#/$defs/EntitySetExpr"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "targets",
+        "amount"
+      ]
+    },
     "DamageTarget": {
       "oneOf": [
         {
@@ -4005,7 +4022,20 @@
           "type": "object",
           "properties": {
             "allocation": {
-              "$ref": "#/$defs/BindingRef"
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/BindingRef"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "groups": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/DamageGroup"
+              }
             },
             "kind": {
               "type": "string",
@@ -4025,8 +4055,7 @@
           },
           "additionalProperties": false,
           "required": [
-            "kind",
-            "allocation"
+            "kind"
           ]
         },
         {

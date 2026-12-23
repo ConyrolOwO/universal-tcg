@@ -1989,41 +1989,51 @@ fn extract_emit_intent(
             }
         }
 
-        Intent::DealAllocatedDamage { allocation, .. } => {
-            let name = match allocation {
-                crate::ir::instructions::BindingRef::Register { name }
-                | crate::ir::instructions::BindingRef::Input { name } => name,
-            };
-            let (mut obj, f_ast) = scope.registers.get(name).cloned().unwrap_or_else(|| {
-                (
-                    ObjDesc::any(vocab.all_card_types_mask, vocab.board_zones_mask),
-                    None,
-                )
-            });
+        Intent::DealAllocatedDamage {
+            allocation, groups, ..
+        } => {
+            let mut resolved = Vec::new();
+            if let Some(allocation) = allocation {
+                let name = match allocation {
+                    crate::ir::instructions::BindingRef::Register { name }
+                    | crate::ir::instructions::BindingRef::Input { name } => name,
+                };
+                resolved.push(scope.registers.get(name).cloned().unwrap_or_else(|| {
+                    (
+                        ObjDesc::any(vocab.all_card_types_mask, vocab.board_zones_mask),
+                        None,
+                    )
+                }));
+            }
+            for group in groups {
+                resolved.push(scope.resolve_entity_set(&group.targets, &sig.printed, vocab));
+            }
             let unit_like = vocab.card_type_bit("unit")
                 | vocab.card_type_bit("creature")
                 | vocab.card_type_bit("pokemon");
-            if unit_like != 0 && obj.card_types & unit_like != 0 {
-                obj.card_types &= unit_like;
-            }
-            if obj.controller != SeatRel::Own {
-                sig.answers.push(AnswerPort {
-                    kind: "deal_allocated_damage".to_owned(),
-                    target: obj.clone(),
-                    filter_ast: f_ast,
-                });
-            }
-            for ev in emission.all_events() {
-                push_produced_event(
-                    sig,
-                    env,
-                    ev,
-                    obj.clone(),
-                    SeatRel::Own,
-                    PortVia::EffectBody,
-                    scope,
-                    None,
-                );
+            for (mut obj, f_ast) in resolved {
+                if unit_like != 0 && obj.card_types & unit_like != 0 {
+                    obj.card_types &= unit_like;
+                }
+                if obj.controller != SeatRel::Own {
+                    sig.answers.push(AnswerPort {
+                        kind: "deal_allocated_damage".to_owned(),
+                        target: obj.clone(),
+                        filter_ast: f_ast,
+                    });
+                }
+                for ev in emission.all_events() {
+                    push_produced_event(
+                        sig,
+                        env,
+                        ev,
+                        obj.clone(),
+                        SeatRel::Own,
+                        PortVia::EffectBody,
+                        scope,
+                        None,
+                    );
+                }
             }
         }
 

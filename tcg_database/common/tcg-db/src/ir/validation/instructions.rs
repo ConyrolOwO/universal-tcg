@@ -244,8 +244,27 @@ fn check_intent(ctx: &Context<'_>, scope: &Scope, intent: &Intent) -> Check {
             check_int(ctx, scope, amount)?;
             check_source(ctx, scope, source.as_ref())
         }
-        Intent::DealAllocatedDamage { allocation, source } => {
-            check_binding(scope, allocation, RegisterType::Allocation)?;
+        Intent::DealAllocatedDamage {
+            allocation,
+            groups,
+            source,
+        } => {
+            match (allocation, groups.is_empty()) {
+                (Some(allocation), true) => {
+                    check_binding(scope, allocation, RegisterType::Allocation)?;
+                }
+                (None, false) => {
+                    for group in groups {
+                        check_set(ctx, scope, &group.targets)?;
+                        check_int(ctx, scope, &group.amount)?;
+                    }
+                }
+                _ => {
+                    return Err(invalid(
+                        "allocated damage requires either an allocation binding or declared groups",
+                    ));
+                }
+            }
             check_source(ctx, scope, source.as_ref())
         }
         Intent::DealDamageBatch { hits } => {

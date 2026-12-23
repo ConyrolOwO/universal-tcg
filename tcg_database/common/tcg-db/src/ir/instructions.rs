@@ -90,6 +90,14 @@ pub struct DirectedDamage {
     pub amount: IntExpr,
 }
 
+/// A fixed-amount slice in a simultaneous multi-group damage allocation.
+#[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DamageGroup {
+    pub targets: EntitySetExpr,
+    pub amount: IntExpr,
+}
+
 /// Resolve each entity and destination before the host processes the move group.
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -276,7 +284,10 @@ pub enum Intent {
         source: Option<EntityExpr>,
     },
     DealAllocatedDamage {
-        allocation: BindingRef,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        allocation: Option<BindingRef>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        groups: Vec<DamageGroup>,
         #[serde(default)]
         source: Option<EntityExpr>,
     },

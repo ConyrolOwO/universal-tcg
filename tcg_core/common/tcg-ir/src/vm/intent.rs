@@ -567,14 +567,33 @@ impl<H: ExprHost> IntentReader<'_, '_, H> {
                 }
             }
             t if t == symbol_tag("deal_allocated_damage") => {
-                let VmValue::Allocation(allocation) = super::read_binding(
-                    self.program,
-                    self.context.registers,
-                    self.context.inputs,
-                    args.node_id("allocation")?,
-                )?
-                else {
-                    return Err(VmError::Malformed("expected an allocation"));
+                let allocation = if let Some(binding) = args.optional_node("allocation")? {
+                    let VmValue::Allocation(allocation) = super::read_binding(
+                        self.program,
+                        self.context.registers,
+                        self.context.inputs,
+                        binding,
+                    )?
+                    else {
+                        return Err(VmError::Malformed("expected an allocation"));
+                    };
+                    allocation
+                } else {
+                    let groups = args.list("groups")?;
+                    if groups.is_empty() {
+                        return Err(VmError::Malformed("empty damage allocation"));
+                    }
+                    let mut allocation = Vec::new();
+                    for group in groups {
+                        let group = Fields::node(self.program, cell_node(&group.value)?)?;
+                        let amount = self.context.int(group.node_id("amount")?)?;
+                        if amount > 0 {
+                            for target in self.context.set(group.node_id("targets")?)? {
+                                allocation.push((target, amount));
+                            }
+                        }
+                    }
+                    allocation
                 };
                 VmIntent::DealAllocatedDamage {
                     allocation,
