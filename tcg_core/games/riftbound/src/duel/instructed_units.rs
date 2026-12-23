@@ -9,7 +9,7 @@ use crate::{
         DeploymentAcceleration, InstructedLocation, InstructedPayment, UnitPlayInstruction,
     },
     has_type,
-    resources::{RuneDomain, printed_box},
+    resources::{RuneAction, RuneActionKind, RuneDomain, printed_box},
 };
 
 mod banish;
@@ -856,7 +856,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         {
             return Ok(true);
         }
-        let actions: Vec<_> = self
+        let mut actions: Vec<_> = self
             .instructed_destinations(child.rules, child.source, true)?
             .into_iter()
             .map(|choice| ActionSpec {
@@ -871,6 +871,32 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 ..ActionSpec::default()
             })
             .collect();
+        // CR 164.2.b, 357.1.a. Keep existing destination indices. A player
+        // paying one wildcard may choose which physical rune to recycle.
+        // A funded pool would require a separate allocation decision.
+        if matches!(child.rules.instruction.payment, InstructedPayment::AnyPower)
+            && !self.rules.prior_wave_four_replay
+            && RuneDomain::ALL
+                .into_iter()
+                .map(|d| self.rules.runes.power(d))
+                .chain([self.rules.runes.wild()])
+                .all(|res| self.resources.amount(active, res) == Some(0))
+        {
+            let base = actions.len();
+            for rune in self.rules.runes.available_actions(self.world(), active) {
+                if rune.kind == RuneActionKind::Recycle {
+                    for i in 0..base {
+                        if actions[i].flags == 0 {
+                            actions.push(ActionSpec {
+                                target: Some(rune.source),
+                                ..actions[i]
+                            });
+                        }
+                    }
+                }
+            }
+            u16::try_from(actions.len()).map_err(|_| BallotError::TooManyChoices)?;
+        }
         if actions.is_empty() {
             if self.is_live(child.source) {
                 let owner = self
@@ -1103,6 +1129,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .and_then(|handle| observer.resolve_handle(self.world(), handle));
         if !observer.is_current(self.world())
             || source != expected.subject
+            || projected.target.is_some() != expected.target.is_some()
+            || projected
+                .target
+                .and_then(|h| observer.resolve_handle(self.world(), h))
+                != expected.target
             || projected.subject.is_some() != source.is_some()
         {
             return Err(BallotError::StaleProjection.into());
@@ -1162,7 +1193,31 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 .ballot = None;
             return Ok(InstructedUnitSubmission::ShowOff(request));
         }
-        let submission = self.commit_instructed_unit_destination(destination, acceleration)?;
+        let submission = if let Some(rune) = expected.target {
+            // Produce the selected power and finalize the ordinary play as
+            // one transaction. A rejected declaration cannot consume a rune.
+            let mut next = self.clone();
+            next.rules.runes.pay_trigger_cost(
+                &mut next.entry.world,
+                &mut next.resources,
+                actor,
+                source,
+                &tcg_core::play::CostBundle {
+                    stages: vec![vec![
+                        RuneAction {
+                            source: rune,
+                            kind: RuneActionKind::Recycle,
+                        }
+                        .as_payment(),
+                    ]],
+                },
+            )?;
+            let result = next.commit_instructed_unit_destination(destination, acceleration)?;
+            *self = next;
+            result
+        } else {
+            self.commit_instructed_unit_destination(destination, acceleration)?
+        };
         match submission {
             PrioritySubmission::Deployment(id) => Ok(InstructedUnitSubmission::Queued(id)),
             PrioritySubmission::DeploymentObject(request) => {
