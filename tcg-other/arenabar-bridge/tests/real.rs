@@ -20,6 +20,23 @@ mod w3_triggers;
 mod wave3;
 #[path = "real/wave4.rs"]
 mod wave4;
+#[path = "real/wave5.rs"]
+mod wave5;
+
+#[test]
+fn wave_five_real_regressions() -> Result<()> {
+    if env::var_os("ARENABAR_WAVE5").as_deref() != Some(std::ffi::OsStr::new("1")) {
+        return Ok(());
+    }
+    let parent = env::temp_dir().canonicalize()?;
+    let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    let root = parent.join(format!("arenabar-wave5-{}-{nonce}", process::id()));
+    fs::create_dir(&root)?;
+    let result = wave5::check(&root);
+    ensure!(root.canonicalize()? == root && root.parent() == Some(parent.as_path()));
+    fs::remove_dir_all(root)?;
+    result
+}
 
 #[test]
 fn wave_four_real_regressions() -> Result<()> {
@@ -320,7 +337,15 @@ fn archived_993(series: &str) -> Result<Option<Value>> {
     let path = Path::new(&dir)
         .join("games")
         .join(format!("{series}_G01.kernel_replay.json"));
-    let verified: Value = serde_json::from_slice(&run(&["inspect"], Some(&path))?)?;
+    let pack = env::var("ARENABAR_ARCHIVED_993_PACK").ok();
+    let sha = env::var("ARENABAR_ARCHIVED_993_PACK_SHA256").ok();
+    let verified: Value = match (pack.as_deref(), sha.as_deref()) {
+        (Some(p), Some(h)) => serde_json::from_slice(&run(
+            &["inspect", "--pack", p, "--pack-sha256", h],
+            Some(&path),
+        )?)?,
+        _ => serde_json::from_slice(&run(&["inspect"], Some(&path))?)?,
+    };
     let replay: Value = serde_json::from_slice(&fs::read(path)?)?;
     ensure!(
         verified["step"].is_number()
