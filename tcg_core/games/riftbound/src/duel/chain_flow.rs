@@ -174,27 +174,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         match payload {
             Item::Token(token) => self.resolve_fixed_token_entry(id, token),
             Item::Activation(mut activation) => {
-                let standard_profile = self.is_standard_activation_slot(activation.slot);
-                if !self.retain_orientation_targets(&mut activation)?
-                    || (!standard_profile
-                        && !activation.declared.is_empty()
-                        && (self.entity_zone(activation.paid.source).is_none_or(|zone| {
-                            !self.is_board_zone(zone)
-                                && self.zones().owned(activation.paid.actor, SeatZone::Legend)
-                                    != Some(zone)
-                        }) || activation.declared.iter().any(|&target| {
-                            self.entity_zone(target).is_none_or(|zone| {
-                                !self.is_board_zone(zone)
-                                    && !self.battlefield_sources().any(|field| field.card == target)
-                                    && !(activation.allows_concealed_targets
-                                        && (self.zones().is_concealed(self.world(), zone)
-                                            || self
-                                                .zones()
-                                                .owned(activation.paid.actor, SeatZone::Champion)
-                                                == Some(zone)))
-                            })
-                        }) || !self.valid_declared_mover(&activation)?))
-                {
+                if !self.validate_activation_before_resolution(&mut activation)? {
                     self.turn.priority_mut().begin_resolution(id)?;
                     return self.finish_spell(id);
                 }

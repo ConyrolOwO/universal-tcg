@@ -113,11 +113,6 @@ impl ReplayCompatEra {
     }
 
     #[inline]
-    pub(crate) const fn legacy_projection(self) -> bool {
-        self.contains(Self::LEGACY_PROJECTION)
-    }
-
-    #[inline]
     pub(crate) const fn legacy_scoring(self) -> bool {
         self.contains(Self::LEGACY_SCORING)
     }
@@ -141,6 +136,98 @@ impl ReplayCompatEra {
     pub(crate) const fn prior_wave_six(self) -> bool {
         self.contains(Self::PRIOR_WAVE_SIX)
     }
+
+    /// 判断历史回放时代下是否应隐藏某项激活能力。
+    #[inline]
+    pub(crate) const fn hides(self, hide_mask: Self) -> bool {
+        (self.0 & hide_mask.0) != 0
+    }
+}
+
+/// 历史回放兼容：判断一项激活能力是否属于 Wave 6 才解锁的新增标准激活。
+///
+/// 仅在 `PriorWaveSix` 或 `is_pre_wave_three` 旧归档回放中生效；实时对局恒走 `CURRENT`，不触发此分支。
+pub(crate) fn is_wave_six_only_activation(
+    spec: &tcg_ir::activation_spec::ActivationSpecRef<'_>,
+    is_empower_self: bool,
+    consumes_self_by_destroy: bool,
+    consumes_self_by_banish: bool,
+) -> bool {
+    use tcg_ir::play_spec::{ObjectCostActionRef, PaymentRef, TimingRef};
+    use tcg_pack::symbol_tag;
+
+    let program = spec.program();
+    if matches!(spec.timing, TimingRef::Inherit) {
+        return true;
+    }
+    if spec.allow_consumed_source && !spec.targets.is_empty() {
+        return true;
+    }
+    if spec.allow_consumed_source
+        && !consumes_self_by_destroy
+        && !consumes_self_by_banish
+        && !is_empower_self
+    {
+        return true;
+    }
+    if spec.targets.is_empty()
+        && spec.cost.stages.iter().flat_map(|s| &s.payments).any(|p| {
+            matches!(
+                p,
+                PaymentRef::Object {
+                    action: ObjectCostActionRef::Recycle { .. },
+                    ..
+                }
+            )
+        })
+    {
+        return true;
+    }
+    if spec.body.len() == 2 && program.emits_intent_tag(spec.body[1], "queue_token_plays") {
+        return true;
+    }
+    if let [single] = spec.body.as_slice() {
+        // 单条 Branch 包装目标分支（Wave 6 通用化解锁：arena-bar / iron-ballista / blind-monk 等）
+        if !spec.targets.is_empty()
+            && program.intent_tag(*single).is_none()
+            && program.dialect_op_id(*single).is_none()
+            && !matches!(
+                program.first_nested_intent_tag(*single),
+                Some(t)
+                    if t == symbol_tag("move_along_routes")
+                        || t == symbol_tag("move")
+                        || t == symbol_tag("add_counters")
+                        || t == symbol_tag("add_modifier")
+                        || t == symbol_tag("register_turn_replacement")
+                        || t == symbol_tag("deal_damage")
+                        || t == symbol_tag("set_orientation")
+            )
+        {
+            return true;
+        }
+        // 单条 add_counters 且带目标（hextech-formula）
+        if !spec.targets.is_empty() && program.emits_intent_tag(*single, "add_counters") {
+            return true;
+        }
+        // 单条 add_group_modifier 且在非传奇/主时机下未消费指示物（pitiless-stalker / tools-of-empire）
+        if !spec.targets.is_empty()
+            && program.emits_intent_tag(*single, "add_group_modifier")
+            && matches!(spec.timing, TimingRef::Named(t) if t.name == "own_main_priority")
+            && !matches!(spec.active_zones.as_slice(), [z] if z.name == "legend")
+            && !spec.cost.stages.iter().flat_map(|s| &s.payments).any(|p| {
+                matches!(
+                    p,
+                    PaymentRef::Object {
+                        action: ObjectCostActionRef::RemoveCounter { .. },
+                        ..
+                    }
+                )
+            })
+        {
+            return true;
+        }
+    }
+    false
 }
 
 #[cfg(test)]
@@ -150,7 +237,7 @@ mod tests {
     #[test]
     fn compat_era_stacks_preserve_monotonic_flags() {
         let mut era = ReplayCompatEra::CURRENT;
-        assert!(!era.legacy_projection());
+        assert!(!era.hides(ReplayCompatEra::LEGACY_PROJECTION));
         assert!(!era.legacy_scoring());
         assert!(!era.prior_merge());
         assert!(!era.prior_wave_four());
