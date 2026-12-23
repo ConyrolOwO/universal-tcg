@@ -1344,6 +1344,8 @@ fn encode_human_replays_feat4<'py>(
     stats.set_item("games_prefix", batch.stats.games_prefix)?;
     stats.set_item("games_err", batch.stats.games_err)?;
     stats.set_item("emitted_frames", batch.stats.emitted_frames)?;
+    stats.set_item("v2_rewound_frames", batch.stats.v2_rewound_frames)?;
+    stats.set_item("skipped_v2_unmatched", batch.stats.skipped_v2_unmatched)?;
     stats.set_item("skipped_basic_rune", batch.stats.skipped_basic_rune)?;
     stats.set_item("skipped_bridge_decline", batch.stats.skipped_bridge_decline)?;
     stats.set_item("skipped_forced", batch.stats.skipped_forced)?;

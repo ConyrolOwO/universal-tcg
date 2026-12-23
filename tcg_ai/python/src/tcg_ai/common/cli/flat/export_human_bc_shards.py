@@ -196,6 +196,8 @@ def main() -> None:
         "games_prefix": 0,
         "games_err": 0,
         "emitted_frames": 0,
+        "v2_rewound_frames": 0,
+        "skipped_v2_unmatched": 0,
         "value_valid_frames": 0,
         "non_forced_frames": 0,
         "skipped_basic_rune": 0,
@@ -228,6 +230,8 @@ def main() -> None:
             "games_prefix",
             "games_err",
             "emitted_frames",
+            "v2_rewound_frames",
+            "skipped_v2_unmatched",
             "skipped_basic_rune",
             "skipped_bridge_decline",
             "skipped_forced",
@@ -257,7 +261,8 @@ def main() -> None:
             print(
                 f"[HumanBC-Export] shard={shard_idx:04d} games={totals['games_ok']}/{len(all_paths)} "
                 f"(err={totals['games_err']}) frames={totals['emitted_frames']:,} "
-                f"(val_valid={totals['value_valid_frames']:,}, nf={totals['non_forced_frames']:,}) "
+                f"(v2_rewound={totals['v2_rewound_frames']:,}, v2_unmatched={totals['skipped_v2_unmatched']:,}, "
+                f"val_valid={totals['value_valid_frames']:,}, nf={totals['non_forced_frames']:,}) "
                 f"skip_rune={totals['skipped_basic_rune']:,} elapsed={elapsed:.1f}s",
                 flush=True,
             )

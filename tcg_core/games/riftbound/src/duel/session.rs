@@ -258,6 +258,40 @@ impl<'p, R: RngSource + Clone> RiftboundSession<'p, R> {
             .filter(|request| request.actor == actor)
     }
 
+    /// Clone this session at a `Priority(Choice)` prompt and re-project its
+    /// priority ballot under alternate prepared rules (e.g., `PaymentVersion::Auto`)
+    /// without mutating the original session.
+    pub fn reproject_priority_with_rules(
+        &self,
+        rules: Arc<DuelRules<'p>>,
+    ) -> Result<Option<(Self, SessionRequest)>> {
+        if !matches!(
+            self.pending,
+            Some((
+                SessionRequest {
+                    phase: SessionPhase::Priority(PriorityPrompt::Choice { .. }),
+                    ..
+                },
+                Decision::Priority(PriorityPrompt::Choice { .. })
+            ))
+        ) {
+            return Ok(None);
+        }
+        let mut copy = self.clone();
+        copy.duel.rules = rules;
+        copy.duel.invalidate_priority_ballot();
+        copy.pending = None;
+        let native = copy.duel.open_priority_standard()?;
+        match copy.publish_native(native)? {
+            Some(SessionProgress::Choice(req))
+                if matches!(req.phase, SessionPhase::Priority(PriorityPrompt::Choice { .. })) =>
+            {
+                Ok(Some((copy, req)))
+            }
+            _ => Ok(None),
+        }
+    }
+
     /// Return the legal next indices and whether this prefix is a legal complete submission.
     /// Sets use increasing indices to represent each unordered action once.
     pub fn set_prefix_legality(

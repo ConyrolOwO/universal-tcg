@@ -120,6 +120,8 @@ pub struct HumanReplayStats {
     pub games_prefix: usize,
     pub games_err: usize,
     pub emitted_frames: usize,
+    pub v2_rewound_frames: usize,
+    pub skipped_v2_unmatched: usize,
     pub skipped_basic_rune: usize,
     pub skipped_bridge_decline: usize,
     pub skipped_forced: usize,
@@ -149,6 +151,8 @@ struct EncodedGame {
     game_ids: Vec<u64>,
     is_forced: Vec<bool>,
     is_full: bool,
+    v2_rewound_frames: usize,
+    skipped_v2_unmatched: usize,
     skipped_basic_rune: usize,
     skipped_bridge_decline: usize,
     skipped_forced: usize,
@@ -295,8 +299,43 @@ fn decode_action(val: &Value) -> Result<BridgeAction, String> {
     }
 }
 
+type CandidateIdentity = (
+    u16,
+    Option<tcg_core::EntityRef>,
+    Option<tcg_core::EntityRef>,
+    u16,
+    u16,
+);
+
+fn candidate_identity<R: RngSource + Clone>(
+    session: &RiftboundSession<'_, R>,
+    actor: SeatId,
+    c: &tcg_core::observation::CandidateAction,
+) -> CandidateIdentity {
+    let duel = session.duel();
+    let subj = c.subject.and_then(|h| duel.visible_choice_entity(actor, h));
+    let tgt = c.target.and_then(|h| duel.visible_choice_entity(actor, h));
+    (c.kind, subj, tgt, c.aux, c.flags)
+}
+
+fn find_matching_candidate<R: RngSource + Clone>(
+    session: &RiftboundSession<'_, R>,
+    actor: SeatId,
+    target_id: CandidateIdentity,
+) -> Option<u16> {
+    let view = session.observe(actor)?;
+    let cs = view.candidates()?;
+    for (j, cand) in cs.iter().enumerate() {
+        if candidate_identity(session, actor, cand) == target_id {
+            return u16::try_from(j).ok();
+        }
+    }
+    None
+}
+
 fn encode_one_replay(
     pack: &'static LoadedPack,
+    auto_rules: Option<&Arc<DuelRules<'static>>>,
     path: &Path,
     game_id: u64,
     opts: HumanReplayOptions,
@@ -362,6 +401,8 @@ fn encode_one_replay(
         game_ids: Vec::with_capacity(cap),
         is_forced: Vec::with_capacity(cap),
         is_full,
+        v2_rewound_frames: 0,
+        skipped_v2_unmatched: 0,
         skipped_basic_rune: 0,
         skipped_bridge_decline: 0,
         skipped_forced: 0,
@@ -431,6 +472,10 @@ fn encode_one_replay(
         .map_err(|e| format!("enable_explicit_deflect: {e}"))?;
     let mut progress = session.advance().map_err(|e| format!("initial advance: {e}"))?;
     let mut history = PublicHistory::from_opening();
+    // Snapshot of the pre-tap Priority(Choice) state before a burst of manual basic-rune
+    // actions (0x100/0x101) so the subsequent Play/Activate/etc. can be emitted directly in
+    // native PaymentVersion::Auto space (floating_energy=0, runes ready, full auto-pay mask).
+    let mut pending_v2: Option<(SeatId, RiftboundSession<'static, TapeRng>, PublicHistory)> = None;
 
     for (step_offset, dec) in replay.decisions[2..].iter().enumerate() {
         let SessionProgress::Choice(req) = progress else {
@@ -459,29 +504,119 @@ fn encode_one_replay(
             .encode(&action)
             .ok_or_else(|| format!("step {step_offset} raw_codec.encode failed for {action:?}"))?;
 
+        let is_priority_choice = matches!(
+            req.phase,
+            SessionPhase::Priority(PriorityPrompt::Choice { .. })
+        );
+        if !is_priority_choice {
+            pending_v2 = None;
+        }
+
         if dec.bridge_action.is_some() {
+            pending_v2 = None;
             out.skipped_bridge_decline += 1;
         } else {
-            let mut is_suppressed_basic_rune = false;
+            let mut is_priority_basic_rune = false;
+            let mut is_deflect_rune = false;
             if opts.suppress_basic_runes
                 && let BridgeAction::Option(idx) = action
                 && let Some(view) = session.observe(req.actor)
                 && let Some(cs) = view.candidates()
                 && let Some(c) = cs.get(usize::from(idx))
-                && ((matches!(req.phase, SessionPhase::Priority(PriorityPrompt::Choice { .. }))
-                    && matches!(c.kind, 0x100 | 0x101))
-                    || (matches!(
-                        req.phase,
-                        SessionPhase::Priority(
-                            PriorityPrompt::TriggerTarget(_) | PriorityPrompt::TriggerZone(_)
-                        )
-                    ) && matches!(c.kind, 0x2d8 | 0x2d9)))
             {
-                is_suppressed_basic_rune = true;
+                if is_priority_choice && matches!(c.kind, 0x100 | 0x101) {
+                    is_priority_basic_rune = true;
+                } else if matches!(
+                    req.phase,
+                    SessionPhase::Priority(
+                        PriorityPrompt::TriggerTarget(_) | PriorityPrompt::TriggerZone(_)
+                    )
+                ) && matches!(c.kind, 0x2d8 | 0x2d9)
+                {
+                    is_deflect_rune = true;
+                }
             }
 
-            if is_suppressed_basic_rune {
+            if is_priority_basic_rune {
+                if pending_v2
+                    .as_ref()
+                    .is_none_or(|(saved_actor, _, _)| *saved_actor != req.actor)
+                {
+                    pending_v2 = Some((req.actor, session.clone(), history.clone()));
+                }
                 out.skipped_basic_rune += 1;
+            } else if is_deflect_rune {
+                out.skipped_basic_rune += 1;
+            } else if is_priority_choice
+                && let Some(v2_rules) = auto_rules
+                && let BridgeAction::Option(leg_idx) = action
+            {
+                let rewound = pending_v2
+                    .take()
+                    .filter(|(saved_actor, _, _)| *saved_actor == req.actor);
+                let is_rewound = rewound.is_some();
+                let (base_session, base_hist) = match rewound {
+                    Some((_, s, h)) => (s, h),
+                    None => (session.clone(), history.clone()),
+                };
+                let chosen_id = session
+                    .observe(req.actor)
+                    .and_then(|v| v.candidates().and_then(|cs| cs.get(usize::from(leg_idx))).copied())
+                    .map(|c| candidate_identity(&session, req.actor, &c));
+                let reprojected = base_session
+                    .reproject_priority_with_rules(Arc::clone(v2_rules))
+                    .map_err(|e| format!("step {step_offset} reproject_v2: {e}"))?;
+                if let (Some(cid), Some((v2_session, v2_req))) = (chosen_id, reprojected)
+                    && let Some(v2_idx) = find_matching_candidate(&v2_session, v2_req.actor, cid)
+                {
+                    let v2_raw = encode_request(
+                        &v2_session,
+                        v2_req,
+                        pack,
+                        Some(first_seat),
+                        opp_for(v2_req.actor),
+                        base_hist.for_viewer(v2_req.actor),
+                    )
+                    .map_err(|e| format!("step {step_offset} v2 encode_request: {e}"))?;
+                    let pol_codec = v2_raw
+                        .for_policy(pack, opts.fold_equivalent_runes, true)
+                        .map_err(|e| format!("step {step_offset} v2 for_policy: {e}"))?;
+                    if let Some(pol_path) = pol_codec.encode(&BridgeAction::Option(v2_idx)) {
+                        let mut sym_masks = Vec::with_capacity(pol_path.len());
+                        let mut forced = true;
+                        for t in 0..pol_path.len() {
+                            let m = pol_codec.mask(&pol_path[..t]);
+                            if !m.contains(&pol_path[t]) {
+                                return Err(format!(
+                                    "step {step_offset} v2 symbol {t} not in policy prefix mask"
+                                ));
+                            }
+                            if m.len() > 1 {
+                                forced = false;
+                            }
+                            sym_masks.push(m);
+                        }
+                        if !opts.skip_forced || !forced {
+                            out.worlds.push(pol_codec.world);
+                            out.paths.push(pol_path);
+                            out.masks.extend(sym_masks);
+                            out.outcomes.push(outcome_for(v2_req.actor.index()));
+                            out.value_valid.push(is_full);
+                            out.actors.push(v2_req.actor.index());
+                            out.game_ids.push(game_id);
+                            out.is_forced.push(forced);
+                            if is_rewound {
+                                out.v2_rewound_frames += 1;
+                            }
+                        } else {
+                            out.skipped_forced += 1;
+                        }
+                    } else {
+                        out.skipped_v2_unmatched += 1;
+                    }
+                } else {
+                    out.skipped_v2_unmatched += 1;
+                }
             } else {
                 let pol_codec = raw_codec
                     .for_policy(pack, opts.fold_equivalent_runes, opts.suppress_basic_runes)
@@ -581,12 +716,30 @@ pub fn encode_human_replays(
     base_game_id: u64,
     opts: HumanReplayOptions,
 ) -> Result<HumanReplayBatch, String> {
+    let auto_rules = if opts.suppress_basic_runes {
+        Some(
+            DuelRules::prepare_with_payment(
+                &pack.view,
+                pack.default_rules.zones(),
+                PaymentVersion::Auto,
+            )
+            .map_err(|e| format!("prepare auto rules: {e}"))?,
+        )
+    } else {
+        None
+    };
     let results: Vec<Result<EncodedGame, String>> = replay_paths
         .par_iter()
         .enumerate()
         .map(|(i, p)| {
-            encode_one_replay(pack, Path::new(p), base_game_id + i as u64, opts)
-                .map_err(|e| format!("{p}: {e}"))
+            encode_one_replay(
+                pack,
+                auto_rules.as_ref(),
+                Path::new(p),
+                base_game_id + i as u64,
+                opts,
+            )
+            .map_err(|e| format!("{p}: {e}"))
         })
         .collect();
 
@@ -619,6 +772,8 @@ pub fn encode_human_replays(
                     stats.games_prefix += 1;
                 }
                 stats.emitted_frames += g.worlds.len();
+                stats.v2_rewound_frames += g.v2_rewound_frames;
+                stats.skipped_v2_unmatched += g.skipped_v2_unmatched;
                 stats.skipped_basic_rune += g.skipped_basic_rune;
                 stats.skipped_bridge_decline += g.skipped_bridge_decline;
                 stats.skipped_forced += g.skipped_forced;
