@@ -364,6 +364,12 @@ pub fn fold(
                     return entity(trigger_source(trigger, &events[..start])?);
                 }
                 let id = id.as_str()?;
+                if id.contains(":combat-destroy:")
+                    && let Some(tail) = id.rsplit(':').next()
+                    && let Some(found) = entities.get(tail)
+                {
+                    return Some(found.0);
+                }
                 entities
                     .iter()
                     .filter(|(k, _)| id.starts_with(**k))
@@ -395,11 +401,6 @@ pub fn fold(
         if kind == "confirmExtraCost"
             && reclaimed.is_empty()
             && (accepted == Some(false) || haste && list(&p["acceptedKeys"]).len() == 1)
-            && let Some(prev) = steps.last_mut()
-            && prev.kind() == "playCard"
-            && prev.card.is_some()
-            && prev.card == card
-            && prev.seat == who
             && span.iter().any(|e| {
                 e["type"] == "cardPlayed"
                     && e["payload"]["cardInstanceId"] == p["cardInstanceId"]
@@ -409,13 +410,50 @@ pub fn fold(
                     )
             })
         {
-            prev.haste = haste;
-            prev.gains.extend(gains);
-            prev.tap += tap;
-            prev.recycle.extend(recycle);
-            prev.source.source_event_seq_range[1] = source.source_event_seq_range[1];
-            prev.end_index = idx;
-            continue;
+            if let Some(prev) = steps.last_mut()
+                && prev.kind() == "playCard"
+                && prev.card.is_some()
+                && prev.card == card
+                && prev.seat == who
+            {
+                prev.haste = haste;
+                prev.gains.extend(gains);
+                prev.tap += tap;
+                prev.recycle.extend(recycle);
+                prev.source.source_event_seq_range[1] = source.source_event_seq_range[1];
+                prev.end_index = idx;
+                continue;
+            }
+            if let [.., play, choose] = steps.as_mut_slice()
+                && play.kind() == "playCard"
+                && choose.kind() == "chooseTargets"
+                && play.card.is_some()
+                && play.card == card
+                && choose.frame_card == card
+                && play.seat == who
+                && choose.seat == who
+                && play.i() + 1 == choose.source.command_index
+                && choose.i() + 1 == idx
+                && !events
+                    .get(
+                        play.source.source_event_seq_range[0]
+                            ..=choose.source.source_event_seq_range[1],
+                    )
+                    .is_some_and(|prior| {
+                        prior.iter().any(|e| {
+                            e["type"] == "cardPlayed"
+                                && e["payload"]["cardInstanceId"] == p["cardInstanceId"]
+                        })
+                    })
+            {
+                play.haste = haste;
+                play.gains.extend(gains);
+                play.tap += tap;
+                play.recycle.extend(recycle);
+                choose.source.source_event_seq_range[1] = source.source_event_seq_range[1];
+                choose.end_index = idx;
+                continue;
+            }
         }
         // Universal placeStandby multi-command folding (RB-BRIDGE-076):
         // 1) placeStandby + confirmPromptChoice(accepted=true) -> HideForEnergy (flags=1);
@@ -563,6 +601,87 @@ pub fn fold(
             prev.end_index = idx;
             continue;
         }
+        if kind == "chooseTargets"
+            && reclaimed.is_empty()
+            && p["frameId"].is_string()
+            && (1..=3).contains(&targets.len())
+            && targets.iter().all(Option::is_some)
+            && let Some(prev) = steps.last_mut()
+            && prev.kind() == "playCard"
+            && prev.seat == who
+            && prev.i() + 1 == idx
+            && prev.card.is_some()
+            && let Some(prior) = events
+                .get(prev.source.source_event_seq_range[0]..=prev.source.source_event_seq_range[1])
+            && !prior.iter().any(|e| e["type"] == "cardPlayed")
+            && prior.iter().any(|e| {
+                e["type"] == "cardPlayDeclared"
+                    && e["payload"]["by"] == c["issuedBy"]
+                    && entity(&e["payload"]["cardInstanceId"]) == prev.card
+            })
+            && prior.iter().any(|e| {
+                e["type"] == "pausedFramePushed"
+                    && e["payload"]["frame"]["frameId"] == p["frameId"]
+                    && e["payload"]["frame"]["kind"] == "targeting"
+                    && e["payload"]["frame"]["purpose"] == "runeCost"
+            })
+            && span.iter().any(|e| {
+                e["type"] == "targetsChosen"
+                    && e["payload"]["frameId"] == p["frameId"]
+                    && e["payload"]["by"] == c["issuedBy"]
+                    && e["payload"]["targetIds"] == p["targetIds"]
+            })
+            && targets.iter().flatten().all(|&rune| {
+                span.iter().any(|e| {
+                    e["type"] == "runeFlipToggled"
+                        && e["payload"]["playerId"] == c["issuedBy"]
+                        && e["payload"]["flipped"] == true
+                        && e["payload"]["coloredDelta"] == 1
+                        && entity(&e["payload"]["cardInstanceId"]) == Some(rune)
+                })
+            })
+            && span.iter().any(|e| {
+                e["type"] == "runeReclaimed"
+                    && e["payload"]["playerId"] == c["issuedBy"]
+                    && e["payload"]["cardInstanceIds"] == p["targetIds"]
+            })
+            && ((span.iter().any(|e| {
+                e["type"] == "costPaid"
+                    && e["payload"]["playerId"] == c["issuedBy"]
+                    && entity(&e["payload"]["cardInstanceId"]) == prev.card
+            }) && span.iter().any(|e| {
+                e["type"] == "cardPlayed"
+                    && e["payload"]["playerId"] == c["issuedBy"]
+                    && entity(&e["payload"]["cardInstanceId"]) == prev.card
+            })) || (!span
+                .iter()
+                .any(|e| matches!(e["type"].as_str(), Some("costPaid" | "cardPlayed")))
+                && span.iter().any(|e| {
+                    e["type"] == "pausedFramePushed"
+                        && entity(&e["payload"]["frame"]["resume"]["sourceCardId"]) == prev.card
+                })))
+        {
+            let tapped_here = span
+                .iter()
+                .filter(|e| {
+                    e["type"] == "runeTapToggled"
+                        && e["payload"]["playerId"] == c["issuedBy"]
+                        && e["payload"]["tapped"] == true
+                        && e["payload"]["genericDelta"] == 1
+                        && targets.contains(&entity(&e["payload"]["cardInstanceId"]))
+                })
+                .count();
+            prev.tap += tap + tapped_here;
+            for &rune in &targets {
+                if !prev.recycle.contains(&rune) {
+                    prev.recycle.push(rune);
+                }
+            }
+            prev.gains.extend(gains);
+            prev.source.source_event_seq_range[1] = source.source_event_seq_range[1];
+            prev.end_index = idx;
+            continue;
+        }
         let token_choice = match p["selectedOptionId"].as_str() {
             Some("coin") => Some(true),
             Some("draw") => Some(false),
@@ -614,6 +733,14 @@ pub fn fold(
                             | "battlefieldControlReleased"
                             | "resolutionChainClosed"
                             | "spellDuelFocusPassed"
+                            | "combatInitiated"
+                            | "combatPhaseAdvanced"
+                            | "spellDuelInitiated"
+                            | "spellDuelPhaseAdvanced"
+                            | "battlefieldContestPending"
+                            | "battlefieldContestCleared"
+                            | "cleanupOccurrencesConsumed"
+                            | "lifoSuspended"
                     )
                 )
             });

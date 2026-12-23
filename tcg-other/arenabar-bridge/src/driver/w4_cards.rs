@@ -37,7 +37,6 @@ fn ball_slot(p: &Prompt<'_>) -> Option<u16> {
     let item = &resume["resolutionScope"]["lifecycle"]["item"];
     let answer = p.event("promptChoiceConfirmed")?;
     let locked = p.event("resolutionItemConfirmed")?;
-    let window = p.event("reactionWindowEntryAdded")?;
     let mode = payload["selectedOptionId"].as_str()?;
     let offset = match resume["triggerContext"]["matchedTriggerType"].as_str()? {
         "self:onEnterField" => 2,
@@ -48,6 +47,28 @@ fn ball_slot(p: &Prompt<'_>) -> Option<u16> {
         "draw" => offset,
         "damage" => offset + 1,
         _ => return None,
+    };
+    let reaction_recorded = if let Some(window) = p.event("reactionWindowEntryAdded") {
+        window["sourceCardId"] == card
+            && window["sourcePlayer"] == actor
+            && window["resume"]["resolutionScope"]["lifecycle"]["item"] == *item
+            && window["resume"]["pipelineContext"]["mode"]["extra"]["selectedOptionId"] == mode
+            && p.span.windows(2).any(|w| {
+                w[0]["type"] == "resolutionItemConfirmed"
+                    && w[1]["type"] == "reactionWindowEntryAdded"
+            })
+    } else if let Some(pushed) = p.event("pausedFramePushed") {
+        let frame = &pushed["frame"];
+        let pipe = &frame["pausedPipeline"];
+        frame["kind"] == "reactionWindow"
+            && pipe["sourceCardId"] == card
+            && pipe["sourcePlayer"] == actor
+            && pipe["chainId"] == item["chainId"]
+            && p.span.windows(2).any(|w| {
+                w[0]["type"] == "resolutionItemConfirmed" && w[1]["type"] == "pausedFramePushed"
+            })
+    } else {
+        false
     };
     let opts = data["options"].as_array()?;
     (data["choiceType"] == "options"
@@ -67,14 +88,8 @@ fn ball_slot(p: &Prompt<'_>) -> Option<u16> {
         && locked["chainId"] == item["chainId"].as_str()?
         && locked["itemId"] == item["itemId"].as_str()?
         && locked["targetIds"].as_array()?.is_empty()
-        && window["sourceCardId"] == card
-        && window["sourcePlayer"] == actor
-        && window["resume"]["resolutionScope"]["lifecycle"]["item"] == *item
-        && window["resume"]["pipelineContext"]["mode"]["extra"]["selectedOptionId"] == mode
-        && p.span.windows(2).any(|w| {
-            w[0]["type"] == "resolutionItemConfirmed" && w[1]["type"] == "reactionWindowEntryAdded"
-        }))
-    .then_some(slot)
+        && reaction_recorded)
+        .then_some(slot)
 }
 
 fn ball(s: &Game<'_>, o: &Offer, id: u16, p: &Prompt<'_>) -> Option<SessionInput> {

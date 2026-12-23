@@ -224,16 +224,28 @@ impl<'a> Evidence<'a> {
             let [source] = paid["autoGainCards"].as_array()?.as_slice() else {
                 return None;
             };
-            let used = self.event("cardDestroyed")?;
             let gained = self.event("energyGained")?;
             (amount == 1
                 && pending["poolCanCover"] == true
-                && used["controllerIdAtDestroy"] == *actor
-                && used["cardInstanceId"] == *source
                 && gained["playerId"] == *actor
-                && gained["generic"] == 0
-                && gained["colored"]["universal"] == 1)
+                && gained["generic"] == 0)
                 .then_some(())?;
+            if let Some(used) = self.event("cardDestroyed") {
+                (used["controllerIdAtDestroy"] == *actor
+                    && used["cardInstanceId"] == *source
+                    && gained["colored"]["universal"] == 1)
+                    .then_some(())?;
+            } else {
+                let colored = gained["colored"].as_object()?;
+                let locked = paid["flipToLock"].as_object()?;
+                let (domain, val) = colored.iter().next()?;
+                (!self.events.iter().any(|e| e["type"] == "cardDestroyed")
+                    && colored.len() == 1
+                    && *val == 1
+                    && locked.len() == 1
+                    && locked.get(domain).is_some_and(|n| *n == 1))
+                .then_some(())?;
+            }
         } else {
             (ids.len() == usize::from(amount)
                 && paid["autoGainCards"].is_null()
@@ -258,11 +270,11 @@ impl Order {
     pub(super) fn choose(
         &mut self,
         session: &RiftboundSession<'_, TapeRng>,
+        cards: &crate::CardMap,
         offer: &Offer,
         cursor: &mut Cursor,
         steps: &[Intent],
-        r: &Value,
-        t: &Value,
+        (r, t): (&Value, &Value),
     ) -> Option<(SessionInput, usize)> {
         // 只在首次排序时消费源命令。两个原生排序投票之间可以有确认、选目标及付费。
         let first = !self.pending();
@@ -284,6 +296,12 @@ impl Order {
         {
             self.remaining.clear();
             choice
+        } else if first
+            && let Some(distinct) =
+                w6_states::aura_granted_trigger_order(session, cards, offer, cmd, &evidence)
+        {
+            self.remaining = distinct;
+            self.next(offer)?
         } else if offer.options.iter().any(|c| c.subject.is_none()) {
             self.next(&placement::departed(session, offer, &evidence)?)?
         } else if let [a, b] = self.remaining.as_slice()
