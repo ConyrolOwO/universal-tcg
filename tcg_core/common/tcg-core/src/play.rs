@@ -31,8 +31,14 @@ impl Default for ResourcePools {
 }
 
 impl ResourcePools {
+    #[inline]
+    pub fn has_spent(&self) -> bool {
+        !self.spent.is_empty()
+    }
+
     /// Debits committed since the host's last accounting boundary. Credits,
     /// direct balance changes and rolled-back quotes do not count.
+    #[inline]
     pub fn spent_since_reset(&self, seat: SeatId, resource: ResourceId) -> u32 {
         self.spent
             .iter()
@@ -56,6 +62,7 @@ impl ResourcePools {
         }
     }
 
+    #[inline]
     pub fn amount(&self, seat: SeatId, resource: ResourceId) -> Option<u32> {
         self.amounts[usize::from(seat.index())]
             .get(usize::from(resource.0))
@@ -63,6 +70,7 @@ impl ResourcePools {
     }
 
     /// 初始化余额或在费用事务之外由上层规则更新资源。
+    #[inline]
     pub fn set(
         &mut self,
         seat: SeatId,

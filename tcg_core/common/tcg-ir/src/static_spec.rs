@@ -57,6 +57,11 @@ pub enum StaticTargetZone {
 }
 
 impl<'p> StaticSpecRef<'p> {
+    /// True when the rule's target filter exclusively matches the rule's own source entity.
+    pub fn is_self_targeted(&self) -> bool {
+        self.program.is_self_filter(self.filter.index) == Some(true)
+    }
+
     /// Read literal trait grants for indexing unconditional rules in the host.
     pub fn trait_grants(&self) -> Result<Vec<SymbolRef<'p>>, PlaySpecError> {
         let reader = Reader {

@@ -252,6 +252,23 @@ pub fn read_pack(bytes: &[u8]) -> Result<PackView<'_>, PackError> {
     Ok(PackView { header, body })
 }
 
+/// 面向已验证摘要的运行期快速加载路径：校验固定头与预期 SHA-256 后，直接用 rkyv 安全借用归档主体。
+pub fn read_verified_pack<'a>(
+    bytes: &'a [u8],
+    expected_sha256: &[u8; 32],
+) -> Result<PackView<'a>, PackError> {
+    let header = read_header(bytes)?;
+    if header.content_sha256 != *expected_sha256 {
+        return Err(PackError::ChecksumMismatch {
+            declared: header.content_sha256,
+            computed: *expected_sha256,
+        });
+    }
+    let body = rkyv::access::<ArchivedGamePack, ArchiveError>(&bytes[PACK_HEADER_LEN..])
+        .map_err(PackError::Archive)?;
+    Ok(PackView { header, body })
+}
+
 fn check_abi(ir: u16, dialect: u16) -> Result<(), PackError> {
     if ir == 0 || dialect == 0 {
         return Err(PackError::InvalidAbi { ir, dialect });
@@ -364,6 +381,36 @@ mod tests {
         assert!(matches!(
             read_header(&bytes),
             Err(PackError::MissingChecksum)
+        ));
+    }
+
+    #[test]
+    fn verified_pack_accepts_expected_digest_and_rejects_mismatch_or_corrupt_body() {
+        let identity = identity();
+        let pack = GamePack {
+            strings: vec!["verified load string".into()],
+            ..GamePack::default()
+        };
+        let bytes = encode_pack(&identity, &pack).unwrap();
+        let full = read_pack(&bytes).unwrap();
+        let expected = full.header.content_sha256;
+
+        let fast = read_verified_pack(&bytes, &expected).unwrap();
+        assert_eq!(fast.header, full.header);
+        assert_eq!(fast.body.strings[0].as_str(), "verified load string");
+
+        let mut wrong = expected;
+        wrong[0] ^= 0xff;
+        assert!(matches!(
+            read_verified_pack(&bytes, &wrong),
+            Err(PackError::ChecksumMismatch { .. })
+        ));
+
+        let mut corrupt = bytes;
+        corrupt[PACK_HEADER_LEN..].fill(0xff);
+        assert!(matches!(
+            read_verified_pack(&corrupt, &expected),
+            Err(PackError::Archive(_))
         ));
     }
 }

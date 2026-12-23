@@ -11,14 +11,17 @@ pub(super) struct Fields<'a> {
 }
 
 impl<'a> Fields<'a> {
+    #[inline(always)]
     pub fn new(program: RuleProgram<'a>, cells: &'a [ArchivedOperandCell]) -> Self {
         Self { program, cells }
     }
 
+    #[inline(always)]
     pub fn node(program: RuleProgram<'a>, index: u32) -> Result<Self, VmError> {
         Ok(Self::new(program, program.node_fields(index)?))
     }
 
+    #[inline(always)]
     pub fn optional(self, name: &'static str) -> Option<&'a ArchivedCellValue> {
         let key = symbol_tag(name);
         self.cells
@@ -27,14 +30,17 @@ impl<'a> Fields<'a> {
             .map(|field| &field.value)
     }
 
+    #[inline(always)]
     pub fn value(self, name: &'static str) -> Result<&'a ArchivedCellValue, VmError> {
         self.optional(name).ok_or(VmError::MissingField(name))
     }
 
+    #[inline(always)]
     pub fn node_id(self, name: &'static str) -> Result<u32, VmError> {
         cell_node(self.value(name)?)
     }
 
+    #[inline(always)]
     pub fn optional_node(self, name: &'static str) -> Result<Option<u32>, VmError> {
         self.optional(name)
             .filter(|cell| !matches!(cell, ArchivedCellValue::Null))
@@ -42,10 +48,12 @@ impl<'a> Fields<'a> {
             .transpose()
     }
 
+    #[inline(always)]
     pub fn string(self, name: &'static str) -> Result<u32, VmError> {
         cell_id(self.value(name)?)
     }
 
+    #[inline(always)]
     pub fn optional_string(self, name: &'static str) -> Result<Option<u32>, VmError> {
         self.optional(name)
             .filter(|cell| !matches!(cell, ArchivedCellValue::Null))
@@ -53,6 +61,7 @@ impl<'a> Fields<'a> {
             .transpose()
     }
 
+    #[inline(always)]
     pub fn bool(self, name: &'static str) -> Result<bool, VmError> {
         match self.value(name)? {
             ArchivedCellValue::Bool(value) => Ok(*value),
@@ -60,11 +69,13 @@ impl<'a> Fields<'a> {
         }
     }
 
+    #[inline(always)]
     pub fn list(self, name: &'static str) -> Result<&'a [ArchivedOperandCell], VmError> {
         list(self.program, self.value(name)?)
     }
 }
 
+#[inline(always)]
 pub(super) fn cell_node(cell: &ArchivedCellValue) -> Result<u32, VmError> {
     match cell {
         ArchivedCellValue::Node(index) => Ok(index.to_native()),
@@ -72,6 +83,7 @@ pub(super) fn cell_node(cell: &ArchivedCellValue) -> Result<u32, VmError> {
     }
 }
 
+#[inline(always)]
 pub(super) fn cell_id(cell: &ArchivedCellValue) -> Result<u32, VmError> {
     match cell {
         ArchivedCellValue::String(index) => Ok(index.to_native()),
@@ -79,6 +91,7 @@ pub(super) fn cell_id(cell: &ArchivedCellValue) -> Result<u32, VmError> {
     }
 }
 
+#[inline(always)]
 pub(super) fn string_id(pack: &ArchivedGamePack, index: u32) -> Result<u32, VmError> {
     if pack.strings.get(index as usize).is_some() {
         Ok(index)
@@ -87,6 +100,7 @@ pub(super) fn string_id(pack: &ArchivedGamePack, index: u32) -> Result<u32, VmEr
     }
 }
 
+#[inline(always)]
 pub(super) fn unsigned(cell: &ArchivedCellValue) -> Result<u64, VmError> {
     match cell {
         ArchivedCellValue::Unsigned(value) => Ok(value.to_native()),
@@ -94,6 +108,7 @@ pub(super) fn unsigned(cell: &ArchivedCellValue) -> Result<u64, VmError> {
     }
 }
 
+#[inline(always)]
 pub(super) fn integer(cell: &ArchivedCellValue) -> Result<i64, VmError> {
     match cell {
         ArchivedCellValue::Int(value) => Ok(value.to_native()),
@@ -101,6 +116,7 @@ pub(super) fn integer(cell: &ArchivedCellValue) -> Result<i64, VmError> {
     }
 }
 
+#[inline(always)]
 pub(super) fn list<'a>(
     program: RuleProgram<'a>,
     cell: &ArchivedCellValue,
@@ -111,6 +127,7 @@ pub(super) fn list<'a>(
     }
 }
 
+#[inline(always)]
 pub(super) fn symbol_id(
     pack: &ArchivedGamePack,
     cell: &ArchivedCellValue,

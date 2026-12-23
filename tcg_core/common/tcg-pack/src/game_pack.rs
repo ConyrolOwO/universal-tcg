@@ -6,10 +6,11 @@ use rkyv::{Archive, Deserialize, Serialize};
 
 pub use container::{
     PACK_ALIGNMENT, PACK_FORMAT_VERSION, PACK_HEADER_LEN, PackBytes, PackError, PackHeader,
-    PackIdentity, PackView, encode_pack, read_header, read_pack,
+    PackIdentity, PackView, encode_pack, read_header, read_pack, read_verified_pack,
 };
 
 /// 规范化字段名与表达式标签所用的 FNV-1a 指纹。
+#[inline(always)]
 pub const fn symbol_tag(name: &str) -> u32 {
     let mut tag = 0x811c_9dc5u32;
     let bytes = name.as_bytes();

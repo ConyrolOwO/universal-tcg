@@ -98,6 +98,7 @@ pub struct RuleProgram<'a> {
 
 impl<'a> RuleProgram<'a> {
     /// Bounds-check the global slot spans and the optional local root.
+    #[inline]
     pub fn new(pack: &'a ArchivedGamePack, slot_index: u32) -> Result<Self, ProgramError> {
         let slot = at(
             pack.bytecode.slots.as_slice(),
@@ -133,27 +134,33 @@ impl<'a> RuleProgram<'a> {
         })
     }
 
+    #[inline]
     pub fn slot(&self) -> &'a ArchivedSlotDef {
         self.slot
     }
 
+    #[inline]
     pub fn root(&self) -> Option<&'a ArchivedExprNode> {
         self.root
     }
 
+    #[inline]
     pub fn instruction(&self, index: u32) -> Result<&'a ArchivedInstructionWord, ProgramError> {
         at(self.instructions, index, ProgramPool::Instructions)
     }
 
+    #[inline]
     pub fn node(&self, index: u32) -> Result<&'a ArchivedExprNode, ProgramError> {
         at(self.nodes, index, ProgramPool::Nodes)
     }
 
+    #[inline]
     pub fn operand(&self, index: u32) -> Result<&'a ArchivedOperandCell, ProgramError> {
         at(self.operands, index, ProgramPool::Operands)
     }
 
     /// Resolve an instruction's field span relative to this slot's operand pool.
+    #[inline]
     pub fn instruction_fields(
         &self,
         index: u32,
@@ -162,11 +169,13 @@ impl<'a> RuleProgram<'a> {
     }
 
     /// Resolve a node's field span relative to this slot's operand pool.
+    #[inline]
     pub fn node_fields(&self, index: u32) -> Result<&'a [ArchivedOperandCell], ProgramError> {
         self.operands_in(&self.node(index)?.fields)
     }
 
     /// Resolve a field or list span relative to this slot's operand pool.
+    #[inline]
     pub fn operands_in(
         &self,
         span: &ArchivedSpan,
@@ -175,13 +184,27 @@ impl<'a> RuleProgram<'a> {
     }
 
     /// Read the typed opcode and return an error for an unrecognized number.
+    #[inline]
     pub fn opcode(&self, index: u32) -> Result<Opcode, ProgramError> {
         let opcode = self.instruction(index)?.opcode.to_native();
-        OPCODES
-            .iter()
-            .copied()
-            .find(|candidate| *candidate as u16 == opcode)
-            .ok_or(ProgramError::UnknownOpcode { index, opcode })
+        match opcode {
+            1 => Ok(Opcode::Bind),
+            2 => Ok(Opcode::EmitIntent),
+            3 => Ok(Opcode::ReplaceOriginal),
+            4 => Ok(Opcode::SelectCards),
+            5 => Ok(Opcode::ChooseMode),
+            6 => Ok(Opcode::AllocateBudget),
+            7 => Ok(Opcode::OfferPlay),
+            8 => Ok(Opcode::Branch),
+            9 => Ok(Opcode::ForEach),
+            10 => Ok(Opcode::RetargetChainItem),
+            11 => Ok(Opcode::RegisterDelayedTrigger),
+            12 => Ok(Opcode::EmitReflexiveTrigger),
+            13 => Ok(Opcode::CallSubroutine),
+            14 => Ok(Opcode::Return),
+            15 => Ok(Opcode::DialectOp),
+            _ => Err(ProgramError::UnknownOpcode { index, opcode }),
+        }
     }
 
     /// 读取表达式节点标签哈希。
@@ -190,6 +213,13 @@ impl<'a> RuleProgram<'a> {
         Some(self.node(index).ok()?.tag.to_native())
     }
 
+    /// 检查当前槽位任意表达式节点是否使用指定标签。
+    #[inline]
+    pub fn has_node_tag(&self, tag: u32) -> bool {
+        self.nodes.iter().any(|node| node.tag.to_native() == tag)
+    }
+
+    #[inline(always)]
     fn node_field_cell(&self, node: u32, key: &str) -> Option<&'a ArchivedCellValue> {
         let tag = tcg_pack::game_pack::symbol_tag(key);
         self.node_fields(node)
@@ -199,6 +229,7 @@ impl<'a> RuleProgram<'a> {
             .map(|field| &field.value)
     }
 
+    #[inline(always)]
     fn instruction_field_cell(&self, index: u32, key: &str) -> Option<&'a ArchivedCellValue> {
         let tag = tcg_pack::game_pack::symbol_tag(key);
         self.instruction_fields(index)
@@ -492,24 +523,7 @@ impl<'a> RuleProgram<'a> {
     }
 }
 
-const OPCODES: &[Opcode] = &[
-    Opcode::Bind,
-    Opcode::EmitIntent,
-    Opcode::ReplaceOriginal,
-    Opcode::SelectCards,
-    Opcode::ChooseMode,
-    Opcode::AllocateBudget,
-    Opcode::OfferPlay,
-    Opcode::Branch,
-    Opcode::ForEach,
-    Opcode::RetargetChainItem,
-    Opcode::RegisterDelayedTrigger,
-    Opcode::EmitReflexiveTrigger,
-    Opcode::CallSubroutine,
-    Opcode::Return,
-    Opcode::DialectOp,
-];
-
+#[inline]
 fn at<T>(values: &[T], index: u32, pool: ProgramPool) -> Result<&T, ProgramError> {
     usize::try_from(index)
         .ok()
@@ -521,6 +535,7 @@ fn at<T>(values: &[T], index: u32, pool: ProgramPool) -> Result<&T, ProgramError
         })
 }
 
+#[inline]
 fn in_span<'a, T>(
     values: &'a [T],
     span: &ArchivedSpan,

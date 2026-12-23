@@ -29,7 +29,7 @@ use self::{
 
 pub const ENTITY_CAPACITY: usize = 512;
 pub const ZONE_CAPACITY: usize = 128;
-const PROJECTION_HISTORY: usize = 8;
+const PROJECTION_HISTORY: usize = 32;
 const _: () = assert!(ZONE_CAPACITY <= u128::BITS as usize);
 
 static NEXT_WORLD: AtomicU64 = AtomicU64::new(1);
@@ -48,14 +48,17 @@ fn world_identity() -> u64 {
 pub struct KeywordBitset([u64; 2]);
 
 impl KeywordBitset {
+    #[inline]
     pub const fn from_words(words: [u64; 2]) -> Self {
         Self(words)
     }
 
+    #[inline]
     pub const fn words(self) -> [u64; 2] {
         self.0
     }
 
+    #[inline]
     pub fn contains(self, keyword: u8) -> bool {
         let word = usize::from(keyword / 64);
         self.0
@@ -63,6 +66,7 @@ impl KeywordBitset {
             .is_some_and(|value| value & (1 << (keyword % 64)) != 0)
     }
 
+    #[inline]
     pub fn with(mut self, keyword: u8, present: bool) -> Option<Self> {
         let word = self.0.get_mut(usize::from(keyword / 64))?;
         let bit = 1 << (keyword % 64);
@@ -188,6 +192,7 @@ pub struct WorldState {
     identity: u64,
     revision: u64,
     characteristics_revision: u64,
+    membership_revision: u64,
     projection_changes: [u128; PROJECTION_HISTORY],
 }
 
@@ -202,6 +207,7 @@ impl Clone for WorldState {
             identity: world_identity(),
             revision: 0,
             characteristics_revision: 0,
+            membership_revision: 0,
             projection_changes: [0; PROJECTION_HISTORY],
         }
     }
@@ -220,10 +226,12 @@ impl WorldState {
             identity: world_identity(),
             revision: 0,
             characteristics_revision: 0,
+            membership_revision: 0,
             projection_changes: [0; PROJECTION_HISTORY],
         })
     }
 
+    #[inline]
     pub const fn seat_count(&self) -> u8 {
         self.seats
     }
@@ -232,37 +240,50 @@ impl WorldState {
         size_of::<Storage>()
     }
 
+    #[inline]
     pub fn entity_count(&self) -> u16 {
         self.storage.entity_count
     }
 
+    #[inline]
     pub fn zone_count(&self) -> u8 {
         self.storage.zone_count
     }
 
+    #[inline]
     pub fn entity(&self, id: EntityId) -> Option<&EntityState> {
         self.storage.location(id)?;
         Some(&self.storage.entities[usize::from(id.0)])
     }
 
     /// Iterates over live entities in ascending ID order.
+    #[inline]
     pub fn entities(&self) -> impl ExactSizeIterator<Item = (EntityId, &EntityState)> {
         self.storage.entities()
     }
 
+    #[inline]
     pub(crate) fn entity_index_bound(&self) -> usize {
         usize::from(self.storage.entity_bound)
     }
 
+    #[inline]
     pub(crate) const fn cache_key(&self) -> (u64, u64) {
         (self.identity, self.revision)
     }
 
-    pub(crate) const fn characteristics_key(&self) -> (u64, u64) {
+    #[inline]
+    pub(crate) const fn membership_key(&self) -> (u64, u64) {
+        (self.identity, self.membership_revision)
+    }
+
+    #[inline]
+    pub const fn characteristics_key(&self) -> (u64, u64) {
         (self.identity, self.characteristics_revision)
     }
 
     /// Zones that may differ from a recent projection of this world.
+    #[inline]
     pub(crate) fn changed_zones_since(&self, key: Option<(u64, u64)>) -> u128 {
         let Some((identity, revision)) = key else {
             return u128::MAX;
@@ -278,22 +299,27 @@ impl WorldState {
     }
 
     /// Whether additional game-owned state would need to join a world transaction.
+    #[inline]
     pub fn has_savepoint(&self) -> bool {
         self.trail.is_open()
     }
 
+    #[inline]
     pub fn zone(&self, id: ZoneId) -> Option<ZoneSpec> {
         self.storage.zone(id)
     }
 
+    #[inline]
     pub fn members(&self, id: ZoneId) -> Option<&[EntityId]> {
         self.storage.members(id)
     }
 
+    #[inline]
     pub fn locate(&self, entity: EntityId) -> Option<Location> {
         self.storage.location(entity)
     }
 
+    #[inline]
     pub fn bind_entity(&self, entity: EntityId) -> Option<EntityRef> {
         let incarnation = self.entity(entity)?.incarnation;
         Some(EntityRef {
@@ -302,6 +328,7 @@ impl WorldState {
         })
     }
 
+    #[inline]
     pub fn resolve_entity(&self, reference: EntityRef) -> Option<&EntityState> {
         self.entity(reference.entity)
             .filter(|entity| entity.incarnation == reference.incarnation)
@@ -309,6 +336,7 @@ impl WorldState {
 
     /// Compare a current object with a reference captured before it moved.
     /// The captured incarnation must belong to this allocation of the ID.
+    #[inline]
     pub fn same_object(&self, active: EntityRef, prior: EntityRef) -> bool {
         active.entity == prior.entity
             && prior.incarnation <= active.incarnation
@@ -329,7 +357,7 @@ impl WorldState {
         }
         let id = self.storage_mut().add_zone(zone);
         self.trail.record(UndoEntry::AddZone);
-        self.changed_in_zones(1 << id.0);
+        self.changed_membership_in_zones(1 << id.0);
         Ok(id)
     }
 
@@ -365,7 +393,7 @@ impl WorldState {
             vacant_incarnation,
             prior_start,
         });
-        self.changed_in_zones(1 << to.zone.0);
+        self.changed_membership_in_zones(1 << to.zone.0);
         Ok(id)
     }
 
@@ -390,7 +418,7 @@ impl WorldState {
             location,
             prior,
         });
-        self.changed_in_zones(1 << location.zone.0);
+        self.changed_membership_in_zones(1 << location.zone.0);
         Ok(())
     }
 
@@ -477,7 +505,7 @@ impl WorldState {
         if same_zone {
             self.changed_projection(zones);
         } else {
-            self.changed_in_zones(zones);
+            self.changed_membership_in_zones(zones);
         }
         Ok(())
     }
@@ -630,7 +658,12 @@ impl WorldState {
     }
 
     fn changed(&mut self) {
-        self.changed_in_zones(u128::MAX);
+        self.changed_membership_in_zones(u128::MAX);
+    }
+
+    fn changed_membership_in_zones(&mut self, zones: u128) {
+        self.membership_revision = self.membership_revision.wrapping_add(1);
+        self.changed_in_zones(zones);
     }
 
     fn changed_in_zones(&mut self, zones: u128) {
@@ -644,6 +677,7 @@ impl WorldState {
         if self.revision == 0 {
             self.identity = world_identity();
             self.characteristics_revision = 0;
+            self.membership_revision = 0;
         }
     }
 

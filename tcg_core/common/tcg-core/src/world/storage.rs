@@ -56,6 +56,7 @@ impl Default for Storage {
 }
 
 impl Storage {
+    #[inline]
     pub(super) fn location(&self, entity: EntityId) -> Option<Location> {
         let location = *self.locations.get(usize::from(entity.0))?;
         (location != VACANT_LOCATION).then_some(location)
@@ -76,6 +77,7 @@ impl Storage {
             .then_some((EntityId(self.entity_bound), None))
     }
 
+    #[inline]
     pub(super) fn entities(&self) -> impl ExactSizeIterator<Item = (EntityId, &EntityState)> {
         LiveEntities {
             storage: self,
@@ -84,12 +86,14 @@ impl Storage {
         }
     }
 
+    #[inline]
     pub(super) fn zone(&self, zone: ZoneId) -> Option<ZoneSpec> {
         self.live_zones()
             .get(usize::from(zone.0))
             .map(|entry| entry.spec)
     }
 
+    #[inline]
     pub(super) fn members(&self, zone: ZoneId) -> Option<&[EntityId]> {
         let entry = self.live_zones().get(usize::from(zone.0))?;
         Some(&self.order[entry.range()])

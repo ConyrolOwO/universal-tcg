@@ -261,7 +261,8 @@ pub struct ObservationCache {
     candidates: Arc<Vec<CandidateAction>>,
     choice_schema: Option<ChoiceSchema>,
     world_key: Option<(u64, u64)>,
-    default_visibility: bool,
+    membership_key: Option<(u64, u64)>,
+    override_zones: Option<u128>,
 }
 
 #[derive(Clone)]
@@ -279,6 +280,11 @@ impl VisibleEntities {
     fn insert(&mut self, entity: EntityId) {
         let index = usize::from(entity.0);
         self.0[index / 64] |= 1 << (index % 64);
+    }
+
+    fn remove(&mut self, entity: EntityId) {
+        let index = usize::from(entity.0);
+        self.0[index / 64] &= !(1 << (index % 64));
     }
 
     fn contains(&self, entity: EntityId) -> bool {
@@ -326,7 +332,8 @@ impl Clone for ObservationCache {
             candidates: Arc::clone(&self.candidates),
             choice_schema: self.choice_schema,
             world_key: self.world_key,
-            default_visibility: self.default_visibility,
+            membership_key: self.membership_key,
+            override_zones: self.override_zones,
         }
     }
 }
@@ -348,7 +355,8 @@ impl ObservationCache {
             candidates: Arc::default(),
             choice_schema: None,
             world_key: None,
-            default_visibility: false,
+            membership_key: None,
+            override_zones: None,
         }
     }
 
@@ -363,7 +371,8 @@ impl ObservationCache {
         }
         self.choice_schema = None;
         self.world_key = None;
-        self.default_visibility = false;
+        self.membership_key = None;
+        self.override_zones = None;
         for seat in [Some(self.viewer), ballot.map(|ballot| ballot.active)]
             .into_iter()
             .flatten()
@@ -403,7 +412,23 @@ impl ObservationCache {
         ballot: Option<Ballot<'_>>,
         visibility: impl Fn(SeatId, EntityRef, Location, ZoneSpec) -> Option<bool>,
     ) -> Result<(), ObservationError> {
-        Self::rebuild_group(observers, world, ballot, Some(&visibility))
+        Self::rebuild_group(observers, world, ballot, Some(&visibility), u128::MAX)
+    }
+
+    /// Atomically refresh a group of observers where `visibility` can only
+    /// override zones whose bit is set in `override_zones`.
+    pub fn rebuild_all_masked<const N: usize>(
+        observers: &mut [Self; N],
+        world: &WorldState,
+        ballot: Option<Ballot<'_>>,
+        override_zones: u128,
+        visibility: impl Fn(SeatId, EntityRef, Location, ZoneSpec) -> Option<bool>,
+    ) -> Result<(), ObservationError> {
+        if override_zones == 0 {
+            Self::rebuild_group(observers, world, ballot, None, 0)
+        } else {
+            Self::rebuild_group(observers, world, ballot, Some(&visibility), override_zones)
+        }
     }
 
     /// Refresh using only each zone's default visibility.
@@ -412,7 +437,7 @@ impl ObservationCache {
         world: &WorldState,
         ballot: Option<Ballot<'_>>,
     ) -> Result<(), ObservationError> {
-        Self::rebuild_group(observers, world, ballot, None)
+        Self::rebuild_group(observers, world, ballot, None, 0)
     }
 
     fn rebuild_group<const N: usize>(
@@ -420,6 +445,7 @@ impl ObservationCache {
         world: &WorldState,
         ballot: Option<Ballot<'_>>,
         visibility: Option<&VisibilityOverride<'_>>,
+        override_zones: u128,
     ) -> Result<(), ObservationError> {
         if world.has_savepoint() {
             return Err(ObservationError::UncommittedWorld);
@@ -434,19 +460,127 @@ impl ObservationCache {
             return Err(ObservationError::UnavailableSeat(seat));
         }
 
-        let default_visibility = visibility.is_none();
-        let visible = if default_visibility
-            && observers
-                .iter()
-                .all(|cache| cache.default_visibility && cache.is_current(world))
-        {
-            observers.each_ref().map(|cache| cache.projection.visible)
+        let effective_override_zones = if visibility.is_some() {
+            override_zones
         } else {
-            Self::visible_entities(world, viewers, visibility)
+            0
+        };
+        // Fast path: every observer is already current on this world revision
+        // and carries the same override zone mask.
+        if observers.iter().all(|cache| {
+            cache.is_current(world) && cache.override_zones == Some(effective_override_zones)
+        }) {
+            let mut overrides_match = true;
+            if effective_override_zones != 0
+                && let Some(visibility) = visibility
+            {
+                let mut rem = effective_override_zones;
+                'check: while rem != 0 {
+                    let raw = rem.trailing_zeros() as u8;
+                    rem &= rem - 1;
+                    let zone_id = ZoneId(raw);
+                    let Some(zone) = world.zone(zone_id) else {
+                        continue;
+                    };
+                    let Some(members) = world.members(zone_id) else {
+                        continue;
+                    };
+                    for (slot, &id) in members.iter().enumerate() {
+                        let reference = world.bind_entity(id).expect("member is in the world");
+                        let location = Location {
+                            zone: zone_id,
+                            slot: slot as u16,
+                        };
+                        for (cache, viewer) in observers.iter().zip(viewers) {
+                            let expected = visibility(viewer, reference, location, zone)
+                                .unwrap_or_else(|| zone.visible_to.contains(viewer));
+                            if cache.projection.visible.contains(id) != expected {
+                                overrides_match = false;
+                                break 'check;
+                            }
+                        }
+                    }
+                }
+            }
+            if overrides_match {
+                if let Some(ballot) = ballot {
+                    for cache in observers.iter() {
+                        if ballot.active == cache.viewer {
+                            let tracked = &cache.projection.tracked;
+                            for (index, action) in ballot.actions.iter().enumerate() {
+                                for reference in action.subject.into_iter().chain(action.target) {
+                                    let valid = tracked
+                                        .get(usize::from(reference.entity.0))
+                                        .and_then(|slot| *slot)
+                                        .is_some_and(|t| t.reference == reference);
+                                    if !valid {
+                                        if world.resolve_entity(reference).is_none() {
+                                            return Err(ObservationError::StaleCandidate(index));
+                                        }
+                                        return Err(ObservationError::HiddenCandidate(index));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                for cache in observers.iter_mut() {
+                    cache.publish_ballot_checked(ballot);
+                }
+                return Ok(());
+            }
+        }
+        let mem_key = world.membership_key();
+        let visibility_unchanged = effective_override_zones == 0
+            && observers.iter().all(|cache| {
+                cache.membership_key == Some(mem_key) && cache.override_zones == Some(0)
+            });
+        let visible = if visibility_unchanged {
+            observers.each_ref().map(|cache| cache.projection.visible)
+        } else if observers.iter().all(|cache| {
+            cache.membership_key == Some(mem_key)
+                && cache.override_zones == Some(effective_override_zones)
+        }) {
+            let mut reused = observers.each_ref().map(|cache| cache.projection.visible);
+            if effective_override_zones != 0
+                && let Some(visibility) = visibility
+            {
+                let mut rem = effective_override_zones;
+                while rem != 0 {
+                    let raw = rem.trailing_zeros() as u8;
+                    rem &= rem - 1;
+                    let zone_id = ZoneId(raw);
+                    let Some(zone) = world.zone(zone_id) else {
+                        continue;
+                    };
+                    let Some(members) = world.members(zone_id) else {
+                        continue;
+                    };
+                    for (slot, &id) in members.iter().enumerate() {
+                        let reference = world.bind_entity(id).expect("member is in the world");
+                        let location = Location {
+                            zone: zone_id,
+                            slot: slot as u16,
+                        };
+                        for (vis, viewer) in reused.iter_mut().zip(viewers) {
+                            if visibility(viewer, reference, location, zone)
+                                .unwrap_or_else(|| zone.visible_to.contains(viewer))
+                            {
+                                vis.insert(id);
+                            } else {
+                                vis.remove(id);
+                            }
+                        }
+                    }
+                }
+            }
+            reused
+        } else {
+            Self::visible_entities(world, viewers, visibility, override_zones)
         };
         let refresh: [bool; N] = std::array::from_fn(|index| {
             !observers[index].is_current(world)
-                || observers[index].projection.visible != visible[index]
+                || (!visibility_unchanged && observers[index].projection.visible != visible[index])
         });
         // Check every fallible part before replacing either viewer's snapshot.
         for ((cache, visible), refresh) in observers.iter().zip(visible).zip(refresh) {
@@ -480,16 +614,18 @@ impl ObservationCache {
 
         for ((cache, visible), refresh) in observers.iter_mut().zip(visible).zip(refresh) {
             if refresh {
-                let dirty = world.changed_zones_since(cache.world_key)
-                    | visible.changed_zones(cache.projection.visible, world);
+                let dirty = if visibility_unchanged {
+                    world.changed_zones_since(cache.world_key)
+                } else {
+                    world.changed_zones_since(cache.world_key)
+                        | visible.changed_zones(cache.projection.visible, world)
+                };
                 cache
                     .rebuild_board(world, visible, dirty)
                     .expect("observer alias capacity was checked");
             }
-            cache.default_visibility = default_visibility;
-            cache
-                .publish_ballot(world, ballot)
-                .expect("ballot was checked");
+            cache.override_zones = Some(effective_override_zones);
+            cache.publish_ballot_checked(ballot);
         }
         Ok(())
     }
@@ -498,15 +634,21 @@ impl ObservationCache {
         world: &WorldState,
         viewers: [SeatId; N],
         visibility: Option<&VisibilityOverride<'_>>,
+        override_zones: u128,
     ) -> [VisibleEntities; N] {
         let mut visible = [VisibleEntities::default(); N];
         for zone_id in (0..world.zone_count()).map(ZoneId) {
             let zone = world.zone(zone_id).expect("zone is in the world");
-            if visibility.is_none() && !viewers.iter().any(|&seat| zone.visible_to.contains(seat)) {
+            let has_override =
+                visibility.is_some() && (override_zones & (1u128 << zone_id.0)) != 0;
+            if !has_override && !viewers.iter().any(|&seat| zone.visible_to.contains(seat)) {
                 continue;
             }
             let members = world.members(zone_id).expect("zone is in the world");
-            if let Some(visibility) = visibility {
+            if members.is_empty() {
+                continue;
+            }
+            if has_override && let Some(visibility) = visibility {
                 for (slot, &id) in members.iter().enumerate() {
                     let reference = world.bind_entity(id).expect("member is in the world");
                     let location = Location {
@@ -557,6 +699,88 @@ impl ObservationCache {
         visible: VisibleEntities,
         dirty: u128,
     ) -> Result<(), ObservationError> {
+        // Fast in-place update when visibility is unchanged and every dirty zone
+        // either has 0 visible cards or is a public zone with unchanged card count.
+        if dirty != u128::MAX
+            && dirty != 0
+            && visible == self.projection.visible
+            && self.projection.zones.len() == usize::from(world.zone_count())
+            && let Some(projection) = Arc::get_mut(&mut self.projection)
+        {
+            let mut can_update_in_place = true;
+            let mut rem = dirty;
+            while rem != 0 {
+                let raw_zone = rem.trailing_zeros() as u8;
+                rem &= rem - 1;
+                let Some(old) = projection.zones.get(usize::from(raw_zone)) else {
+                    can_update_in_place = false;
+                    break;
+                };
+                let zone = ZoneId(raw_zone);
+                let Some(spec) = world.zone(zone) else {
+                    can_update_in_place = false;
+                    break;
+                };
+                let Some(members) = world.members(zone) else {
+                    can_update_in_place = false;
+                    break;
+                };
+                if old.visible == 0 {
+                    if members.iter().any(|&id| visible.contains(id)) {
+                        can_update_in_place = false;
+                        break;
+                    }
+                } else if members.len() != usize::from(old.total)
+                    || !spec.visible_to.contains(self.viewer)
+                    || members.len() != usize::from(old.visible)
+                {
+                    can_update_in_place = false;
+                    break;
+                }
+            }
+            if can_update_in_place {
+                let mut rem = dirty;
+                while rem != 0 {
+                    let raw_zone = rem.trailing_zeros() as u8;
+                    rem &= rem - 1;
+                    let zone = ZoneId(raw_zone);
+                    let members = world.members(zone).expect("zone is in the world");
+                    let old = projection.zones[usize::from(raw_zone)];
+                    if old.visible == 0 {
+                        projection.zones[usize::from(raw_zone)].total = members.len() as u16;
+                        continue;
+                    }
+                    let start = usize::from(old.start);
+                    for (position, &entity) in members.iter().enumerate() {
+                        let state = world.entity(entity).expect("member is in the world");
+                        let reference = EntityRef {
+                            entity,
+                            incarnation: state.incarnation,
+                        };
+                        let handle = Self::track(
+                            &mut projection.tracked,
+                            &mut self.last_handle,
+                            reference,
+                        )?;
+                        projection.cards[start + position] = ObservedCard {
+                            handle,
+                            definition: state.definition,
+                            anchor: SpatialAnchor {
+                                zone,
+                                slot: Some(position as u16),
+                            },
+                            owner: state.owner,
+                            controller: state.controller,
+                            orientation: state.orientation,
+                            keywords: state.keywords,
+                        };
+                    }
+                }
+                self.world_key = Some(world.cache_key());
+                self.membership_key = Some(world.membership_key());
+                return Ok(());
+            }
+        }
         // Keep the preceding flat slices until the new projection is complete.
         // A shared projection remains owned by the fork.
         let mut shared_prior = None;
@@ -669,7 +893,38 @@ impl ObservationCache {
         }
         projection.visible = visible;
         self.world_key = Some(world.cache_key());
+        self.membership_key = Some(world.membership_key());
         Ok(())
+    }
+
+    fn publish_ballot_checked(&mut self, ballot: Option<Ballot<'_>>) {
+        self.choice_schema = None;
+        if let Some(ballot) = ballot.filter(|ballot| ballot.active == self.viewer) {
+            if Arc::get_mut(&mut self.candidates).is_none() {
+                self.candidates = Arc::new(Vec::with_capacity(ballot.actions.len()));
+            }
+            let candidates =
+                Arc::get_mut(&mut self.candidates).expect("ballot owns its candidates");
+            candidates.clear();
+            let tracked = &self.projection.tracked;
+            for action in ballot.actions {
+                let project = |entity: EntityRef| {
+                    tracked[usize::from(entity.entity.0)]
+                        .filter(|entry| entry.reference == entity)
+                        .expect("ballot was checked")
+                        .handle
+                };
+                candidates.push(CandidateAction {
+                    subject: action.subject.map(project),
+                    target: action.target.map(project),
+                    kind: action.kind,
+                    aux: action.aux,
+                    flags: action.flags,
+                    cost_ref: action.cost_ref,
+                });
+            }
+            self.choice_schema = Some(ballot.schema);
+        }
     }
 
     fn publish_ballot(
@@ -731,18 +986,22 @@ impl ObservationCache {
         let fork = world.clone();
         let observers = caches.each_ref().map(|cache| {
             let mut copy = cache.clone();
-            copy.world_key = cache.is_current(world).then(|| fork.cache_key());
+            let current = cache.is_current(world);
+            copy.world_key = current.then(|| fork.cache_key());
+            copy.membership_key = current.then(|| fork.membership_key());
             copy
         });
         (fork, observers)
     }
 
     /// Verify that the cache describes this committed world revision.
+    #[inline]
     pub fn is_current(&self, world: &WorldState) -> bool {
         !world.has_savepoint() && self.world_key == Some(world.cache_key())
     }
 
     /// Look up the existing seat-local handle for an exact, currently projected object.
+    #[inline]
     pub fn projected_handle(
         &self,
         world: &WorldState,
@@ -790,8 +1049,8 @@ impl ObservationCache {
         if !self.is_current(world) {
             return None;
         }
-        self.projection
-            .tracked
+        let bound = world.entity_index_bound().min(self.projection.tracked.len());
+        self.projection.tracked[..bound]
             .iter()
             .flatten()
             .find(|tracked| tracked.handle == handle)

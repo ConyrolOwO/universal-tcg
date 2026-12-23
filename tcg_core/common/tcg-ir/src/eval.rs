@@ -17,6 +17,37 @@ pub trait ExprHost {
     /// Return each live entity once, in stable game order.
     fn entities(&self) -> Vec<EntityRef>;
 
+    /// Visit candidate entities, optionally narrowed by a bitmask of allowed
+    /// zone kinds (`u128::MAX` visits all zones). When `ordered` is true,
+    /// entities must be visited in `entities()` order.
+    fn visit_entities(
+        &self,
+        _zone_kind_mask: u128,
+        _ordered: bool,
+        visit: &mut dyn FnMut(EntityRef) -> bool,
+    ) {
+        for entity in self.entities() {
+            if !visit(entity) {
+                break;
+            }
+        }
+    }
+
+    /// Visit live objects in `zone` in physical zone order without allocating.
+    fn visit_zone_members(
+        &self,
+        zone: ZoneId,
+        visit: &mut dyn FnMut(EntityRef) -> bool,
+    ) -> Option<()> {
+        let members = self.zone_members(zone)?;
+        for entity in members {
+            if !visit(entity) {
+                break;
+            }
+        }
+        Some(())
+    }
+
     /// Check the specified incarnation, including after the card changes zones.
     fn is_live(&self, entity: EntityRef) -> bool {
         self.entity_zone(entity).is_some()
@@ -259,6 +290,147 @@ impl<H: ExprHost + ?Sized> EvalContext<'_, '_, H> {
             .with_candidate(Some(candidate))
             .bool(node)
     }
+
+    /// Return every live entity satisfying `filter` in deterministic host order.
+    pub fn matching_entities(&self, filter: u32) -> Result<Vec<EntityRef>> {
+        let mut matches = Vec::new();
+        Evaluator::new(self).visit_matching(filter, true, &mut |_, entity| {
+            if !matches.contains(&entity) {
+                matches.push(entity);
+            }
+            Ok(())
+        })?;
+        Ok(matches)
+    }
+}
+
+/// Returns `true` if any expression node in `program` references `tag::TARGET`.
+#[inline]
+pub fn program_references_target(program: RuleProgram<'_>) -> bool {
+    program.has_node_tag(tag::TARGET)
+}
+
+/// Statically derive a conservative bitmask of zone kinds that can satisfy
+/// `filter`. Returns `u128::MAX` when no static zone-kind bound applies.
+pub fn filter_zone_kind_mask(
+    pack: &ArchivedGamePack,
+    program: RuleProgram<'_>,
+    filter: u32,
+) -> u128 {
+    fn visit(pack: &ArchivedGamePack, program: RuleProgram<'_>, index: u32, depth: usize) -> u128 {
+        if depth >= 8 {
+            return u128::MAX;
+        }
+        let Ok(raw) = program.node(index) else {
+            return u128::MAX;
+        };
+        let Ok(fields) = program.node_fields(index) else {
+            return u128::MAX;
+        };
+        let node = Node {
+            index,
+            tag: raw.tag.to_native(),
+            fields,
+        };
+        match node.tag {
+            tag::ZONE_KIND => {
+                let Ok(ArchivedCellValue::Symbol(sym_idx)) = node.field("zone") else {
+                    return u128::MAX;
+                };
+                let Some(entry) = pack.schema.symbols.get(sym_idx.to_native() as usize) else {
+                    return u128::MAX;
+                };
+                let kind_name = pack
+                    .strings
+                    .get(entry.kind.to_native() as usize)
+                    .map(|s| s.as_str());
+                if kind_name != Some("zone") {
+                    return u128::MAX;
+                }
+                let id = entry.id.to_native();
+                if id < 128 { 1u128 << id } else { u128::MAX }
+            }
+            tag::IN_ZONE => {
+                let Ok(zone_idx) = node.child("zone") else {
+                    return u128::MAX;
+                };
+                let Ok(zone_raw) = program.node(zone_idx) else {
+                    return u128::MAX;
+                };
+                let zone_tag = zone_raw.tag.to_native();
+                if zone_tag != tag::OWNED && zone_tag != tag::ZONE_KIND {
+                    return u128::MAX;
+                }
+                let Ok(zone_fields) = program.node_fields(zone_idx) else {
+                    return u128::MAX;
+                };
+                let zone_node = Node {
+                    index: zone_idx,
+                    tag: zone_tag,
+                    fields: zone_fields,
+                };
+                let Ok(ArchivedCellValue::Symbol(sym_idx)) = zone_node.field("zone") else {
+                    return u128::MAX;
+                };
+                let Some(entry) = pack.schema.symbols.get(sym_idx.to_native() as usize) else {
+                    return u128::MAX;
+                };
+                let kind_name = pack
+                    .strings
+                    .get(entry.kind.to_native() as usize)
+                    .map(|s| s.as_str());
+                if kind_name != Some("zone") {
+                    return u128::MAX;
+                }
+                let id = entry.id.to_native();
+                if id < 128 { 1u128 << id } else { u128::MAX }
+            }
+            tag::AT_DECLARATION => match node.child("filter") {
+                Ok(child) => visit(pack, program, child, depth + 1),
+                Err(_) => u128::MAX,
+            },
+            tag::ALL => {
+                let Ok(ArchivedCellValue::List(span)) = node.field("filters") else {
+                    return u128::MAX;
+                };
+                let Ok(items) = program.operands_in(span) else {
+                    return u128::MAX;
+                };
+                let mut mask = u128::MAX;
+                for item in items {
+                    if let Ok(child) = node.child_cell(&item.value, "filters") {
+                        mask &= visit(pack, program, child, depth + 1);
+                    }
+                }
+                mask
+            }
+            tag::ANY_OF => {
+                let Ok(ArchivedCellValue::List(span)) = node.field("filters") else {
+                    return u128::MAX;
+                };
+                let Ok(items) = program.operands_in(span) else {
+                    return u128::MAX;
+                };
+                if items.is_empty() {
+                    return u128::MAX;
+                }
+                let mut mask = 0u128;
+                for item in items {
+                    let Ok(child) = node.child_cell(&item.value, "filters") else {
+                        return u128::MAX;
+                    };
+                    let child_mask = visit(pack, program, child, depth + 1);
+                    if child_mask == u128::MAX {
+                        return u128::MAX;
+                    }
+                    mask |= child_mask;
+                }
+                mask
+            }
+            _ => u128::MAX,
+        }
+    }
+    visit(pack, program, filter, 0)
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -356,57 +528,85 @@ impl fmt::Display for EvalError {
 impl std::error::Error for EvalError {}
 
 const MAX_DEPTH: usize = 64;
+const INLINE_DEPTH: usize = 8;
 
 struct Evaluator<'ctx, 'a, 'p, H: ?Sized> {
     context: &'ctx EvalContext<'a, 'p, H>,
     candidate: Option<EntityRef>,
     root_candidate: Option<EntityRef>,
     inherited_from: Option<(EntityRef, bool)>,
-    active: [u32; MAX_DEPTH],
+    active: [u32; INLINE_DEPTH],
+    overflow_active: Option<Box<[u32; MAX_DEPTH]>>,
     depth: usize,
     declaration_conjunct_depth: Option<usize>,
 }
 
 impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
+    #[inline]
     fn new(context: &'ctx EvalContext<'a, 'p, H>) -> Self {
         Self {
             context,
             candidate: None,
             root_candidate: None,
             inherited_from: None,
-            active: [0; MAX_DEPTH],
+            active: [0; INLINE_DEPTH],
+            overflow_active: None,
             depth: 0,
             declaration_conjunct_depth: None,
         }
     }
 
+    #[inline]
     fn with_candidate(mut self, candidate: Option<EntityRef>) -> Self {
         self.candidate = candidate;
         self.root_candidate = candidate;
         self
     }
 
+    #[inline]
     fn node<T>(
         &mut self,
         index: u32,
         evaluate: impl FnOnce(&mut Self, Node<'p>) -> Result<T>,
     ) -> Result<T> {
-        if self.active[..self.depth].contains(&index) {
-            return Err(EvalError::CyclicNode(index));
-        }
-        if self.depth == MAX_DEPTH {
-            return Err(EvalError::NestingLimit);
+        let depth = self.depth;
+        if depth > 0 {
+            let active = match self.overflow_active.as_deref() {
+                Some(buf) => &buf[..depth],
+                None => &self.active[..depth],
+            };
+            if active.contains(&index) {
+                return Err(EvalError::CyclicNode(index));
+            }
+            if depth == MAX_DEPTH {
+                return Err(EvalError::NestingLimit);
+            }
         }
         let program = self.context.program;
+        let raw = program.node(index)?;
+        let fields = program.operands_in(&raw.fields)?;
         let node = Node {
             index,
-            tag: program.node(index)?.tag.to_native(),
-            fields: program.node_fields(index)?,
+            tag: raw.tag.to_native(),
+            fields,
         };
-        self.active[self.depth] = index;
-        self.depth += 1;
+        // A fieldless leaf node cannot recurse into another expression node.
+        if fields.is_empty() {
+            return evaluate(self, node);
+        }
+        if let Some(buf) = self.overflow_active.as_deref_mut() {
+            buf[depth] = index;
+        } else if depth < INLINE_DEPTH {
+            self.active[depth] = index;
+        } else {
+            let mut buf = Box::new([0u32; MAX_DEPTH]);
+            buf[..INLINE_DEPTH].copy_from_slice(&self.active);
+            buf[depth] = index;
+            self.overflow_active = Some(buf);
+        }
+        self.depth = depth + 1;
         let result = evaluate(self, node);
-        self.depth -= 1;
+        self.depth = depth;
         result
     }
 
@@ -434,6 +634,284 @@ impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
         })
     }
 
+    fn visit_set(
+        &mut self,
+        index: u32,
+        ordered: bool,
+        visit: &mut dyn FnMut(&mut Self, EntityRef) -> Result<()>,
+    ) -> Result<()> {
+        let tag = self.context.program.node(index)?.tag.to_native();
+        if !matches!(
+            tag,
+            tag::REGISTER
+                | tag::INPUT
+                | tag::TARGET
+                | tag::MATCHING
+                | tag::FILTERED
+                | tag::ZONE_MEMBERS
+        ) {
+            for entity in self.set(index)? {
+                visit(self, entity)?;
+            }
+            return Ok(());
+        }
+        self.node(index, |this, node| match node.tag {
+            tag::REGISTER | tag::INPUT => {
+                let values = match this.bound(node)? {
+                    (_, VmValue::EntitySet(values)) => values,
+                    (name, _) => return Err(wrong_binding(name, "an entity set")),
+                };
+                for &entity in values {
+                    visit(this, entity)?;
+                }
+                Ok(())
+            }
+            tag::TARGET => {
+                let members = this.target(node)?.1;
+                for &entity in members {
+                    visit(this, entity)?;
+                }
+                Ok(())
+            }
+            tag::MATCHING => this.visit_matching(node.child("filter")?, ordered, visit),
+            tag::FILTERED => {
+                let filter = node.child("filter")?;
+                let entities = node.child("entities")?;
+                this.visit_set(entities, ordered, &mut |eval, entity| {
+                    if eval.filter_for(filter, entity)? {
+                        visit(eval, entity)?;
+                    }
+                    Ok(())
+                })
+            }
+            tag::ZONE_MEMBERS => {
+                let zone = this.zone(node.child("zone")?)?;
+                let filter = node.child("filter")?;
+                let host = this.context.host;
+                let mut err = None;
+                host.visit_zone_members(zone, &mut |entity| {
+                    match this.filter_for_live(filter, entity) {
+                        Ok(true) => match visit(this, entity) {
+                            Ok(()) => true,
+                            Err(e) => {
+                                err = Some(e);
+                                false
+                            }
+                        },
+                        Ok(false) => true,
+                        Err(e) => {
+                            err = Some(e);
+                            false
+                        }
+                    }
+                })
+                .ok_or(EvalError::Unavailable("ordered zone membership"))?;
+                if let Some(e) = err {
+                    return Err(e);
+                }
+                Ok(())
+            }
+            _ => unreachable!(),
+        })
+    }
+
+    fn filter_zone_hint(&mut self, filter: u32) -> (Option<ZoneId>, u128) {
+        if self.inherited_from.is_some() {
+            return (None, u128::MAX);
+        }
+        let saved_candidate = self.candidate.take();
+        let hint = self.filter_zone_hint_inner(filter, 0);
+        self.candidate = saved_candidate;
+        hint
+    }
+
+    fn filter_zone_hint_inner(&mut self, filter: u32, depth: usize) -> (Option<ZoneId>, u128) {
+        if depth >= 8 {
+            return (None, u128::MAX);
+        }
+        let program = self.context.program;
+        let Ok(raw_node) = program.node(filter) else {
+            return (None, u128::MAX);
+        };
+        let Ok(fields) = program.operands_in(&raw_node.fields) else {
+            return (None, u128::MAX);
+        };
+        let node = Node {
+            index: filter,
+            tag: raw_node.tag.to_native(),
+            fields,
+        };
+        match node.tag {
+            tag::ZONE_KIND => {
+                let mask = self
+                    .symbol(node, "zone", "zone")
+                    .ok()
+                    .filter(|&k| k < 128)
+                    .map_or(u128::MAX, |k| 1u128 << k);
+                (None, mask)
+            }
+            tag::IN_ZONE => {
+                let Ok(zone_idx) = node.child("zone") else {
+                    return (None, u128::MAX);
+                };
+                let Ok(zone) = self.zone(zone_idx) else {
+                    return (None, u128::MAX);
+                };
+                let mask = self
+                    .context
+                    .host
+                    .zone_kind(zone)
+                    .filter(|&k| k < 128)
+                    .map_or(u128::MAX, |k| 1u128 << k);
+                (Some(zone), mask)
+            }
+            tag::AT_DECLARATION if self.declaration_conjunct_depth.is_none() => {
+                match node.child("filter") {
+                    Ok(child) => self.filter_zone_hint_inner(child, depth + 1),
+                    Err(_) => (None, u128::MAX),
+                }
+            }
+            tag::ALL => {
+                let Ok(list) = self.list(node, "filters") else {
+                    return (None, u128::MAX);
+                };
+                let mut exact = None;
+                let mut mask = u128::MAX;
+                for item in list {
+                    let Ok(child) = node.child_cell(&item.value, "filters") else {
+                        continue;
+                    };
+                    let (child_zone, child_mask) = self.filter_zone_hint_inner(child, depth + 1);
+                    if exact.is_none() && child_zone.is_some() {
+                        exact = child_zone;
+                    }
+                    mask &= child_mask;
+                }
+                (exact, mask)
+            }
+            tag::ANY_OF => {
+                let Ok(list) = self.list(node, "filters") else {
+                    return (None, u128::MAX);
+                };
+                if list.is_empty() {
+                    return (None, u128::MAX);
+                }
+                let mut union_mask = 0u128;
+                for item in list {
+                    let Ok(child) = node.child_cell(&item.value, "filters") else {
+                        return (None, u128::MAX);
+                    };
+                    let (_, child_mask) = self.filter_zone_hint_inner(child, depth + 1);
+                    if child_mask == u128::MAX {
+                        return (None, u128::MAX);
+                    }
+                    union_mask |= child_mask;
+                }
+                (None, union_mask)
+            }
+            _ => (None, u128::MAX),
+        }
+    }
+
+    fn visit_matching(
+        &mut self,
+        filter: u32,
+        ordered: bool,
+        visit: &mut dyn FnMut(&mut Self, EntityRef) -> Result<()>,
+    ) -> Result<()> {
+        let (exact_zone, zone_mask) = self.filter_zone_hint(filter);
+        let host = self.context.host;
+        let mut err = None;
+        if !ordered
+            && let Some(zone) = exact_zone
+            && host
+                .visit_zone_members(zone, &mut |entity| {
+                    match self.filter_for_live(filter, entity) {
+                        Ok(true) => match visit(self, entity) {
+                            Ok(()) => true,
+                            Err(e) => {
+                                err = Some(e);
+                                false
+                            }
+                        },
+                        Ok(false) => true,
+                        Err(e) => {
+                            err = Some(e);
+                            false
+                        }
+                    }
+                })
+                .is_some()
+        {
+            if let Some(e) = err {
+                return Err(e);
+            }
+            return Ok(());
+        }
+        host.visit_entities(zone_mask, ordered, &mut |entity| {
+            match self.filter_for_live(filter, entity) {
+                Ok(true) => match visit(self, entity) {
+                    Ok(()) => true,
+                    Err(e) => {
+                        err = Some(e);
+                        false
+                    }
+                },
+                Ok(false) => true,
+                Err(e) => {
+                    err = Some(e);
+                    false
+                }
+            }
+        });
+        if let Some(e) = err {
+            return Err(e);
+        }
+        Ok(())
+    }
+
+    fn set_contains(&mut self, index: u32, target: EntityRef) -> Result<bool> {
+        let tag = self.context.program.node(index)?.tag.to_native();
+        match tag {
+            tag::REGISTER | tag::INPUT => self.node(index, |this, node| match this.bound(node)? {
+                (_, VmValue::EntitySet(values)) => Ok(values.contains(&target)),
+                (name, _) => Err(wrong_binding(name, "an entity set")),
+            }),
+            tag::TARGET => self.node(index, |this, node| {
+                Ok(this.target(node)?.1.contains(&target))
+            }),
+            tag::ENTITIES => self.node(index, |this, node| {
+                for item in this.list(node, "entities")? {
+                    if this.entity(node.child_cell(&item.value, "entities")?)? == target {
+                        return Ok(true);
+                    }
+                }
+                Ok(false)
+            }),
+            tag::MATCHING => self.node(index, |this, node| {
+                let filter = node.child("filter")?;
+                this.filter_for(filter, target)
+            }),
+            tag::FILTERED => self.node(index, |this, node| {
+                let filter = node.child("filter")?;
+                let entities = node.child("entities")?;
+                Ok(this.set_contains(entities, target)? && this.filter_for(filter, target)?)
+            }),
+            tag::ZONE_MEMBERS => self.node(index, |this, node| {
+                let zone = this.zone(node.child("zone")?)?;
+                let filter = node.child("filter")?;
+                if !this.context.host.is_live(target) {
+                    return Ok(false);
+                }
+                if this.entity_zone(target)? != zone {
+                    return Ok(false);
+                }
+                this.filter_for(filter, target)
+            }),
+            _ => Ok(self.set(index)?.contains(&target)),
+        }
+    }
+
     fn set(&mut self, index: u32) -> Result<Vec<EntityRef>> {
         self.node(index, |this, node| match node.tag {
             tag::REGISTER | tag::INPUT => match this.bound(node)? {
@@ -454,11 +932,10 @@ impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
             tag::MATCHING => {
                 let filter = node.child("filter")?;
                 let mut matches = Vec::new();
-                for entity in this.context.host.entities() {
-                    if this.filter_for(filter, entity)? {
-                        matches.push(entity);
-                    }
-                }
+                this.visit_matching(filter, true, &mut |_, entity| {
+                    matches.push(entity);
+                    Ok(())
+                })?;
                 Ok(matches)
             }
             tag::FILTERED => {
@@ -498,16 +975,26 @@ impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
             tag::ZONE_MEMBERS => {
                 let zone = this.zone(node.child("zone")?)?;
                 let filter = node.child("filter")?;
-                let members = this
-                    .context
-                    .host
-                    .zone_members(zone)
-                    .ok_or(EvalError::Unavailable("ordered zone membership"))?;
                 let mut matches = Vec::new();
-                for entity in members {
-                    if this.filter_for(filter, entity)? {
-                        matches.push(entity);
-                    }
+                let mut err = None;
+                this.context
+                    .host
+                    .visit_zone_members(zone, &mut |entity| {
+                        match this.filter_for_live(filter, entity) {
+                            Ok(true) => {
+                                matches.push(entity);
+                                true
+                            }
+                            Ok(false) => true,
+                            Err(e) => {
+                                err = Some(e);
+                                false
+                            }
+                        }
+                    })
+                    .ok_or(EvalError::Unavailable("ordered zone membership"))?;
+                if let Some(e) = err {
+                    return Err(e);
                 }
                 Ok(matches)
             }
@@ -591,29 +1078,38 @@ impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
                 (_, VmValue::Int(value)) => Ok(*value),
                 (name, _) => Err(wrong_binding(name, "an integer")),
             },
-            tag::COUNT => i32::try_from(this.set(node.child("entities")?)?.len())
-                .map_err(|_| EvalError::Overflow),
+            tag::COUNT => {
+                let mut count = 0usize;
+                this.visit_set(node.child("entities")?, false, &mut |_, _| {
+                    count += 1;
+                    Ok(())
+                })?;
+                i32::try_from(count).map_err(|_| EvalError::Overflow)
+            }
             tag::MAX_STAT => {
                 let stat = this.symbol(node, "stat", "stat")?;
                 let mut best: Option<i32> = None;
-                for entity in this.set(node.child("entities")?)? {
-                    let value = this.derived_stat(entity, stat)?;
+                this.visit_set(node.child("entities")?, false, &mut |eval, entity| {
+                    let value = eval.derived_stat(entity, stat)?;
                     best = Some(best.map_or(value, |prior| prior.max(value)));
-                }
+                    Ok(())
+                })?;
                 Ok(best.unwrap_or(0))
             }
             tag::SUM_STAT | tag::SUM_PRINTED_STAT => {
                 let stat = this.symbol(node, "stat", "stat")?;
-                this.set(node.child("entities")?)?
-                    .into_iter()
-                    .try_fold(0i32, |sum, entity| {
-                        let value = if node.tag == tag::SUM_PRINTED_STAT {
-                            this.printed_stat(entity, stat)?
-                        } else {
-                            this.derived_stat(entity, stat)?
-                        };
-                        sum.checked_add(value).ok_or(EvalError::Overflow)
-                    })
+                let printed = node.tag == tag::SUM_PRINTED_STAT;
+                let mut sum = 0i32;
+                this.visit_set(node.child("entities")?, false, &mut |eval, entity| {
+                    let value = if printed {
+                        eval.printed_stat(entity, stat)?
+                    } else {
+                        eval.derived_stat(entity, stat)?
+                    };
+                    sum = sum.checked_add(value).ok_or(EvalError::Overflow)?;
+                    Ok(())
+                })?;
+                Ok(sum)
             }
             tag::IF => {
                 let condition = this.bool(node.child("condition")?)?;
@@ -773,10 +1269,16 @@ impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
         })
     }
 
+    #[inline]
     fn filter_for(&mut self, index: u32, entity: EntityRef) -> Result<bool> {
         if !self.context.host.is_live(entity) {
             return Ok(false);
         }
+        self.filter_for_live(index, entity)
+    }
+
+    #[inline]
+    fn filter_for_live(&mut self, index: u32, entity: EntityRef) -> Result<bool> {
         let previous = self.candidate.replace(entity);
         let previous_root = self.root_candidate;
         self.root_candidate.get_or_insert(entity);
@@ -857,7 +1359,7 @@ impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
                     )
                     .map_err(EvalError::PrintedPayload)
                 }
-                tag::IN_SET => Ok(this.set(node.child("entities")?)?.contains(&entity)),
+                tag::IN_SET => this.set_contains(node.child("entities")?, entity),
                 tag::IN_ZONE => match this.zone(node.child("zone")?) {
                     Ok(zone) => Ok(this.entity_zone(entity)? == zone),
                     Err(EvalError::MissingAssociatedZone { .. }) => Ok(false),
@@ -1051,6 +1553,7 @@ impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
         Ok(all)
     }
 
+    #[inline(always)]
     fn list(&self, node: Node<'p>, field: &'static str) -> Result<&'p [ArchivedOperandCell]> {
         match node.field(field)? {
             ArchivedCellValue::List(span) => Ok(self.context.program.operands_in(span)?),
@@ -1058,6 +1561,7 @@ impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
         }
     }
 
+    #[inline(always)]
     fn symbol(&self, node: Node<'p>, field: &'static str, kind: &'static str) -> Result<u32> {
         let ArchivedCellValue::Symbol(index) = node.field(field)? else {
             return Err(node.wrong_field(field));
@@ -1079,10 +1583,12 @@ impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
             })
     }
 
+    #[inline(always)]
     fn name(&self, node: Node<'p>, field: &'static str) -> Result<u32> {
         self.name_cell(node, field, node.field(field)?)
     }
 
+    #[inline(always)]
     fn name_cell(
         &self,
         node: Node<'p>,
@@ -1183,6 +1689,7 @@ struct Node<'a> {
 }
 
 impl<'a> Node<'a> {
+    #[inline(always)]
     fn field(self, name: &'static str) -> Result<&'a ArchivedCellValue> {
         self.optional_field(name).ok_or(EvalError::MissingField {
             node: self.index,
@@ -1190,6 +1697,7 @@ impl<'a> Node<'a> {
         })
     }
 
+    #[inline(always)]
     fn optional_field(self, name: &'static str) -> Option<&'a ArchivedCellValue> {
         let key = symbol_tag(name);
         self.fields
@@ -1198,10 +1706,12 @@ impl<'a> Node<'a> {
             .map(|field| &field.value)
     }
 
+    #[inline(always)]
     fn child(self, name: &'static str) -> Result<u32> {
         self.child_cell(self.field(name)?, name)
     }
 
+    #[inline(always)]
     fn child_cell(self, cell: &ArchivedCellValue, name: &'static str) -> Result<u32> {
         match cell {
             ArchivedCellValue::Node(index) => Ok(index.to_native()),

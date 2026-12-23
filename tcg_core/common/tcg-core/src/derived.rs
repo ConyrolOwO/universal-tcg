@@ -164,7 +164,31 @@ pub enum LayerOp {
     },
 }
 
+pub const OP_COPY: u8 = 1 << 0;
+pub const OP_CONTROL: u8 = 1 << 1;
+pub const OP_TYPES: u8 = 1 << 2;
+pub const OP_KEYWORDS: u8 = 1 << 3;
+pub const OP_STATS: u8 = 1 << 4;
+pub const OP_RESTRICTIONS: u8 = 1 << 5;
+pub const OP_COPY_FROM: u8 = 1 << 6;
+
 impl LayerOp {
+    #[inline]
+    fn mask_bit(self) -> u8 {
+        match self {
+            Self::CopyFrom(_) => OP_COPY | OP_COPY_FROM | OP_TYPES | OP_KEYWORDS | OP_STATS,
+            Self::CopyCharacteristics { .. } => OP_COPY | OP_TYPES | OP_KEYWORDS | OP_STATS,
+            Self::Control(_) => OP_CONTROL,
+            Self::SetTypes(_) | Self::ChangeTypes { .. } => OP_TYPES,
+            Self::SetKeywords(_) | Self::Keyword { .. } => OP_KEYWORDS,
+            Self::SetStat { .. }
+            | Self::AddStat { .. }
+            | Self::MultiplyStat { .. }
+            | Self::SwapStats { .. } => OP_STATS,
+            Self::Restrictions { .. } => OP_RESTRICTIONS,
+        }
+    }
+
     fn validate(self) -> Result<(), DerivedError> {
         match self {
             Self::Keyword { keyword, .. } => check_keyword(keyword),
@@ -309,6 +333,10 @@ pub struct DerivedCache<B> {
     order: LayerOrder,
     base: B,
     rules: Vec<LayerRule>,
+    op_mask: u8,
+    all_entity_predicates: bool,
+    targeted_words: [u64; 4],
+    targeted_overflow: bool,
     time: u64,
     key: Option<(u64, u64)>,
     entries: Vec<DerivedEntity>,
@@ -320,9 +348,45 @@ impl<B: FnMut(CardDefId) -> BaseProperties> DerivedCache<B> {
             order,
             base,
             rules: Vec::new(),
+            op_mask: 0,
+            all_entity_predicates: true,
+            targeted_words: [0; 4],
+            targeted_overflow: false,
             time: 0,
             key: None,
             entries: Vec::new(),
+        }
+    }
+
+    /// Returns `true` if any continuous layer rule is installed.
+    #[inline]
+    pub fn has_rules(&self) -> bool {
+        !self.rules.is_empty()
+    }
+
+    /// Bitmask of `OP_*` categories currently present in installed layer rules.
+    #[inline]
+    pub fn op_mask(&self) -> u8 {
+        self.op_mask
+    }
+
+    /// Returns `false` when no installed continuous layer rule can affect `id`.
+    #[inline]
+    pub fn has_rule_for(&self, id: EntityId) -> bool {
+        !self.rules.is_empty()
+            && (!self.all_entity_predicates
+                || (self.op_mask & OP_COPY_FROM) != 0
+                || self.is_entity_targeted(id))
+    }
+
+    #[inline]
+    fn is_entity_targeted(&self, id: EntityId) -> bool {
+        let idx = usize::from(id.0);
+        let word = idx / 64;
+        if let Some(&bits) = self.targeted_words.get(word) {
+            (bits & (1u64 << (idx % 64))) != 0
+        } else {
+            self.targeted_overflow
         }
     }
 
@@ -336,6 +400,10 @@ impl<B: FnMut(CardDefId) -> BaseProperties> DerivedCache<B> {
             order: self.order.clone(),
             base: self.base.clone(),
             rules: self.rules.clone(),
+            op_mask: self.op_mask,
+            all_entity_predicates: self.all_entity_predicates,
+            targeted_words: self.targeted_words,
+            targeted_overflow: self.targeted_overflow,
             time: self.time,
             key: None,
             entries: Vec::new(),
@@ -344,6 +412,9 @@ impl<B: FnMut(CardDefId) -> BaseProperties> DerivedCache<B> {
 
     /// Install a complete rule set. Equal timestamps maintain registration order.
     pub fn replace_rules(&mut self, mut rules: Vec<LayerRule>) -> Result<(), DerivedError> {
+        if rules.is_empty() && self.rules.is_empty() {
+            return Ok(());
+        }
         for rule in &rules {
             if !self.order.contains(rule.layer) {
                 return Err(DerivedError::UnknownLayer(rule.layer));
@@ -353,7 +424,29 @@ impl<B: FnMut(CardDefId) -> BaseProperties> DerivedCache<B> {
         }
         rules.sort_by_key(|rule| (self.order.rank(rule.layer), rule.timestamp));
         if self.rules != rules {
+            let mut op_mask = 0u8;
+            let mut all_entity_predicates = true;
+            let mut targeted_words = [0u64; 4];
+            let mut targeted_overflow = false;
+            for rule in &rules {
+                op_mask |= rule.operation.mask_bit();
+                if let LayerPredicate::Entity(reference) = rule.predicate {
+                    let idx = usize::from(reference.entity.0);
+                    let word = idx / 64;
+                    if let Some(slot) = targeted_words.get_mut(word) {
+                        *slot |= 1u64 << (idx % 64);
+                    } else {
+                        targeted_overflow = true;
+                    }
+                } else {
+                    all_entity_predicates = false;
+                }
+            }
             self.rules = rules;
+            self.op_mask = op_mask;
+            self.all_entity_predicates = all_entity_predicates;
+            self.targeted_words = targeted_words;
+            self.targeted_overflow = targeted_overflow;
             self.invalidate();
         }
         Ok(())
@@ -399,6 +492,7 @@ impl<B: FnMut(CardDefId) -> BaseProperties> DerivedCache<B> {
     }
 
     /// Read a refreshed entry for the given world and revision.
+    #[inline]
     pub fn entity(&self, world: &WorldState, id: EntityId) -> Option<&DerivedEntity> {
         if self.key == Some(world.characteristics_key()) && world.entity(id).is_some() {
             self.entries.get(usize::from(id.0))
@@ -407,6 +501,7 @@ impl<B: FnMut(CardDefId) -> BaseProperties> DerivedCache<B> {
         }
     }
 
+    #[inline]
     pub fn get(
         &mut self,
         world: &WorldState,
@@ -416,7 +511,9 @@ impl<B: FnMut(CardDefId) -> BaseProperties> DerivedCache<B> {
         Ok(self.entity(world, id))
     }
 
-    /// Read one derived value without materializing the other entries when there are no layers.
+    /// Read one derived value without materializing the other entries when there are no layers
+    /// or when all layers target individual entities without cross-entity `CopyFrom`.
+    #[inline]
     pub fn get_copied(
         &mut self,
         world: &WorldState,
@@ -426,6 +523,25 @@ impl<B: FnMut(CardDefId) -> BaseProperties> DerivedCache<B> {
             return Ok(world
                 .entity(id)
                 .map(|state| DerivedEntity::from_base(*state, (self.base)(state.definition))));
+        }
+        if self.all_entity_predicates && (self.op_mask & OP_COPY_FROM == 0) {
+            let Some(state) = world.entity(id) else {
+                return Ok(None);
+            };
+            let mut entry = DerivedEntity::from_base(*state, (self.base)(state.definition));
+            if self.is_entity_targeted(id) {
+                let seat_count = world.seat_count();
+                for rule in &self.rules {
+                    if let LayerPredicate::Entity(reference) = rule.predicate
+                        && reference.entity == id
+                        && reference.incarnation == state.incarnation
+                        && rule.active(world, self.time)
+                    {
+                        rule.operation.apply(&mut entry, id, None, seat_count)?;
+                    }
+                }
+            }
+            return Ok(Some(entry));
         }
         self.get(world, id).map(|entry| entry.copied())
     }

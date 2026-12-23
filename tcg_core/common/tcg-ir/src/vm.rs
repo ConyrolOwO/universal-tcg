@@ -751,10 +751,12 @@ impl<'p> Vm<'p> {
     ) -> Result<Self, VmError> {
         let card_slots = entry_slots(pack, card, slot)?;
         let frame = Frame::open(pack, slot, targets, arguments, None)?;
-        if declared_entry(pack, card, frame.program, "declared_zone")?.is_some()
-            || declared_entry(pack, card, frame.program, "zone_first")?.is_some()
-            || declared_entry(pack, card, frame.program, "chain_target")?.is_some()
-        {
+        if has_any_declared_entry(
+            pack,
+            card,
+            frame.program,
+            &["declared_zone", "zone_first", "chain_target"],
+        )? {
             return Err(VmError::InvalidArguments(slot));
         }
         Ok(Self::from_frame(pack, card, card_slots, origin, frame))
@@ -1280,12 +1282,7 @@ impl<'p> Vm<'p> {
                 let filter = fields.node_id("filter")?;
                 let group = fields.optional_node("group_constraint")?;
                 let player = context.player(fields.node_id("player")?)?;
-                let mut candidates = Vec::new();
-                for entity in host.entities() {
-                    if context.filter(filter, entity)? && !candidates.contains(&entity) {
-                        candidates.push(entity);
-                    }
-                }
+                let candidates = context.matching_entities(filter)?;
                 if candidates.len() < usize::from(min) {
                     // A replaced prefix may no longer contain any of the cards
                     // required for a subsequent selection.
@@ -2074,6 +2071,42 @@ fn trigger_capture_input(
         )),
         _ => None,
     })
+}
+
+fn has_any_declared_entry<'p>(
+    pack: &'p ArchivedGamePack,
+    card: CardDefId,
+    program: RuleProgram<'p>,
+    keys: &[&'static str],
+) -> Result<bool, VmError> {
+    if program
+        .root()
+        .is_none_or(|root| !crate::is_resolve_tag(root.tag.to_native()))
+    {
+        return Ok(false);
+    }
+    let Some(slot) = pack
+        .cards
+        .get(card.0 as usize)
+        .and_then(|definition| definition.play_slot.as_ref())
+        .map(|slot| slot.to_native())
+    else {
+        return Ok(false);
+    };
+    let play = RuleProgram::new(pack, slot)?;
+    let Some(root) = play.root() else {
+        return Ok(false);
+    };
+    let fields = Fields::new(play, play.operands_in(&root.fields)?);
+    if !keys
+        .iter()
+        .any(|key| !matches!(fields.optional(key), None | Some(ArchivedCellValue::Null)))
+    {
+        return Ok(false);
+    }
+    Ok(read_play_spec(pack, card)
+        .map_err(|_| VmError::Malformed("invalid play declaration for the resolution"))?
+        .is_some())
 }
 
 fn declared_entry<'p>(
