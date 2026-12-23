@@ -211,6 +211,12 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         {
             return Ok(());
         }
+        // A revealed hand remains visible through an optional payment. The VM
+        // validates the mode independently, before any card can be selected.
+        if matches!(ballot.request.kind, ChoiceKind::Modes { .. }) && ballot.request.player == actor
+        {
+            return Ok(());
+        }
         let ChoiceKind::Entities {
             candidates,
             min: 1,

@@ -801,6 +801,13 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             return Vec::new();
         };
         let view = self.view();
+        if self.facts.next_unit_any_site[usize::from(token.actor.index())] {
+            return self
+                .battlefield_control()
+                .iter()
+                .map(|field| field.site)
+                .collect();
+        }
         if !view.grants_lone_enemy_play(token.actor, token.object) {
             return Vec::new();
         }
@@ -1057,6 +1064,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let actor = play.actor;
         if token.kind == DeploymentKind::Unit {
             self.facts.next_unit_accelerate[usize::from(actor.index())] = false;
+            self.facts.next_unit_any_site[usize::from(actor.index())] = false;
             self.facts.next_unit_ready[usize::from(actor.index())] = false;
             self.turn_effects.ending_units.extend(
                 self.facts.next_unit_discounts[usize::from(actor.index())]

@@ -62,6 +62,12 @@ const CLOCKWORK_GAMEPLAY: [u8; 32] = [
 
 /// Live rules state used for the default route and continuous play modifiers.
 pub trait DeploymentState {
+    fn permits_trash(&self, _world: &WorldState, _actor: SeatId) -> bool {
+        false
+    }
+    fn permits_name(&self, _world: &WorldState, _actor: SeatId, _source: EntityRef) -> bool {
+        true
+    }
     fn permits_banished(&self, _actor: SeatId, _source: EntityRef) -> bool {
         false
     }
@@ -71,6 +77,9 @@ pub trait DeploymentState {
         true
     }
 
+    fn next_unit_any_site(&self, _actor: SeatId) -> bool {
+        false
+    }
     fn next_unit_accelerate(&self, _actor: SeatId) -> bool {
         false
     }
@@ -719,7 +728,11 @@ impl<'p> Deployments<'p> {
                     continue;
                 };
                 let spec = profile.spec.as_ref();
+                if !context.board.permits_name(context.world, actor, source) {
+                    continue;
+                }
                 if origin == SeatZone::Trash
+                    && !context.board.permits_trash(context.world, actor)
                     && !spec.is_some_and(|spec| {
                         spec.alt_routes
                             .iter()
@@ -729,6 +742,7 @@ impl<'p> Deployments<'p> {
                     continue;
                 }
                 let unit_destinations = if allow_open
+                    || context.board.next_unit_any_site(actor)
                     || context
                         .board
                         .grants_lone_enemy_play(context.world, actor, source)
@@ -957,7 +971,7 @@ impl<'p> Deployments<'p> {
             // A conversion can spend the resources reserved by the original
             // play. Offer it only if this declaration still has a legal price.
             if matches!(
-                action.credit,
+                action.value(),
                 crate::legend_resources::ActivationCredit::Exchange(_)
             ) || action.scope == SpendingScope::UnitEnergy
             {
@@ -1463,7 +1477,9 @@ impl<'p> Deployments<'p> {
             },
             |profile| profile.kind,
         );
-        if !context.board.permits_permanent(actor, kind) {
+        if !context.board.permits_permanent(actor, kind)
+            || !context.board.permits_name(world, actor, source)
+        {
             return Err(DeploymentError::InvalidSource);
         }
         let alternative = quote
@@ -1474,8 +1490,10 @@ impl<'p> Deployments<'p> {
             && kind == DeploymentKind::Unit
             && Some(origin) == self.zones.owned(actor, SeatZone::Trash)
             && profile.is_some_and(|profile| profile.spec.is_some());
-        let permitted = Some(origin) == self.zones.owned(actor, SeatZone::Banish)
-            && context.board.permits_banished(actor, source);
+        let permitted = (Some(origin) == self.zones.owned(actor, SeatZone::Banish)
+            && context.board.permits_banished(actor, source))
+            || (Some(origin) == self.zones.owned(actor, SeatZone::Trash)
+                && context.board.permits_trash(world, actor));
         let (owns_origin, owner, controller) = if let Some((instruction, staged)) = instruction {
             let intended_origin = if staged {
                 self.zones.owned(actor, SeatZone::Chain)
@@ -1486,7 +1504,9 @@ impl<'p> Deployments<'p> {
             (
                 (kind == DeploymentKind::Unit
                     || (kind == DeploymentKind::Gear
-                        && self.zones.owned(actor, SeatZone::Hand) == Some(instruction.source))
+                        && [SeatZone::Hand, SeatZone::Trash].into_iter().any(|zone| {
+                            self.zones.owned(actor, zone) == Some(instruction.source)
+                        }))
                     || (instruction.payment == InstructedPayment::Free
                         && owner.and_then(|seat| self.zones.owned(seat, SeatZone::Banish))
                             == Some(instruction.source))
@@ -1560,15 +1580,16 @@ impl<'p> Deployments<'p> {
         let extra_destination = !normal_destination
             && at_field
             && ((default_timing
-                && ((kind == DeploymentKind::Unit
-                    && context.board.grants_lone_enemy_play(world, actor, source)
-                    && lone_enemy_at(
-                        world,
-                        &context.board.expressions(world),
-                        actor,
-                        destination,
-                        self.play_card_type(kind),
-                    ))
+                && ((kind == DeploymentKind::Unit && context.board.next_unit_any_site(actor))
+                    || (kind == DeploymentKind::Unit
+                        && context.board.grants_lone_enemy_play(world, actor, source)
+                        && lone_enemy_at(
+                            world,
+                            &context.board.expressions(world),
+                            actor,
+                            destination,
+                            self.play_card_type(kind),
+                        ))
                     || extra.is_some_and(|grant| {
                         extra_unit_destination(context, choice, controller, grant)
                     })
@@ -1599,8 +1620,12 @@ impl<'p> Deployments<'p> {
             && kind == DeploymentKind::Unit
             && at_field
             && default_timing
-            && instruction
-                .is_none_or(|(rule, _)| matches!(rule.location, InstructedLocation::Normal)))
+            && instruction.is_none_or(|(rule, _)| {
+                matches!(
+                    rule.location,
+                    InstructedLocation::Normal | InstructedLocation::NormalOrSite(_)
+                )
+            }))
         .then(|| {
             context
                 .board
@@ -1617,6 +1642,11 @@ impl<'p> Deployments<'p> {
         let extra_destination = extra_destination || additional.is_some();
         let allowed = match instruction.map(|(rules, _)| rules.location) {
             Some(InstructedLocation::Base) => at_base,
+            Some(InstructedLocation::NormalOrSite(site)) => {
+                normal_destination
+                    || extra_destination
+                    || (kind == DeploymentKind::Unit && at_field && destination == site)
+            }
             Some(InstructedLocation::Battlefields) => at_field,
             Some(InstructedLocation::OriginalOrBase(site)) => {
                 at_base || (at_field && destination == site)
@@ -2607,6 +2637,7 @@ pub(crate) enum InstructedLocation {
     Base,
     Battlefields,
     OriginalOrBase(ZoneId),
+    NormalOrSite(ZoneId),
     Fixed(ZoneId),
 }
 

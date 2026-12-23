@@ -3,7 +3,7 @@
 
 use super::*;
 use crate::spells::remake::Redeclaration;
-use tcg_ir::vm::{ChoiceKind, ChoiceRequest};
+use tcg_ir::vm::{ChoiceKind, ChoiceRequest, ControlPrice};
 
 pub(super) const CONTROL: ResumePayload = ResumePayload([0xCE; 64]);
 const COUNTER: u32 = 0;
@@ -22,6 +22,7 @@ pub(super) struct PendingControl {
 #[derive(Clone)]
 enum Stage {
     Payment,
+    Transfer,
     Election,
     Draft(Vec<ChoiceAnswer>),
 }
@@ -61,9 +62,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         origin: Origin,
         target: u32,
         destination: u32,
-        resource: u32,
+        price: ControlPrice,
     ) -> std::result::Result<HostStep<VmOutcome>, VmError> {
-        if pack_symbol(self.pack, "resource", "power_wild") != Some(resource) {
+        if let ControlPrice::Pay(resource) = price
+            && pack_symbol(self.pack, "resource", "power_wild") != Some(resource)
+        {
             return Err(VmError::Malformed("unsupported chain control price"));
         }
         let Window::Resolving(current) = self.turn.priority().window() else {
@@ -86,6 +89,15 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         else {
             return Ok(HostStep::Complete(applied(0, None)));
         };
+        if price == ControlPrice::Unconditional {
+            self.pending_control = Some(PendingControl {
+                origin,
+                id,
+                destination,
+                stage: Stage::Transfer,
+            });
+            return self.apply_control_choice(origin, &ChoiceAnswer::Mode(TAKE));
+        }
         if self.resolving_price(origin.actor, 1).is_none() {
             return self.remove_control_target(id, destination);
         }
@@ -127,28 +139,30 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let id = pending.id;
         let actor = origin.actor;
         let path = match pending.stage {
-            Stage::Payment => {
-                match answer {
-                    ChoiceAnswer::Mode(COUNTER) => {
-                        return self.remove_control_target(id, pending.destination);
+            Stage::Payment | Stage::Transfer => {
+                if matches!(pending.stage, Stage::Payment) {
+                    match answer {
+                        ChoiceAnswer::Mode(COUNTER) => {
+                            return self.remove_control_target(id, pending.destination);
+                        }
+                        ChoiceAnswer::Mode(TAKE) => {}
+                        _ => return Err(VmError::InvalidChoice),
                     }
-                    ChoiceAnswer::Mode(TAKE) => {}
-                    _ => return Err(VmError::InvalidChoice),
+                    let price = self
+                        .resolving_price(actor, 1)
+                        .ok_or(VmError::InvalidChoice)?;
+                    self.rules
+                        .runes
+                        .pay_trigger_cost(
+                            &mut self.entry.world,
+                            &mut self.resources,
+                            actor,
+                            origin.source,
+                            &price,
+                        )
+                        .map_err(problem)?;
+                    self.capture_recycled_runes().map_err(problem)?;
                 }
-                let price = self
-                    .resolving_price(actor, 1)
-                    .ok_or(VmError::InvalidChoice)?;
-                self.rules
-                    .runes
-                    .pay_trigger_cost(
-                        &mut self.entry.world,
-                        &mut self.resources,
-                        actor,
-                        origin.source,
-                        &price,
-                    )
-                    .map_err(problem)?;
-                self.capture_recycled_runes().map_err(problem)?;
                 let chain = self
                     .zones()
                     .owned(actor, SeatZone::Chain)

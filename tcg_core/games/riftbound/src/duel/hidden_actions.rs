@@ -121,7 +121,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         if let Some(pools) = &mut preview
             && actions.iter().any(|a| {
                 matches!(
-                    a.credit,
+                    a.value(),
                     crate::legend_resources::ActivationCredit::Exchange(1)
                 )
             })
@@ -357,11 +357,13 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     .view()
                     .restricts_site_action(actor, choice.destination, "play_unit")
         };
-        let mut options = self.hidden.unit_options(
+        let mut options = self.hidden.permanent_options(
             &self.entry.world,
             self.turn.priority(),
             &unit_window(self.turn.turn(), &sites[..self.field_count()], &allowed),
             actor,
+            DeploymentKind::Unit,
+            self.facts.next_unit_any_site[usize::from(actor.index())],
         );
         self.price_reveals(&mut options, DeploymentKind::Unit);
         for index in 0..options.len() {
@@ -393,6 +395,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             ),
             actor,
             DeploymentKind::Gear,
+            false,
         );
         self.price_reveals(&mut options, DeploymentKind::Gear);
         options
@@ -462,7 +465,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             self.turn.priority_mut(),
             &window,
             choice,
-            route,
+            (
+                route,
+                self.facts.next_unit_any_site[usize::from(choice.actor.index())],
+            ),
         )?;
         self.record_announced(choice.actor, revealed.chain, ordinal)?;
         self.invalidate_priority_ballot();

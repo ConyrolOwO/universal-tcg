@@ -54,7 +54,11 @@ impl<'p> Spells<'p> {
         request: OfferPlayRequest,
     ) -> Result<Option<InstructedReplay>, SpellError> {
         let actor = request.player;
-        if !context.board.may_play_spell(actor) {
+        if !context.board.may_play_spell(actor)
+            || !context
+                .board
+                .permits_name(context.world, actor, request.origin.source)
+        {
             return Ok(None);
         }
         let source = request.origin.source;

@@ -146,20 +146,79 @@ pub enum ActivationCredit {
     Fixed(u32),
     WithEnergy,
     Exchange(u32),
+    AmountRange {
+        first: u32,
+        last: u32,
+        index: u16,
+    },
+    Inherited {
+        provider: EntityRef,
+        credit: InheritedCredit,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum InheritedCredit {
+    Fixed(u32),
+    Exchange(u32),
+    WithEnergy,
     AmountRange { first: u32, last: u32, index: u16 },
 }
 
 impl LegendResourceAction {
+    fn provider(self) -> Option<EntityRef> {
+        match self.credit {
+            ActivationCredit::Inherited { provider, .. } => Some(provider),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn value(self) -> ActivationCredit {
+        match self.credit {
+            ActivationCredit::Inherited { credit, .. } => match credit {
+                InheritedCredit::Fixed(n) => ActivationCredit::Fixed(n),
+                InheritedCredit::WithEnergy => ActivationCredit::WithEnergy,
+                InheritedCredit::Exchange(n) => ActivationCredit::Exchange(n),
+                InheritedCredit::AmountRange { first, last, index } => {
+                    ActivationCredit::AmountRange { first, last, index }
+                }
+            },
+            plain => plain,
+        }
+    }
+
+    pub(crate) fn with_value(self, value: ActivationCredit) -> Self {
+        self.with_provider(self.provider(), value)
+    }
+
+    fn with_provider(self, provider: Option<EntityRef>, value: ActivationCredit) -> Self {
+        let credit = if let Some(provider) = provider {
+            let credit = match value {
+                ActivationCredit::Fixed(n) => InheritedCredit::Fixed(n),
+                ActivationCredit::WithEnergy => InheritedCredit::WithEnergy,
+                ActivationCredit::Exchange(n) => InheritedCredit::Exchange(n),
+                ActivationCredit::AmountRange { first, last, index } => {
+                    InheritedCredit::AmountRange { first, last, index }
+                }
+                ActivationCredit::Inherited { credit, .. } => credit,
+            };
+            ActivationCredit::Inherited { provider, credit }
+        } else {
+            value
+        };
+        Self { credit, ..self }
+    }
+
     pub fn projection(self) -> ActionSpec {
         ActionSpec {
             kind: LEGEND_RESOURCE_ACTION,
             subject: Some(self.source),
-            target: self.banish,
+            target: self.banish.or(self.provider()),
             flags: u16::from(matches!(
-                self.credit,
+                self.value(),
                 ActivationCredit::Exchange(_) | ActivationCredit::AmountRange { .. }
             )),
-            aux: match self.credit {
+            aux: match self.value() {
                 ActivationCredit::Exchange(amount) => amount as u16,
                 ActivationCredit::AmountRange { index, .. } => index,
                 _ => self.scope as u16,
@@ -262,6 +321,7 @@ struct BanishCost {
 }
 
 impl SignedActivation<'_> {
+    #[allow(clippy::too_many_arguments)]
     fn actions(
         &self,
         pack: &ArchivedGamePack,
@@ -270,6 +330,7 @@ impl SignedActivation<'_> {
         zones: Zones,
         actor: SeatId,
         source: EntityRef,
+        provider: Option<EntityRef>,
     ) -> Result<Vec<LegendResourceAction>, LegendResourceError> {
         let view = board.expressions(world);
         let eval = EvalContext {
@@ -286,7 +347,26 @@ impl SignedActivation<'_> {
             .spec
             .condition
             .ok_or(LegendResourceError::InvalidActivation(self.spec.card))?;
-        if !eval.bool(condition.index)? || !eval.filter(self.candidates, source)? {
+        let qualified = if let Some(provider) = provider {
+            let key = pack_symbol(pack, "trait", "inherit_exhaust_abilities");
+            if view.controller(provider) != Some(actor)
+                || view.controller(source) != Some(actor)
+                || !key.is_some_and(|key| view.has_trait(source, key) == Some(true))
+            {
+                return Ok(Vec::new());
+            }
+            eval.inherited_condition(
+                condition.index,
+                provider,
+                self.spec
+                    .active_zones
+                    .iter()
+                    .any(|zone| zone.name == "legend"),
+            )?
+        } else {
+            eval.bool(condition.index)?
+        };
+        if !qualified || !eval.filter(self.candidates, source)? {
             return Ok(Vec::new());
         }
         if let Some(filter) = self.consume
@@ -313,11 +393,14 @@ impl SignedActivation<'_> {
                 ActivationCredit::Fixed(amount as u32)
             }
         };
-        let action = |banish| LegendResourceAction {
-            source,
-            scope: self.scope,
-            banish,
-            credit,
+        let action = |banish| {
+            LegendResourceAction {
+                source,
+                scope: self.scope,
+                banish,
+                credit,
+            }
+            .with_provider(provider, credit)
         };
         if let Some(filter) = self.destroy {
             let mut options = Vec::new();
@@ -366,6 +449,7 @@ pub struct LegendResources<'p> {
     zones: Zones,
     timing: u16,
     resources: [Option<ResourceId>; SpendingScope::RESTRICTED.len()],
+    inheritance: Option<u32>,
     activations: BTreeMap<CardDefId, SignedActivation<'p>>,
 }
 
@@ -474,6 +558,7 @@ impl<'p> LegendResources<'p> {
             zones,
             timing,
             resources,
+            inheritance: pack_symbol(pack, "trait", "inherit_exhaust_abilities"),
             activations,
         })
     }
@@ -545,7 +630,7 @@ impl<'p> LegendResources<'p> {
         let mut result = Vec::with_capacity(actions.len());
         for action in actions {
             let Some(exchange) = self
-                .live_activation(world, action.source)
+                .action_activation(world, action)
                 .and_then(|a| a.exchange)
             else {
                 result.push(action);
@@ -585,20 +670,14 @@ impl<'p> LegendResources<'p> {
                             high = middle - 1;
                         }
                     }
-                    result.push(LegendResourceAction {
-                        credit: ActivationCredit::AmountRange {
-                            first: amount,
-                            last: low,
-                            index: amount as u16,
-                        },
-                        ..action
-                    });
+                    result.push(action.with_value(ActivationCredit::AmountRange {
+                        first: amount,
+                        last: low,
+                        index: amount as u16,
+                    }));
                     break;
                 }
-                result.push(LegendResourceAction {
-                    credit: ActivationCredit::Exchange(amount),
-                    ..action
-                });
+                result.push(action.with_value(ActivationCredit::Exchange(amount)));
             }
         }
         result
@@ -609,9 +688,11 @@ impl<'p> LegendResources<'p> {
         world: &WorldState,
         action: LegendResourceAction,
     ) -> Option<EntityRef> {
-        self.live_activation(world, action.source)?
-            .destroy
-            .and(action.banish)
+        let activation = self.action_activation(world, action)?;
+        if action.provider().is_some() && activation.consume.is_some() {
+            return Some(action.source);
+        }
+        activation.destroy.and(action.banish)
     }
 
     pub(crate) fn payment_options(
@@ -630,6 +711,43 @@ impl<'p> LegendResources<'p> {
                 let Some(source) = world.bind_entity(id) else {
                     continue;
                 };
+                let view = board.expressions(world);
+                if self
+                    .inheritance
+                    .is_some_and(|key| view.has_trait(source, key) == Some(true))
+                    && world
+                        .resolve_entity(source)
+                        .is_some_and(|state| state.orientation == READY)
+                    && view.controller(source) == Some(actor)
+                {
+                    for provider in self
+                        .source_zones(world, actor)
+                        .flat_map(|z| world.members(z).unwrap_or_default())
+                        .filter_map(|&id| world.bind_entity(id))
+                    {
+                        if provider == source || view.controller(provider) != Some(actor) {
+                            continue;
+                        }
+                        let Some(activation) = self.available_activation(world, provider) else {
+                            continue;
+                        };
+                        if payment.is_none_or(|context| {
+                            activation.consume.is_none()
+                                && activation.destroy.is_none()
+                                && activation.scope.permits(context)
+                        }) {
+                            options.extend(activation.actions(
+                                self.pack,
+                                board,
+                                world,
+                                self.zones,
+                                actor,
+                                source,
+                                Some(provider),
+                            )?);
+                        }
+                    }
+                }
                 let Some(activation) = self.live_activation(world, source) else {
                     continue;
                 };
@@ -637,7 +755,8 @@ impl<'p> LegendResources<'p> {
                     activation.destroy.is_none() && activation.scope.permits(context)
                 }) {
                     options.extend(
-                        activation.actions(self.pack, board, world, self.zones, actor, source)?,
+                        activation
+                            .actions(self.pack, board, world, self.zones, actor, source, None)?,
                     );
                 }
             }
@@ -684,15 +803,23 @@ impl<'p> LegendResources<'p> {
         showdown: bool,
     ) -> Result<AddedLegendResource, LegendResourceError> {
         let activation = self
-            .live_activation(world, action.source)
+            .action_activation(world, action)
             .filter(|activation| activation.scope == action.scope)
             .ok_or(PlayError::IllegalTarget(action.source))?;
         let mut base = action;
         if activation.exchange.is_some() {
-            base.credit = ActivationCredit::Exchange(0);
+            base = action.with_value(ActivationCredit::Exchange(0));
         }
         if !activation
-            .actions(self.pack, board, world, self.zones, actor, action.source)?
+            .actions(
+                self.pack,
+                board,
+                world,
+                self.zones,
+                actor,
+                action.source,
+                action.provider(),
+            )?
             .contains(&base)
         {
             return Err(PlayError::IllegalTarget(action.source).into());
@@ -723,23 +850,26 @@ impl<'p> LegendResources<'p> {
         } else {
             None
         };
-        let consumed = if let Some(consume) = activation.consume {
-            stage.push(object_payment(
-                CONSUME_RESOURCE_SOURCE,
-                consume,
-                action.source,
-            ));
-            Some((
-                *world
-                    .resolve_entity(action.source)
-                    .ok_or(PlayError::StaleEntity(action.source))?,
-                world
-                    .locate(action.source.entity)
-                    .ok_or(PlayError::StaleEntity(action.source))?,
-            ))
-        } else {
-            None
-        };
+        // An inherited self-destruction is an ordinary permanent death, routed
+        // through the same replacement/trigger pipeline as other unit costs.
+        let consumed =
+            if let Some(consume) = activation.consume.filter(|_| action.provider().is_none()) {
+                stage.push(object_payment(
+                    CONSUME_RESOURCE_SOURCE,
+                    consume,
+                    action.source,
+                ));
+                Some((
+                    *world
+                        .resolve_entity(action.source)
+                        .ok_or(PlayError::StaleEntity(action.source))?,
+                    world
+                        .locate(action.source.entity)
+                        .ok_or(PlayError::StaleEntity(action.source))?,
+                ))
+            } else {
+                None
+            };
         let timing = if let TimingRef::ImmediateNamed(symbol) = activation.spec.timing {
             u16::try_from(symbol.id)
                 .map_err(|_| LegendResourceError::InvalidActivation(activation.spec.card))?
@@ -783,7 +913,7 @@ impl<'p> LegendResources<'p> {
             stage.splice(0..0, quote.stages.into_iter().flatten());
         }
         let amount = if let Some(exchange) = activation.exchange {
-            let ActivationCredit::Exchange(amount) = action.credit else {
+            let ActivationCredit::Exchange(amount) = action.value() else {
                 return Err(PlayError::IllegalTarget(action.source).into());
             };
             if amount != 0 {
@@ -818,7 +948,7 @@ impl<'p> LegendResources<'p> {
             };
             u32::try_from(eval.int(activation.credit_amount)?)
                 .map_err(|_| LegendResourceError::InvalidActivation(activation.spec.card))?
-        } else if let ActivationCredit::Fixed(amount) = action.credit {
+        } else if let ActivationCredit::Fixed(amount) = action.value() {
             amount
         } else {
             stage.push(Payment::Credit {
@@ -835,13 +965,21 @@ impl<'p> LegendResources<'p> {
                 amount,
             });
         }
+        let mut grant = activation
+            .spec
+            .payment_grant(timing)
+            .map_err(LegendResourceError::Declaration)?;
+        if action.provider().is_some() {
+            let zone = world
+                .locate(action.source.entity)
+                .and_then(|location| world.zone(location.zone))
+                .ok_or(PlayError::IllegalTarget(action.source))?;
+            grant.origin_kinds = vec![zone.kind];
+        }
         let request = PlayRequest {
             actor,
             source: action.source,
-            grant: activation
-                .spec
-                .payment_grant(timing)
-                .map_err(LegendResourceError::Declaration)?,
+            grant,
             modes: Vec::new(),
             targets: Vec::new(),
             costs: CostBundle {
@@ -889,7 +1027,7 @@ impl<'p> LegendResources<'p> {
         world: &WorldState,
         action: LegendResourceAction,
     ) -> Option<ResourceId> {
-        self.live_activation(world, action.source)
+        self.action_activation(world, action)
             .filter(|activation| activation.scope == action.scope)
             .map(|activation| activation.resource)
     }
@@ -904,7 +1042,7 @@ impl<'p> LegendResources<'p> {
         let grants_energy = self
             .action_resource(world, action)
             .is_some_and(|id| self.is_energy(id));
-        if action.credit == ActivationCredit::WithEnergy {
+        if action.value() == ActivationCredit::WithEnergy {
             energy || power
         } else if grants_energy {
             energy
@@ -933,7 +1071,10 @@ impl<'p> LegendResources<'p> {
                 continue;
             }
             previous = Some(action.source);
-            let amount = match action.credit {
+            let amount = match action.value() {
+                ActivationCredit::Inherited { .. } => {
+                    unreachable!("value unwraps inherited credits")
+                }
                 ActivationCredit::Exchange(_) | ActivationCredit::AmountRange { .. } => continue,
                 ActivationCredit::Fixed(n) => n,
                 ActivationCredit::WithEnergy => {
@@ -969,7 +1110,7 @@ impl<'p> LegendResources<'p> {
         can_pay: impl Fn(&WorldState, &ResourcePools) -> Option<T>,
     ) -> Result<Option<T>, LegendResourceError> {
         for &action in actions {
-            if !matches!(action.credit, ActivationCredit::Exchange(1..))
+            if !matches!(action.value(), ActivationCredit::Exchange(1..))
                 && action.scope != SpendingScope::UnitEnergy
             {
                 continue;
@@ -1122,6 +1263,38 @@ impl<'p> LegendResources<'p> {
         if state.orientation != READY {
             return None;
         }
+        self.available_activation(world, source)
+    }
+
+    fn action_activation(
+        &self,
+        world: &WorldState,
+        action: LegendResourceAction,
+    ) -> Option<&SignedActivation<'p>> {
+        let Some(provider) = action.provider() else {
+            return self.live_activation(world, action.source);
+        };
+        let state = world.resolve_entity(action.source)?;
+        let zone = world.locate(action.source.entity)?.zone;
+        if state.orientation != READY
+            || action.source == provider
+            || (self.zones.owned(state.controller, SeatZone::Base) != Some(zone)
+                && !self
+                    .zones
+                    .active_battlefields(world)
+                    .any(|site| site == zone))
+        {
+            return None;
+        }
+        self.available_activation(world, provider)
+    }
+
+    fn available_activation(
+        &self,
+        world: &WorldState,
+        source: EntityRef,
+    ) -> Option<&SignedActivation<'p>> {
+        let state = world.resolve_entity(source)?;
         let activation = self.activations.get(&state.definition)?;
         let location = world.locate(source.entity)?;
         let source_allowed = if matches!(

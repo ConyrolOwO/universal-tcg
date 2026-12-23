@@ -157,8 +157,8 @@ impl PriorityBallot {
     pub(crate) fn amount_page(&self) -> bool {
         use crate::legend_resources::{ActivationCredit, DIRECT_AMOUNTS};
         matches!(self.buffers.actions.first(), Some(PriorityAction::LegendResource(action))
-            if matches!(action.credit, ActivationCredit::Exchange(n) if n >= DIRECT_AMOUNTS)
-            || matches!(action.credit, ActivationCredit::AmountRange { .. }))
+            if matches!(action.value(), ActivationCredit::Exchange(n) if n >= DIRECT_AMOUNTS)
+            || matches!(action.value(), ActivationCredit::AmountRange { .. }))
     }
 
     pub(crate) fn push(&mut self, action: PriorityAction) -> Result<(), BallotError> {

@@ -419,6 +419,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                         },
                         IncarnationChange::Preserve,
                     )?;
+                    if let Some(owner) = self.owner(card)
+                        && self.zones().owned(owner, SeatZone::Deck) == Some(plan.deck)
+                    {
+                        self.capture_card_recycle(owner)?;
+                    }
                 }
             }
             Decision::Banish { preparing } if !yes => {

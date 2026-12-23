@@ -254,6 +254,8 @@ pub struct BattlefieldEffects<'p> {
     hand: u32,
     unit_dies: EventKind,
     gear_dies: Option<EventKind>,
+    local_recall: std::sync::Arc<std::collections::BTreeMap<tcg_core::CardDefId, u32>>,
+    paid_recall: std::sync::Arc<std::collections::BTreeMap<tcg_core::CardDefId, u32>>,
     legend_recall: std::sync::Arc<std::collections::BTreeMap<tcg_core::CardDefId, u32>>,
     sacrifice_recall: std::sync::Arc<std::collections::BTreeMap<tcg_core::CardDefId, u32>>,
     legend_recall_runes: Option<std::sync::Arc<crate::resources::RuneRules>>,
@@ -277,7 +279,8 @@ impl<'p> BattlefieldEffects<'p> {
         };
         let event = |id| u16::try_from(id).ok().map(EventKind);
         let legend_recall = death::replacement_slots(pack, death::LEGEND_RECALL);
-        let legend_recall_runes = (!legend_recall.is_empty())
+        let paid_recall = death::replacement_slots(pack, death::PAID_RECALL);
+        let legend_recall_runes = (!legend_recall.is_empty() || !paid_recall.is_empty())
             .then(|| {
                 crate::resources::RuneRules::read_archived(pack, zones)
                     .map(|rules| std::sync::Arc::new(rules.configured(pack, zones, version)))
@@ -295,6 +298,8 @@ impl<'p> BattlefieldEffects<'p> {
             unit_dies: event(get("event", "unit_dies")?)
                 .ok_or(BattlefieldEffectError::MissingSymbol("unit_dies"))?,
             gear_dies: pack_symbol(pack, "event", "gear_dies").and_then(event),
+            local_recall: death::replacement_slots(pack, death::LOCAL_RECALL).into(),
+            paid_recall: paid_recall.into(),
             legend_recall: legend_recall.into(),
             sacrifice_recall: death::replacement_slots(pack, sacrifice_recall::RULE).into(),
             legend_recall_runes,
@@ -635,6 +640,20 @@ impl<'p> BattlefieldEffects<'p> {
             state,
             deaths.iter().map(|(exit, _)| exit.before.lki.location.zone),
         )?;
+        // A local grant can be on gear destroyed in this very batch.
+        // Retain its pre-death location even when no units died alongside it.
+        for (exit, _) in &early {
+            let prior = exit.before.lki;
+            if exit.kind == PermanentKind::Gear
+                && exit.cause != DepartureKind::Return
+                && !receipt
+                    .death_context
+                    .iter()
+                    .any(|item| item.entity == prior.entity)
+            {
+                receipt.death_context.push(prior);
+            }
+        }
         for (exit, token) in group_routes(early) {
             let arrived = move_to(
                 state.world,

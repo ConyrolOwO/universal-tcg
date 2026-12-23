@@ -226,6 +226,7 @@ struct Disclosure {
     source: EntityRef,
     donor: EntityRef,
     power: u32,
+    might: i32,
     secondary: Vec<Vec<EntityRef>>,
 }
 
@@ -251,6 +252,10 @@ impl ShowOff {
                 .secondary = targets;
         }
         Ok(())
+    }
+
+    pub(super) fn disclosed_might(&self, id: ChainId) -> Option<i32> {
+        self.paid.get(&id).map(|receipt| receipt.might)
     }
 
     pub(super) fn disclosed_on(&self, id: ChainId) -> bool {
@@ -590,7 +595,22 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                     if self.zones().owned(actor, SeatZone::Hand) == Some(zone) {
                         self.information.remember_public_hand_card(donor, zone);
                     }
+                    // Snapshot the characteristic before the item enters the chain.
+                    // A disclosed hand card has its printed value, not battlefield bonuses.
+                    let might = pack_symbol(self.pack, "stat", "might")
+                        .and_then(|stat| {
+                            if self.is_board_zone(zone) {
+                                self.derived_stat(donor, stat)
+                            } else if self.zones().owned(actor, SeatZone::Hand) == Some(zone) {
+                                self.view().printed_stat(donor, stat)
+                            } else {
+                                None
+                            }
+                        })
+                        .unwrap_or_default()
+                        .max(0);
                     self.show_off.draft = Some(Disclosure {
+                        might,
                         actor,
                         source,
                         donor,

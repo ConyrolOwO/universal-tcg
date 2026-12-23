@@ -85,7 +85,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         Ok(())
     }
 
-    pub(in crate::duel) fn queue_banished_play(
+    pub(in crate::duel) fn queue_zone_play(
         &mut self,
         request: OfferPlayRequest,
         grant: PlayGrantRef<'_>,
@@ -117,7 +117,21 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             targets,
         };
         let energy = u32::from(self.rules.runes.energy().0);
+        let source_zone = match grant.origin_zones.as_slice() {
+            [zone] if zone.name == "trash" => SeatZone::Trash,
+            [zone] if zone.name == "banish" => SeatZone::Banish,
+            _ => return Err(VmError::InvalidChoice.into()),
+        };
+        let location = match grant.id.map(|id| id.value) {
+            Some("include_source_location") => view
+                .entity_zone(request.origin.source)
+                .filter(|&site| self.zones().is_battlefield(self.world(), site))
+                .map_or(InstructedLocation::Normal, InstructedLocation::NormalOrSite),
+            None => InstructedLocation::Normal,
+            _ => return Err(VmError::InvalidChoice.into()),
+        };
         let payment = match grant.cost_override {
+            CostOverrideRef::Base => InstructedPayment::Printed,
             CostOverrideRef::Free => InstructedPayment::Free,
             CostOverrideRef::WaiveBase(resource) if resource.id == energy => {
                 InstructedPayment::WaiveEnergy
@@ -167,19 +181,21 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             player,
             SeatId::new(1 - player.index()).ok_or(VmError::InvalidChoice)?,
         ] {
-            if owner != player && payment != InstructedPayment::Free {
+            if owner != player
+                && (payment != InstructedPayment::Free || source_zone == SeatZone::Trash)
+            {
                 continue;
             }
             let source = self
                 .zones()
-                .owned(owner, SeatZone::Banish)
+                .owned(owner, source_zone)
                 .ok_or(VmError::InvalidChoice)?;
             let rules = DirectedUnit {
                 player,
                 parent,
                 instruction: UnitPlayInstruction {
                     source,
-                    location: InstructedLocation::Normal,
+                    location,
                     payment,
                 },
             };

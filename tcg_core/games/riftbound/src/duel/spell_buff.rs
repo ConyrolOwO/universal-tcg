@@ -164,6 +164,109 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         Ok(Some((reply.prompt, reply.request, reply.input)))
     }
 
+    pub(super) fn offer_exhaustion(
+        &mut self,
+        option: SpellOption,
+        objects: Vec<EntityRef>,
+        schema: ChoiceSchema,
+        units: bool,
+    ) -> Result<PrioritySubmission> {
+        let request = self.next_priority_request()?;
+        let actions = objects
+            .into_iter()
+            .map(|subject| ActionSpec {
+                kind: crate::spells::EXHAUST_GROUP,
+                subject: Some(subject),
+                flags: u16::from(units),
+                ..ActionSpec::default()
+            })
+            .collect::<Vec<_>>();
+        self.rebuild_observers(Some(ProjectionBallot {
+            active: option.actor,
+            schema,
+            actions: &actions,
+        }))?;
+        self.priority_sequence = request.get();
+        self.projected_choice = ProjectedChoice::SpellBuff(SpellBuffBallot {
+            request,
+            actor: option.actor,
+            source: option.source,
+            option: Some(option),
+            discount: None,
+            window: self.turn.priority().window(),
+            actions,
+            schema,
+        });
+        Ok(PrioritySubmission::SpellBuff(request))
+    }
+
+    fn choose_exhaustion(
+        &mut self,
+        ballot: SpellBuffBallot,
+        indices: &[u16],
+    ) -> Result<PrioritySubmission> {
+        let option = ballot.option.ok_or(BallotError::StaleRequest)?;
+        let cache = &self.entry.observers[usize::from(option.actor.index())];
+        let view = cache.observe_view();
+        let candidates = view.candidates.ok_or(BallotError::StaleProjection)?;
+        let Some((donor, units, required, _)) =
+            self.view().spell_exhaust_offer(option.actor, option.source)
+        else {
+            return Err(BallotError::StaleRequest.into());
+        };
+        let selecting_units = ballot.actions[0].flags != 0;
+        let mut selected = vec![];
+        for &index in indices {
+            let index = usize::from(index);
+            let signed = ballot
+                .actions
+                .get(index)
+                .ok_or(BallotError::InvalidOption)?;
+            let actual = candidates
+                .get(index)
+                .filter(|candidate| {
+                    candidate.kind == signed.kind && candidate.flags == signed.flags
+                })
+                .and_then(|candidate| candidate.subject)
+                .and_then(|handle| cache.resolve_handle(self.world(), handle))
+                .filter(|&object| signed.subject == Some(object) && !selected.contains(&object))
+                .ok_or(BallotError::StaleProjection)?;
+            selected.push(actual);
+        }
+        if selecting_units {
+            if selected.len() != usize::from(required)
+                || selected.iter().any(|object| !units.contains(object))
+            {
+                return Err(BallotError::InvalidOption.into());
+            }
+            selected.insert(0, donor);
+        } else if selected == [donor] {
+            return self.offer_exhaustion(
+                option,
+                units,
+                ChoiceSchema::Set {
+                    min: required,
+                    max: required,
+                },
+                true,
+            );
+        } else if !selected.is_empty() || !matches!(ballot.schema, ChoiceSchema::Set { min: 0, .. })
+        {
+            return Err(BallotError::InvalidOption.into());
+        }
+        self.facts.spell_exhaustion = Some((option.source, selected));
+        let result = (|| {
+            let fresh = self
+                .fresh_spell_option(option)?
+                .ok_or(BallotError::StaleRequest)?;
+            self.select_spell(fresh)
+        })();
+        if result.is_err() {
+            self.facts.spell_exhaustion = None;
+        }
+        result
+    }
+
     pub(super) fn open_spell_buff(
         &mut self,
         option: SpellOption,
@@ -237,6 +340,13 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let view = cache.observe_view();
         if view.choice_schema != Some(ballot.schema) {
             return Err(BallotError::StaleProjection.into());
+        }
+        if ballot
+            .actions
+            .first()
+            .is_some_and(|action| action.kind == crate::spells::EXHAUST_GROUP)
+        {
+            return self.choose_exhaustion(ballot.clone(), response.options);
         }
         let donor = match response.options {
             [] if matches!(ballot.schema, ChoiceSchema::Set { min: 0, .. }) => None,

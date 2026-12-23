@@ -52,6 +52,13 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             } if applies("unit") && !next_only => {
                 return self.grant_counter_bonus(player, counter, stat, amount);
             }
+            VmPlayModifier::ExtraDestination { zone_kind }
+                if applies("unit")
+                    && next_only
+                    && pack_symbol(self.pack, "zone", "battlefield") == Some(zone_kind) =>
+            {
+                self.facts.next_unit_any_site[seat] = true;
+            }
             VmPlayModifier::WaivePlacementCost { zone_kind }
                 if card_type.is_none() && !next_only =>
             {

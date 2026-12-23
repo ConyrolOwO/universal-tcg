@@ -83,6 +83,26 @@ impl<'p> BoardView<'_, 'p> {
             return Some(0);
         };
         let mut bonus = 0u32;
+        // Global bonuses affect each damage action, including a split budget
+        // exactly once. Attachment-only filters do not match their own source.
+        for source in self
+            .public_permanents()
+            .filter(|&source| self.controller(source) == Some(actor))
+        {
+            for rule in self
+                .text_definitions(source, self.card_definition(source)?)
+                .filter_map(|card| self.model.catalog.combat.damage.get(&card))
+                .flatten()
+            {
+                for modifier in rule.modifiers_for(self, source, source).ok()? {
+                    if let VmModifier::AddStat { stat, amount } = modifier
+                        && stat == stat_id
+                    {
+                        bonus = bonus.checked_add(u32::try_from(amount).ok()?)?;
+                    }
+                }
+            }
+        }
         for (gear, host) in self.attachments() {
             if self.controller(host) != Some(actor) {
                 continue;
@@ -131,7 +151,21 @@ impl<'p> BoardView<'_, 'p> {
     /// share the same battlefield bonus. Count it once, before assignment.
     pub(super) fn local_damage_bonus(&self, source: EntityRef) -> Option<i32> {
         let actor = self.controller(source)?;
-        let attached = self.attached_damage_bonus(actor)?;
+        let mut attached = self.attached_damage_bonus(actor)?;
+        if crate::pack_symbol(self.model.catalog.pack, "card_type", "spell")
+            .is_some_and(|ty| self.has_card_type(source, ty) == Some(true))
+        {
+            let bonus = if self
+                .entity_zone(source)
+                .and_then(|zone| self.zone_kind(zone))
+                == crate::pack_symbol(self.model.catalog.pack, "zone", "chain")
+            {
+                self.spell_damage_bonus(source)
+            } else {
+                self.services.facts.next_spell_damage[usize::from(actor.index())]
+            };
+            attached = attached.checked_add(bonus)?;
+        }
         let field = match self.site_card(self.entity_zone(source)?) {
             Some(card) => self.field_damage_bonus(card, source, actor)?,
             None => 0,

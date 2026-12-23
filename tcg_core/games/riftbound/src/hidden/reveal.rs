@@ -143,7 +143,7 @@ impl HiddenCards<'_> {
         window: &HiddenUnitWindow<'_>,
         viewer: SeatId,
     ) -> Vec<HiddenUnitOption> {
-        self.permanent_options(world, priority, window, viewer, DeploymentKind::Unit)
+        self.permanent_options(world, priority, window, viewer, DeploymentKind::Unit, false)
     }
 
     pub(crate) fn permanent_options<T>(
@@ -153,21 +153,24 @@ impl HiddenCards<'_> {
         window: &HiddenUnitWindow<'_>,
         viewer: SeatId,
         kind: DeploymentKind,
+        any_site: bool,
     ) -> Vec<HiddenPermanentOption> {
         self.ready_to_reveal(world, &window.placement(priority), viewer)
-            .filter_map(|record| {
-                let choice = HiddenUnitChoice {
-                    actor: viewer,
-                    source: record.source,
-                    destination: record.placement.locked_zone,
-                };
-                self.permanent_grant(world, window, choice, record, kind)
-                    .ok()?;
-                Some(HiddenUnitOption {
-                    choice,
-                    acceleration: DeploymentAcceleration::Declined,
-                    energy: 0,
-                    power: 0,
+            .flat_map(|record| {
+                window.sites.iter().filter_map(move |site| {
+                    let choice = HiddenUnitChoice {
+                        actor: viewer,
+                        source: record.source,
+                        destination: site.control.site,
+                    };
+                    self.permanent_grant(world, window, choice, record, kind, any_site)
+                        .ok()?;
+                    Some(HiddenUnitOption {
+                        choice,
+                        acceleration: DeploymentAcceleration::Declined,
+                        energy: 0,
+                        power: 0,
+                    })
                 })
             })
             .collect()
@@ -187,7 +190,7 @@ impl HiddenCards<'_> {
             priority,
             window,
             choice,
-            RevealRoute::Ordinary(DeploymentKind::Unit),
+            (RevealRoute::Ordinary(DeploymentKind::Unit), false),
         )
     }
 
@@ -198,7 +201,7 @@ impl HiddenCards<'_> {
         priority: &mut Priority<T>,
         window: &HiddenUnitWindow<'_>,
         choice: HiddenPermanentChoice,
-        route: RevealRoute<'_>,
+        (route, any_site): (RevealRoute<'_>, bool),
     ) -> Result<RevealedPermanent, RevealUnitError> {
         priority
             .check_announcement(choice.actor, Timing::Reaction)
@@ -224,7 +227,8 @@ impl HiddenCards<'_> {
                 accelerated,
             } => (kind, Some(runes), costs, accelerated),
         };
-        let (definition, grant) = self.permanent_grant(world, window, choice, record, kind)?;
+        let (definition, grant) =
+            self.permanent_grant(world, window, choice, record, kind, any_site)?;
         costs.stages.push(vec![reveal_payment(record)]);
         let request = PlayRequest {
             actor: choice.actor,
@@ -276,8 +280,15 @@ impl HiddenCards<'_> {
         choice: HiddenUnitChoice,
         record: ConcealedRecord,
         kind: DeploymentKind,
+        any_site: bool,
     ) -> Result<(CardDefId, PlayGrant), RevealUnitError> {
-        if record.placement.locked_zone != choice.destination
+        if (record.placement.locked_zone != choice.destination
+            && !(any_site
+                && kind == DeploymentKind::Unit
+                && window
+                    .sites
+                    .iter()
+                    .any(|site| site.control.site == choice.destination)))
             || !(window.allows_unit)(world, choice)
         {
             return Err(RevealUnitError::Ineligible);

@@ -125,6 +125,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         }
         let location = match self.instruction_word(*location)? {
             "normal" => InstructedLocation::Normal,
+            "base" => InstructedLocation::Base,
             "same_location" => InstructedLocation::Fixed(site),
             "any_battlefield" => InstructedLocation::Battlefields,
             _ => return Err(VmError::Malformed("banished unit destination").into()),

@@ -141,6 +141,19 @@ struct Profile<'p> {
 }
 
 impl Profile<'_> {
+    fn exhausts_source(&self) -> bool {
+        self.spec
+            .cost
+            .stages
+            .iter()
+            .flat_map(|stage| &stage.payments)
+            .any(|payment| {
+                matches!(payment, PaymentRef::Object {
+                action: ObjectCostActionRef::Exhaust, candidates, count: [1, 1], ..
+            } if self_filter(self.spec.program(), candidates.index) == Some(true))
+            })
+    }
+
     fn timing(&self) -> Timing {
         if self.body == BodyProfile::ReactiveDraw {
             return Timing::Reaction;
@@ -268,6 +281,14 @@ fn matching_self(program: RuleProgram<'_>, node: u32, key: &str) -> Option<bool>
 }
 
 fn self_filter(program: RuleProgram<'_>, filter: u32) -> Option<bool> {
+    if program.node(filter).ok()?.tag.to_native() == symbol_tag("entity") {
+        let ArchivedCellValue::Node(entity) =
+            archived_field(program.node_fields(filter).ok()?, "entity")?
+        else {
+            return None;
+        };
+        return Some(program.node(entity.to_native()).ok()?.tag.to_native() == symbol_tag("self"));
+    }
     if program.node(filter).ok()?.tag.to_native() != symbol_tag("all") {
         return Some(false);
     }
@@ -302,6 +323,7 @@ fn self_filter(program: RuleProgram<'_>, filter: u32) -> Option<bool> {
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum BodyProfile {
+    TransferAndRecall,
     ExchangePositions,
     RelocateFromLegend,
     ExperienceTarget,
@@ -512,6 +534,11 @@ fn body_profile(pack: &ArchivedGamePack, spec: &ActivationSpecRef<'_>) -> Option
                     _ => None,
                 })
         };
+        if intent_tag(*grant) == Some(symbol_tag("add_group_modifier"))
+            && intent_tag(*restrict) == Some(symbol_tag("move"))
+        {
+            return Some(BodyProfile::TransferAndRecall);
+        }
         if intent_tag(*grant) == Some(symbol_tag("grant_keywords"))
             && intent_tag(*restrict) == Some(symbol_tag("add_group_modifier"))
         {
@@ -716,6 +743,9 @@ fn body_profile(pack: &ArchivedGamePack, spec: &ActivationSpecRef<'_>) -> Option
             let value = archived_field(program.node_fields(amount).ok()?, "value")?;
             let one = matches!(value, ArchivedCellValue::Int(value) if value.to_native() == 1)
                 || matches!(value, ArchivedCellValue::Unsigned(value) if value.to_native() == 1);
+            if kind == "counter" && name == "buff" && one {
+                return Some(BodyProfile::StrengthenSelf);
+            }
             (kind == "counter"
                 && name == "empowered"
                 && one
@@ -839,7 +869,7 @@ fn signature(spec: &ActivationSpecRef<'_>, body: BodyProfile) -> bool {
                 || matches!(payment, PaymentRef::Object {
                     action: ObjectCostActionRef::RemoveCounter { counter, .. },
                     count: [1, 1], bind: None, ..
-                } if matches!(body, BodyProfile::GrantKeywords | BodyProfile::DiscardThenDraw | BodyProfile::DisempowerTarget | BodyProfile::UnitDiscount) && counter.name == "empowered")
+                } if matches!(body, BodyProfile::GrantKeywords | BodyProfile::DiscardThenDraw | BodyProfile::DisempowerTarget | BodyProfile::UnitDiscount | BodyProfile::TransferAndRecall) && counter.name == "empowered")
         }))
 }
 
@@ -915,6 +945,7 @@ impl<'p> GearActivations<'p> {
             pack_symbol(pack, "card_type", "unit").ok_or(MatchError::MissingSymbol("unit"))?;
         let legend =
             pack_symbol(pack, "card_type", "legend").ok_or(MatchError::MissingSymbol("legend"))?;
+        let spell = pack_symbol(pack, "card_type", "spell");
         let mut profiles = Vec::new();
         let mut grants = Vec::new();
         for (index, card) in pack.cards.iter().enumerate() {
@@ -933,7 +964,9 @@ impl<'p> GearActivations<'p> {
                     }
                 }
             }
-            if providers.is_empty()
+            let spell_source = spell.is_some_and(|kind| crate::has_type(card, kind));
+            if !spell_source
+                && providers.is_empty()
                 && ![gear, unit, legend]
                     .into_iter()
                     .any(|kind| crate::has_type(card, kind))
@@ -956,12 +989,14 @@ impl<'p> GearActivations<'p> {
                     .iter()
                     .filter_map(|(id, rule)| (*id == spec.id.index).then_some(rule.clone()))
                     .collect();
-                if !rules.is_empty() {
+                if spell_source || !rules.is_empty() {
                     let body = BodyProfile::Granted {
                         targeted: !spec.targets.is_empty(),
                     };
                     if signature(&spec, body) {
-                        grants.push(profiles.len());
+                        if !rules.is_empty() {
+                            grants.push(profiles.len());
+                        }
                         profiles.push(Profile {
                             spec,
                             slot: u16::try_from(slot)?,
@@ -1042,6 +1077,30 @@ impl<'p> GearActivations<'p> {
             profiles,
             grants,
             tags,
+        })
+    }
+
+    pub(super) fn retained_return_binding(&self, slot: u32) -> Option<(u32, u32)> {
+        let profile = self.profiles.iter().find(|p| u32::from(p.slot) == slot)?;
+        let [binding, _, _] = *profile.spec.body.as_slice() else {
+            return None;
+        };
+        let target = profile.spec.targets.first()?.bind.index;
+        (profile.body == BodyProfile::ReturnObject).then_some((binding, target))
+    }
+
+    pub(super) fn granted_slot(
+        &self,
+        pack: &ArchivedGamePack,
+        slot: u32,
+        ability: u32,
+    ) -> Option<u16> {
+        self.profiles.iter().find_map(|profile| {
+            let owner = &pack.cards[profile.spec.card.0 as usize];
+            let start = owner.slots.start.to_native();
+            ((start..start + owner.slots.len.to_native()).contains(&slot)
+                && profile.spec.id.index == ability)
+                .then_some(profile.slot)
         })
     }
 
@@ -1181,7 +1240,23 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 .iter()
                 .filter(|profile| profile.providers.is_empty());
             let grants = catalog.grants.iter().map(|&index| &catalog.profiles[index]);
-            for profile in own.chain(grants) {
+            let temporary = self
+                .facts
+                .granted_activations
+                .iter()
+                .filter(|(target, _)| *target == source)
+                .filter_map(|(_, slot)| catalog.profiles.iter().find(|p| p.slot == *slot));
+            let inherited_profiles = if board.has_self_trait(source, "inherit_exhaust_abilities") {
+                catalog.profiles.as_slice()
+            } else {
+                &[]
+            };
+            let inherited = inherited_profiles.iter().filter(|profile| {
+                profile.providers.is_empty()
+                    && profile.spec.card != definition
+                    && profile.exhausts_source()
+            });
+            for profile in own.chain(grants).chain(temporary).chain(inherited) {
                 if catalog.legacy_projection && profile.body == BodyProfile::OrientGroup {
                     continue;
                 }
@@ -1227,6 +1302,65 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         Ok(None)
     }
 
+    // Inherited text is read from the current board both on discovery and on
+    // announcement. An exhausted provider still has its printed abilities.
+    fn inherited_provider(
+        &self,
+        board: &impl ExprHost,
+        source: EntityRef,
+        actor: SeatId,
+        profile: &Profile<'_>,
+    ) -> Result<Option<EntityRef>> {
+        if board.controller(source) != Some(actor)
+            || !board
+                .entity_zone(source)
+                .is_some_and(|zone| self.is_board_zone(zone))
+            || !profile.exhausts_source()
+            || !self
+                .view()
+                .has_self_trait(source, "inherit_exhaust_abilities")
+        {
+            return Ok(None);
+        }
+        let legend = self
+            .zones()
+            .owned(actor, SeatZone::Legend)
+            .and_then(|zone| self.world().members(zone))
+            .into_iter()
+            .flatten()
+            .filter_map(|&id| self.world().bind_entity(id));
+        for provider in self.friendly_permanents(actor).chain(legend) {
+            if source == provider
+                || board.controller(provider) != Some(actor)
+                || !board
+                    .entity_zone(provider)
+                    .and_then(|zone| board.zone_kind(zone))
+                    .is_some_and(|kind| {
+                        profile.spec.active_zones.iter().any(|zone| zone.id == kind)
+                    })
+            {
+                continue;
+            }
+            if profile.providers.is_empty() {
+                if board.card_definition(provider) == Some(profile.spec.card) {
+                    return Ok(Some(provider));
+                }
+            } else {
+                for donor in self
+                    .friendly_permanents(actor)
+                    .filter(|&object| board.card_definition(object) == Some(profile.spec.card))
+                {
+                    for rule in &profile.providers {
+                        if rule.applies_to_actor(board, donor, provider, actor)? {
+                            return Ok(Some(provider));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(None)
+    }
+
     fn gear_activation_plan(
         &self,
         board: &impl ExprHost,
@@ -1236,22 +1370,39 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         election: ActivationElection,
     ) -> Result<Option<ActivationPlan>> {
         let spec = &profile.spec;
+        let inherited = if (board.card_definition(source) != Some(spec.card)
+            || !profile.providers.is_empty())
+            && !self
+                .facts
+                .granted_activations
+                .contains(&(source, profile.slot))
+        {
+            self.inherited_provider(board, source, actor, profile)?
+        } else {
+            None
+        };
         if (!election.weaponmaster && !self.turn.priority().allows(actor, profile.timing()))
             || (profile.body == BodyProfile::ShowdownRecall && self.turn.active() != actor)
-            || !board
-                .entity_zone(source)
-                .and_then(|zone| board.zone_kind(zone))
-                .is_some_and(|kind| spec.active_zones.iter().any(|zone| zone.id == kind))
+            || inherited.is_none()
+                && !board
+                    .entity_zone(source)
+                    .and_then(|zone| board.zone_kind(zone))
+                    .is_some_and(|kind| spec.active_zones.iter().any(|zone| zone.id == kind))
         {
             return Ok(None);
         }
         if profile.providers.is_empty() {
-            if board.card_definition(source) != Some(spec.card)
+            if (inherited.is_none()
+                && board.card_definition(source) != Some(spec.card)
+                && !self
+                    .facts
+                    .granted_activations
+                    .contains(&(source, profile.slot)))
                 || board.controller(source) != Some(actor)
             {
                 return Ok(None);
             }
-        } else {
+        } else if inherited.is_none() {
             // Re-read the live providers on announcement too. A granted ability
             // uses the recipient as its source even after its provider leaves.
             let mut authorized = false;
@@ -1292,7 +1443,15 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         };
         if !election.weaponmaster
             && let Some(condition) = spec.condition
-            && !eval.bool(condition.index).map_err(VmError::from)?
+            && !match inherited {
+                Some(provider) => eval.inherited_condition(
+                    condition.index,
+                    provider,
+                    spec.active_zones.iter().any(|zone| zone.name == "legend"),
+                ),
+                None => eval.bool(condition.index),
+            }
+            .map_err(VmError::from)?
         {
             return Ok(None);
         }
@@ -1647,6 +1806,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             None
         };
         let energy = energy.unwrap_or(0);
+        let energy = if energy > 0 && !election.weaponmaster {
+            energy.saturating_sub(self.view().first_activation_rebate(actor, source)?)
+        } else {
+            energy
+        };
         let power_amount = power.as_ref().map_or(0, |(amount, _)| *amount);
         let weaponmaster_discount = u32::from(
             election.weaponmaster
@@ -1782,7 +1946,14 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         if let Some(experience) = experience {
             costs.stages[0].insert(0, experience);
         }
-        let grant = spec.payment_grant(0)?;
+        let mut grant = spec.payment_grant(0)?;
+        if inherited.is_some() {
+            let kind = board
+                .entity_zone(source)
+                .and_then(|zone| board.zone_kind(zone))
+                .ok_or(BallotError::InvalidOption)?;
+            grant.origin_kinds = vec![u8::try_from(kind)?];
+        }
         Ok(Some(ActivationPlan {
             option: GearActivationOption {
                 actor,
@@ -2524,6 +2695,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     | BodyProfile::DiscardThenDraw
                     | BodyProfile::DisempowerTarget
                     | BodyProfile::UnitDiscount
+                    | BodyProfile::TransferAndRecall
             )
             .then(|| EmpowerRules::from_pack(self.pack).map(|rules| (rules, self.pack)))
             .transpose()
@@ -2632,6 +2804,12 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .is_some_and(|cost| cost.action == DISCARD_HAND)
         {
             self.capture_discards(choice.actor, selected)?;
+        } else if !selected.is_empty()
+            && card_cost
+                .as_ref()
+                .is_some_and(|cost| cost.action == RECYCLE_TRASH)
+        {
+            self.capture_card_recycle(choice.actor)?;
         }
         if let Some(before) = destroy_pools {
             let [victim] = selected else {
@@ -2857,6 +3035,12 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .is_some_and(|cost| cost.action == DISCARD_HAND)
         {
             self.capture_discards(actor, selected)?;
+        } else if !selected.is_empty()
+            && card_cost
+                .as_ref()
+                .is_some_and(|cost| cost.action == RECYCLE_TRASH)
+        {
+            self.capture_card_recycle(actor)?;
         }
         if let Some(EquipPrice::Exhaust(unit)) = alternative {
             self.capture_orientation_change(actor, unit)?;

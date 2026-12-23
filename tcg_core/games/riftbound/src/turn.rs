@@ -379,6 +379,13 @@ impl<C> TurnFlow<C> {
         Ok(result)
     }
 
+    pub(crate) fn skip_draw(&mut self) -> Result<(), TurnError> {
+        self.require(TurnPhase::Draw)?;
+        self.quiet()?;
+        self.phase = TurnPhase::AfterDraw;
+        Ok(())
+    }
+
     pub fn draw(
         &mut self,
         world: &mut WorldState,

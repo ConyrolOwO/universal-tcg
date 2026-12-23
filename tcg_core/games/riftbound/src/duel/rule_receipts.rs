@@ -92,6 +92,25 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         Ok(())
     }
 
+    /// A signed spell exit can recycle the spell on resolution or counter.
+    pub(super) fn capture_chain_recycle(&mut self, arrived: EntityRef) -> Result<()> {
+        if let Some(owner) = self.owner(arrived)
+            && let Some(deck) = self.zones().owned(owner, SeatZone::Deck)
+            && self.entity_zone(arrived) == Some(deck)
+        {
+            self.capture_card_recycle(owner)?;
+        }
+        Ok(())
+    }
+
+    /// One observation for each group actually recycled by a Main Deck owner.
+    pub(super) fn capture_card_recycle(&mut self, owner: SeatId) -> Result<()> {
+        if let Some(kind) = self.event_kind("cards_recycled") {
+            self.capture_event(&self.caused_board_event(kind, owner, None, None), |_, _| 0)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn record_deck_outcome(&mut self, outcome: DeckOutcome) -> Result<()> {
         self.update_deck_knowledge(&outcome)?;
         let actor = outcome.player;
@@ -106,12 +125,83 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let crossed_second = *draws < 2 && draws.saturating_add(just_drew) >= 2;
         *draws = draws.saturating_add(just_drew).min(2);
         let ended = outcome.winner.is_some();
+        if !ended {
+            for event in &outcome.events {
+                if matches!(event, DeckEvent::Recycled(cards) if !cards.is_empty()) {
+                    self.capture_card_recycle(actor)?;
+                }
+            }
+        }
         self.deck_actions.push(outcome);
+        if just_drew > 0
+            && !ended
+            && let Some(kind) = self.event_kind("cards_drawn")
+        {
+            let mut event = self.caused_board_event(kind, actor, None, None);
+            event.payload.amount = Some(i32::from(just_drew));
+            self.capture_event(&event, |_, _| 0)?;
+        }
         if crossed_second
             && !ended
             && let Some(kind) = self.event_kind("second_card_drawn")
         {
             self.capture_event(&self.caused_board_event(kind, actor, None, None), |_, _| 0)?;
+        }
+        Ok(())
+    }
+
+    // Link the follow-up to the burn that actually moved this card. A different
+    // copy on the board must not see it, even if it has the same definition.
+    pub(super) fn capture_burn_receipt(&mut self, origin: Origin, player: SeatId) -> Result<()> {
+        let Some(kind) = self.event_kind("linked_card_burned") else {
+            return Ok(());
+        };
+        let Some(Item::Trigger { prepared, .. }) = self
+            .turn
+            .priority()
+            .chain()
+            .last()
+            .filter(|e| Some(e.id.get()) == origin.chain_item)
+            .map(|e| &e.payload)
+        else {
+            return Ok(());
+        };
+        if prepared.capture.origin.source != origin.source
+            || !self
+                .rules
+                .triggers
+                .card_observes(prepared.capture.donor_definition, kind)
+        {
+            return Ok(());
+        }
+        let parent = prepared.capture.clone();
+        let moved: Vec<_> = self
+            .deck_actions
+            .last()
+            .into_iter()
+            .flat_map(|o| &o.events)
+            .filter_map(|event| match event {
+                DeckEvent::Taken {
+                    action: DeckAction::Burn,
+                    cards,
+                } => Some(cards),
+                _ => None,
+            })
+            .flatten()
+            .map(|card| card.object)
+            .collect();
+        let stat =
+            pack_symbol(self.pack, "stat", "might").ok_or(MatchError::MissingSymbol("might"))?;
+        for object in moved {
+            let mut event =
+                self.caused_board_event(kind, player, Some(object), Some(origin.source));
+            event.payload.amount = self.derived_stat(object, stat);
+            let captures =
+                self.rules
+                    .triggers
+                    .capture_linked(self.world(), &self.view(), &event, &parent)?;
+            self.observe_causal_event_and_triggers(&event, &captures);
+            self.append_trigger_captures(captures)?;
         }
         Ok(())
     }

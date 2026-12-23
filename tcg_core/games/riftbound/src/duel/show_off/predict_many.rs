@@ -305,6 +305,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         self.entry.rng = rng;
         self.predict
             .forget_cards(prediction.deck, &prediction.original);
+        if !recycled.is_empty() {
+            self.capture_card_recycle(prediction.origin.actor)?;
+        }
         // A single card has a known bottom position. Shuffled groups do not.
         if let [card] = recycled.as_slice() {
             self.predict

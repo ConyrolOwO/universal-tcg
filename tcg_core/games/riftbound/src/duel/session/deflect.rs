@@ -127,7 +127,7 @@ fn plans<R: RngSource + Clone>(duel: &Duel<'_, R>) -> Result<Vec<Plan>> {
     rune_plans(&mut plans, &runes, pay.cost_ref)?;
     if pay.cost_ref == 1 && !capture.payment_required {
         for add in duel.deflect_resources(capture)? {
-            if add.credit == ActivationCredit::Fixed(1)
+            if add.value() == ActivationCredit::Fixed(1)
                 && add.banish.is_none()
                 && duel
                     .rules

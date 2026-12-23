@@ -31,6 +31,7 @@ const RECYCLE_SOURCE: u16 = 0x3a;
 const BURN_TOP: u16 = 0x3b;
 
 struct TriggerFee {
+    experience: Option<(tcg_core::play::ResourceId, u32)>,
     price: BoxCost,
     exhaust_source: bool,
     available: bool,
@@ -503,6 +504,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         self.trigger_resources(
             capture,
             &TriggerFee {
+                experience: None,
                 price: BoxCost {
                     energy: 0,
                     power: PowerRequirement::OneOf {
@@ -867,6 +869,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 }
             };
             return Ok(Some(TriggerFee {
+                experience: None,
                 price,
                 exhaust_source: false,
                 available: true,
@@ -907,12 +910,28 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         };
         let runes = &self.rules.runes;
         let mut energy = None;
+        let mut experience = None;
         let mut power = PowerRequirement::None;
         let mut exhaust_source = false;
         let mut available = true;
         let mut objects = None;
         for payment in &stage.payments {
             match payment {
+                PaymentRef::Resource {
+                    payer,
+                    resource,
+                    amount,
+                } if resource.name == "experience" && experience.is_none() => {
+                    if let Some(payer) = payer
+                        && eval.player(payer.index)? != capture.origin.actor
+                    {
+                        return Ok(None);
+                    }
+                    experience = Some((
+                        tcg_core::play::ResourceId(u8::try_from(resource.id)?),
+                        u32::try_from(eval.int(amount.index)?)?,
+                    ));
+                }
                 PaymentRef::Resource {
                     payer,
                     resource,
@@ -1168,6 +1187,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             }
         }
         Ok(Some(TriggerFee {
+            experience,
             price: BoxCost {
                 energy: energy.unwrap_or_default(),
                 power,
@@ -1187,14 +1207,28 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         if !fee.available {
             return None;
         }
-        self.rules.deployment.legend_resources().quote_box(
+        let mut cost = self.rules.deployment.legend_resources().quote_box(
             &self.rules.runes,
             self.world(),
             pools,
             capture.origin.actor,
             &fee.price,
             SpendContext::from_priority(SpendPurpose::Other, self.turn.priority()),
-        )
+        )?;
+        if let Some((resource, amount)) = fee.experience {
+            let payer = capture.origin.actor;
+            if pools.amount(payer, resource)? < amount {
+                return None;
+            }
+            cost.stages
+                .first_mut()?
+                .push(tcg_core::play::Payment::Spend {
+                    payer,
+                    resource,
+                    amount,
+                });
+        }
+        Some(cost)
     }
 }
 

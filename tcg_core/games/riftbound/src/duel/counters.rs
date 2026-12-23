@@ -85,7 +85,8 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .enumerate()
             .filter_map(|(index, target)| {
                 (view.has_card_type(target, unit) == Some(true)
-                    && view.counter(target, counter) == Some(0)
+                    && (view.counter(target, counter) == Some(0)
+                        || view.has_self_trait(target, "unlimited_buffs"))
                     && !targets[..index].contains(&target)
                     && view
                         .entity_zone(target)
@@ -108,8 +109,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .active
             .or_else(|| Some(self.make_active_cause(origin, None)));
         for &target in &fresh {
-            self.facts.set_counter(target, counter, 1);
-            self.facts.buff_layers.insert(target, self.layer_sequence);
+            let layers = self.facts.buff_layers.entry(target).or_default();
+            layers.push(self.layer_sequence);
+            let count = i32::try_from(layers.len())?;
+            self.facts.set_counter(target, counter, count);
             self.causal.record_buff_grant(target, grant_active);
         }
         if self.facts.buff_bonus != [0; 2] {
@@ -143,13 +146,22 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     pub(super) fn spend_unit_buff(&mut self, target: EntityRef) -> Result<()> {
         let buff =
             pack_symbol(self.pack, "counter", "buff").ok_or(MatchError::MissingSymbol("buff"))?;
-        if let Some(timestamp) = self.facts.buff_layers.remove(&target) {
+        let remaining = self
+            .view()
+            .counter(target, buff)
+            .unwrap_or_default()
+            .saturating_sub(1)
+            .max(0);
+        if let Some(timestamp) = self.facts.buff_layers.get_mut(&target).and_then(Vec::pop) {
+            if remaining == 0 {
+                self.facts.buff_layers.remove(&target);
+            }
             self.runtime_layers.retain(|rule| {
                 rule.timestamp != timestamp
                     || rule.predicate != tcg_core::derived::LayerPredicate::Entity(target)
             });
         }
-        self.facts.set_counter(target, buff, 0);
+        self.facts.set_counter(target, buff, remaining);
         let grant_cause = self.causal.take_buff_grant(target);
         if let Some(actor) = self.controller(target)
             && let Some(kind) = self.event_kind("buff_spent")

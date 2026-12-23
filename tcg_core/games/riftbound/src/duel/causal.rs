@@ -276,6 +276,7 @@ fn is_positive_vm_modifier(pack: &ArchivedGamePack, modifier: &VmModifier) -> bo
         | VmModifier::AddType(_)
         | VmModifier::SetTypes(_)
         | VmModifier::RestrictOpponentTargeting
+        | VmModifier::GrantActivation { .. }
         | VmModifier::GrantPlay(_)
         | VmModifier::PlayCostDiscount { .. } => true,
         VmModifier::AddStat { amount, .. } => *amount > 0,

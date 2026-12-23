@@ -46,6 +46,7 @@ mod legend_combat;
 mod linked_banish;
 mod mighty;
 mod move_receipts;
+mod named_play;
 mod named_tag;
 mod next_card_discount;
 mod resolution_payment;
@@ -62,6 +63,9 @@ mod phaseB_wave1_tests;
 #[cfg(test)]
 #[allow(non_snake_case)]
 mod phaseB_wave2_tests;
+#[cfg(test)]
+#[allow(non_snake_case)]
+mod phaseB_wave3_tests;
 mod play_modifiers;
 mod player_information;
 mod prediction;
@@ -917,6 +921,7 @@ pub struct DuelRules<'p> {
     zones: Zones,
     events: std::collections::BTreeMap<&'p str, EventKind>,
     event_names: std::collections::BTreeMap<EventKind, &'p str>,
+    redirects: Arc<[tcg_core::ZoneRedirect]>,
     static_specs: std::collections::BTreeMap<CardDefId, Vec<causal::CachedStaticSpec<'p>>>,
     board_catalog: Arc<BoardCatalog<'p>>,
     site_relation: u32,
@@ -1003,6 +1008,7 @@ impl<'p> DuelRules<'p> {
             .collect();
         let event_names: std::collections::BTreeMap<EventKind, &'p str> =
             events.iter().map(|(&name, &kind)| (kind, name)).collect();
+        let mut redirects = Vec::new();
         let mut static_specs: std::collections::BTreeMap<
             CardDefId,
             Vec<causal::CachedStaticSpec<'p>>,
@@ -1017,6 +1023,32 @@ impl<'p> DuelRules<'p> {
                     && let Ok(spec) =
                         tcg_ir::static_spec::read_static_spec(pack.body, definition, slot)
                 {
+                    if spec.layer.name == "traits"
+                        && spec.condition.is_none()
+                        && spec.trait_grants().is_ok_and(|traits| {
+                            traits.iter().any(|t| t.name == "banish_non_deck_trash")
+                        })
+                    {
+                        for actor in [0, 1].map(|i| SeatId::new(i).unwrap()) {
+                            redirects.push(tcg_core::ZoneRedirect {
+                                provider: definition,
+                                active_kinds: spec
+                                    .active_zones
+                                    .iter()
+                                    .map(|zone| zone.id as u8)
+                                    .collect(),
+                                destination: zones
+                                    .owned(actor, SeatZone::Trash)
+                                    .ok_or(MatchError::MissingSymbol("trash"))?,
+                                except_from: zones
+                                    .owned(actor, SeatZone::Deck)
+                                    .ok_or(MatchError::MissingSymbol("deck"))?,
+                                redirect_to: zones
+                                    .owned(actor, SeatZone::Banish)
+                                    .ok_or(MatchError::MissingSymbol("banish"))?,
+                            });
+                        }
+                    }
                     static_specs
                         .entry(definition)
                         .or_default()
@@ -1033,6 +1065,7 @@ impl<'p> DuelRules<'p> {
             events,
             event_names,
             static_specs,
+            redirects: redirects.into(),
             board_catalog: BoardCatalog::from_archive(pack.body)?,
             hunt: pack_symbol(pack.body, "keyword", "Hunt")
                 .map(|_| HuntRules::from_pack(pack.body))
@@ -1308,13 +1341,16 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
     /// Create fresh match state with a verified read-only ruleset.
     pub fn from_prepared(
         pack: &PackView<'p>,
-        entry: DuelEntry<R>,
+        mut entry: DuelEntry<R>,
         rules: Arc<DuelRules<'p>>,
     ) -> Result<Self> {
         let zones = entry.zones;
         if rules.pack_sha256 != pack.header.content_sha256 || rules.zones != zones {
             return Err(MatchError::IncompatiblePreparedRules.into());
         }
+        entry.world = entry
+            .world
+            .with_zone_redirects(Arc::clone(&rules.redirects));
         let turn = TurnFlow::from_opening(pack.body, &entry)?;
         let mut successful_draws = [0; 2];
         if turn.phase() == TurnPhase::Main {
@@ -1689,6 +1725,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             self.capture_move_receipt(captured)?;
             self.capture_battlefield_origin_move(&unit)?;
         }
+        self.capture_battlefield_move_groups(moved.command.actor, &moved.units)?;
         self.observe_live_static_modifiers();
         Ok(())
     }
@@ -2399,7 +2436,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             PriorityAction::LegendResource(action) => {
                 if let crate::legend_resources::ActivationCredit::AmountRange {
                     first, last, ..
-                } = action.credit
+                } = action.value()
                 {
                     return self.select_resource_amount(actor, action, first, last);
                 }
@@ -2920,6 +2957,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         self.facts.next_spell_repeats = [0; 2];
         self.resources.reset_spending();
         self.facts.next_unit_accelerate = [false; 2];
+        self.facts.next_unit_any_site = [false; 2];
         self.facts.next_spell_damage = [0; 2];
         self.facts.spell_damage.clear();
         self.facts.gear_waivers = Default::default();
@@ -2979,6 +3017,19 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         self.turn.scores_mut().set_victory_target(self.threshold);
     }
 
+    fn prevents_point_gain(&self, player: SeatId) -> bool {
+        self.point_prevention[usize::from(player.index())]
+            || self
+                .zones()
+                .active_battlefields(self.world())
+                .flat_map(|site| self.world().members(site).unwrap_or_default())
+                .filter_map(|&id| self.world().bind_entity(id))
+                .any(|object| {
+                    self.view()
+                        .scoring_rule(player, object, "prevent_point_gain")
+                })
+    }
+
     pub fn score(
         &mut self,
         score: BattlefieldScore,
@@ -2996,6 +3047,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                     .then_some(source)
             });
         }
+        policy.point_gain_prevented |= self.prevents_point_gain(score.actor);
         policy.battlefield_prevented |=
             self.view()
                 .restricts_site_action(score.actor, score.site, "score");
@@ -3405,12 +3457,26 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
     }
 
     pub fn draw_for_turn(&mut self) -> Result<&DeckOutcome> {
-        let receiver = self.turn.active().index() ^ 1;
+        let receiver = SeatId::new(self.turn.active().index() ^ 1).unwrap();
+        if self
+            .view()
+            .controls_trait(self.turn.active(), "skip_draw_phase")
+        {
+            self.turn.skip_draw()?;
+            self.deck_actions.push(DeckOutcome {
+                player: self.turn.active(),
+                count: 0,
+                winner: None,
+                events: Vec::new(),
+            });
+            return Ok(self.deck_actions.last().expect("skipped draw"));
+        }
+        let prevented = self.prevents_point_gain(receiver);
         let outcome = self.turn.draw(
             &mut self.entry.world,
             &mut self.entry.rng,
             self.threshold,
-            self.point_prevention[usize::from(receiver)],
+            prevented,
         )?;
         self.record_deck_outcome(outcome)?;
         Ok(self.deck_actions.last().expect("action recorded"))
@@ -4466,6 +4532,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                     if let Some(zone) = self.entity_zone(arrived) {
                         self.capture_owned_banish(spell.paid.actor, arrived, zone)?;
                     }
+                    self.capture_chain_recycle(arrived)?;
                     self.capture_completed_spell(&spell, arrived)?;
                 }
             }
@@ -4590,6 +4657,11 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 {
                     self.facts.set_counter(source, counter, 1);
                 }
+                if let Some(might) = self.show_off.disclosed_might(id)
+                    && let Some(counter) = pack_symbol(self.pack, "counter", "disclosed_might")
+                {
+                    self.facts.set_counter(source, counter, might);
+                }
                 // Count a single finalized spell's actual payment, even if later countered.
                 let spent = self
                     .rules
@@ -4616,6 +4688,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 let index = usize::from(actor.index());
                 if deployment.kind == DeploymentKind::Unit {
                     self.facts.next_unit_accelerate[index] = false;
+                    self.facts.next_unit_any_site[index] = false;
                     self.turn_effects.discounted_plays.extend(
                         self.facts.next_unit_discounts[index]
                             .drain(..)
@@ -4643,6 +4716,12 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         self.ordinals[usize::from(actor.index())] = ordinal.get();
         self.finish_scoped_spell_announcement(actor, source);
         self.consume_next_card_discount(actor);
+        if let Some((_, donors)) = self.facts.spell_exhaustion.take() {
+            self.capture_exhaust_batch(actor, donors.iter().copied())?;
+            for donor in donors {
+                self.capture_orientation_change(actor, donor)?;
+            }
+        }
         let donor = self.take_announced_buff_donor(actor, source);
         if let Some(donor) = donor {
             self.spend_unit_buff(donor)?;
@@ -4829,11 +4908,25 @@ impl DeploymentState for DeploymentBoard<'_, '_> {
         self.services.facts.permits_permanent(actor, kind)
     }
 
+    fn permits_trash(&self, world: &WorldState, actor: SeatId) -> bool {
+        self.board
+            .view(world, self.services)
+            .controls_trait(actor, "play_from_trash")
+    }
+    fn permits_name(&self, world: &WorldState, actor: SeatId, source: EntityRef) -> bool {
+        self.board
+            .view(world, self.services)
+            .permits_name(actor, source)
+    }
+
     fn permits_banished(&self, actor: SeatId, source: EntityRef) -> bool {
         self.services
             .facts
             .play_permissions
             .contains(&(actor, source))
+    }
+    fn next_unit_any_site(&self, actor: SeatId) -> bool {
+        self.services.facts.next_unit_any_site[usize::from(actor.index())]
     }
     fn next_unit_accelerate(&self, actor: SeatId) -> bool {
         self.services.facts.next_unit_accelerate[usize::from(actor.index())]
@@ -5080,6 +5173,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .view()
             .opponent(player)
             .ok_or(MatchError::Window(self.turn.priority().window()))?;
+        let prevent_burn_out_points = self.prevents_point_gain(opponent);
         let outcome = main_deck::take(
             &mut self.entry.world,
             self.turn.scores_mut(),
@@ -5091,7 +5185,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 count,
                 check_victory_after: false,
                 victory_threshold: self.threshold,
-                prevent_burn_out_points: self.point_prevention[usize::from(opponent.index())],
+                prevent_burn_out_points,
             },
         )?;
         let zone = self.entry.zones.owned(
@@ -5180,6 +5274,16 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         targets: &[EntityRef],
         zone_kind: u32,
     ) -> Result<VmOutcome> {
+        self.place_with_owners(actor, targets, zone_kind, None)
+    }
+
+    fn place_with_owners(
+        &mut self,
+        actor: SeatId,
+        targets: &[EntityRef],
+        zone_kind: u32,
+        placement: Option<tcg_ir::vm::Placement>,
+    ) -> Result<VmOutcome> {
         let world = &self.entry.world;
         let view = self.view();
         let recycle = pack_symbol(self.pack, "zone", "deck") == Some(zone_kind);
@@ -5245,7 +5349,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     world.retire_entity(card)?;
                     continue;
                 }
-                let slot = world.members(zone).ok_or(WorldError::NoZone(zone))?.len() as u16;
+                let slot = if placement == Some(tcg_ir::vm::Placement::Top) {
+                    0
+                } else {
+                    world.members(zone).ok_or(WorldError::NoZone(zone))?.len() as u16
+                };
                 world.move_entity(
                     card.entity,
                     Location { zone, slot },
@@ -5295,6 +5403,15 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 self.capture_board_exit(actor, before, destination)?;
             } else {
                 self.capture_owned_banish(actor, card, destination)?;
+            }
+        }
+        // Explicit positioning on top/bottom is not a recycle. A simultaneous
+        // group can include cards belonging to both players and retiring tokens.
+        if recycle && placement.is_none() {
+            for owner in (0..self.entry.world.seat_count()).filter_map(SeatId::new) {
+                if moves.iter().any(|entry| entry.1 == owner && !entry.4) {
+                    self.capture_card_recycle(owner)?;
+                }
             }
         }
         let destination = moves
@@ -5477,14 +5594,14 @@ impl<R: RngSource + Clone> tcg_ir::vm::VmHost for Duel<'_, R> {
             }
             return Ok(HostStep::Complete(result));
         }
-        if matches!(grant.origin_zones.as_slice(), [zone] if zone.name == "banish")
+        if matches!(grant.origin_zones.as_slice(), [zone] if matches!(zone.name, "banish" | "trash"))
             && matches!(
                 grant.duration,
                 tcg_ir::play_spec::GrantDurationRef::OneShotImmediate
             )
         {
             return self
-                .queue_banished_play(request, grant, registers, inputs, targets)
+                .queue_zone_play(request, grant, registers, inputs, targets)
                 .map_err(|error| VmError::HostFailure(error.to_string()));
         }
         // A discounted trash spell carries its own exit replacement. Preserve
@@ -5601,6 +5718,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         payload: ResumePayload,
         answer: &ChoiceAnswer,
     ) -> std::result::Result<HostStep<()>, VmError> {
+        if pack_symbol(self.pack, "dialect_op", named_play::OP) == Some(u32::from(op)) {
+            return self.accept_name(origin, payload, answer);
+        }
         if payload == inspection_replacements::INSPECTION {
             return self
                 .resume_inspection(origin, answer)
@@ -5650,6 +5770,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         op: u16,
         arguments: &[tcg_ir::vm::Immediate],
     ) -> std::result::Result<HostStep<()>, VmError> {
+        if pack_symbol(self.pack, "dialect_op", named_play::OP) == Some(u32::from(op)) {
+            return self.name_for_play(origin, arguments);
+        }
         if self.rules.temporary_control_op == Some(op) {
             return self.borrow_declared_unit(origin, arguments);
         }
@@ -5744,8 +5867,14 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     fn emit_inner(
         &mut self,
         origin: Origin,
-        intent: VmIntent,
+        mut intent: VmIntent,
     ) -> std::result::Result<HostStep<VmOutcome>, VmError> {
+        if self.replace_chosen_intent(origin, &mut intent)? {
+            return Ok(HostStep::Complete(VmOutcome {
+                status: OutcomeStatus::Replaced,
+                ..applied(0, None)
+            }));
+        }
         if let VmIntent::Attach {
             relation,
             attachment,
@@ -5913,7 +6042,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 self.take_cards(player, DeckAction::Draw, u32::try_from(count)?)
             }
             VmIntent::DiscardDeckTop { player, count } => {
-                self.take_cards(player, DeckAction::Burn, count.get())
+                let outcome = self.take_cards(player, DeckAction::Burn, count.get())?;
+                self.capture_burn_receipt(origin, player)?;
+                Ok(outcome)
             }
             VmIntent::AddCounters {
                 targets,
@@ -5964,6 +6095,25 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 attachment,
                 host,
             } => self.detach_equipment(origin.actor, relation, attachment, host),
+            VmIntent::Move {
+                cards,
+                to,
+                position: Some(position),
+                reason: Some(MoveReason::Effect),
+                preserve_orientation: true,
+            } if cards.len() == 1
+                && self
+                    .entity_zone(cards[0])
+                    .is_some_and(|z| self.is_board_zone(z))
+                && self
+                    .owner(cards[0])
+                    .and_then(|seat| self.zones().owned(seat, SeatZone::Deck))
+                    == Some(to) =>
+            {
+                let owner = self.owner(cards[0]).ok_or(VmError::InvalidChoice)?;
+                let deck = pack_symbol(self.pack, "zone", "deck").ok_or(VmError::InvalidChoice)?;
+                self.place_with_owners(owner, &cards, deck, Some(position))
+            }
             VmIntent::Move {
                 cards,
                 to,
@@ -6026,10 +6176,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 Ok(applied(1, None))
             }
             VmIntent::AwardPoints { player, .. } => {
-                let prevented = *self
-                    .point_prevention
-                    .get(usize::from(player.index()))
-                    .ok_or(MatchError::Window(self.turn.priority().window()))?;
+                if player.index() >= self.entry.world.seat_count() {
+                    return Err(MatchError::Window(self.turn.priority().window()).into());
+                }
+                let prevented = self.prevents_point_gain(player);
                 let point = self
                     .turn
                     .scores_mut()
@@ -6166,11 +6316,19 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 .resume_shown_prediction(origin, payload, answer)
                 .map(inspection_step);
         }
-        if TopInspection::from_payload(payload).is_some() {
-            return self
+        if let Some(inspection) = TopInspection::from_payload(payload) {
+            let step = self
                 .predict
                 .resume(&mut self.entry.world, origin, payload, answer)
-                .map_err(|error| VmError::HostFailure(error.to_string()));
+                .map_err(|error| VmError::HostFailure(error.to_string()))?;
+            if matches!(&step, HostStep::Complete(outcome) if outcome.destination.is_some())
+                && self.zones().owned(inspection.player(), SeatZone::Deck)
+                    == Some(inspection.zone())
+            {
+                self.capture_card_recycle(inspection.player())
+                    .map_err(|error| VmError::HostFailure(error.to_string()))?;
+            }
+            return Ok(step);
         }
         if self.deck_inspection.is_some() {
             return self

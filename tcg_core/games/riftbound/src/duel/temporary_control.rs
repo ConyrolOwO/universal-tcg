@@ -115,9 +115,13 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         cards: &[EntityRef],
         home: ZoneId,
     ) -> Result<VmOutcome> {
-        if self.zones().owned(actor, SeatZone::Base) != Some(home) {
-            return Err(VmError::InvalidChoice.into());
-        }
+        // The effect can name another player as the new controller. Only
+        // recall objects already controlled by the recipient to that base.
+        let actor = [Some(actor), self.opponent(actor)]
+            .into_iter()
+            .flatten()
+            .find(|&seat| self.zones().owned(seat, SeatZone::Base) == Some(home))
+            .ok_or(VmError::InvalidChoice)?;
         let links: Vec<_> = cards
             .iter()
             .copied()

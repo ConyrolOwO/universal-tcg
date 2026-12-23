@@ -348,6 +348,33 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         Ok(applied(count, None))
     }
 
+    /// Keep both the individual locations and the simultaneous stun batch.
+    fn capture_stuns(&mut self, actor: SeatId, targets: &[EntityRef]) -> Result<()> {
+        let Some(enemy) = self.opponent(actor) else {
+            return Ok(());
+        };
+        let mut affected = false;
+        for &object in targets {
+            if self.controller(object) != Some(enemy) {
+                continue;
+            }
+            affected = true;
+            if let Some(kind) = self.event_kind("enemy_stunned") {
+                let mut event = self.caused_board_event(kind, actor, None, Some(object));
+                event.payload.subject = Some(TriggerSubject {
+                    object,
+                    controller: enemy,
+                });
+                event.payload.to = self.entity_zone(object);
+                self.capture_event(&event, |_, _| 0)?;
+            }
+        }
+        if affected && let Some(kind) = self.event_kind("enemy_stun_group") {
+            self.capture_event(&self.caused_board_event(kind, actor, None, None), |_, _| 0)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn friendly_permanents(
         &self,
         actor: SeatId,
@@ -360,6 +387,182 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .flat_map(|zone| self.world().members(zone).unwrap_or_default())
             .filter_map(|&id| self.world().bind_entity(id))
             .filter(move |&object| self.controller(object) == Some(actor))
+    }
+
+    /// Replacements that require the source effect to have chosen this
+    /// permanent. Keep the rest of a simultaneous group in the original intent.
+    pub(super) fn replace_chosen_intent(
+        &mut self,
+        origin: Origin,
+        intent: &mut VmIntent,
+    ) -> std::result::Result<bool, VmError> {
+        use tcg_core::events::IntentKind;
+        use tcg_ir::replacement_spec::{IntentSubject, read_replacement_spec};
+        let Some(item) = self.turn.priority().chain().last().filter(|e| {
+            origin.chain_item == Some(e.id.get())
+                && self.turn.priority().window() == Window::Resolving(e.id)
+        }) else {
+            return Ok(false);
+        };
+        let modifier_kind = |modifier: &VmModifier| match modifier {
+            VmModifier::AddStat { stat, amount }
+                if *amount < 0 && Some(*stat) == pack_symbol(self.pack, "stat", "might") =>
+            {
+                Some("reduce_might")
+            }
+            VmModifier::Restriction(reference)
+                if tcg_ir::static_spec::unconditional_action_restriction(self.pack, *reference)
+                    .is_ok_and(|action| {
+                        action.is_some_and(|a| a.name == "assign_combat_damage")
+                    }) =>
+            {
+                Some("stun")
+            }
+            _ => None,
+        };
+        let stun = pack_symbol(self.pack, "keyword", "Stun");
+        let (action, targets, marker) = match &*intent {
+            VmIntent::GrantKeywords {
+                targets, grants, ..
+            } if grants.iter().any(|g| Some(g.keyword) == stun) => {
+                ("stun", targets.as_slice(), true)
+            }
+            VmIntent::ReturnToOwner { cards, zone_kind }
+            | VmIntent::MoveToOwner { cards, zone_kind }
+                if Some(*zone_kind) == pack_symbol(self.pack, "zone", "hand") =>
+            {
+                ("return_to_hand", cards.as_slice(), false)
+            }
+            VmIntent::AddModifier {
+                target, modifier, ..
+            } => {
+                let Some(action) = modifier_kind(modifier) else {
+                    return Ok(false);
+                };
+                (action, std::slice::from_ref(target), false)
+            }
+            VmIntent::AddGroupModifier {
+                targets, modifier, ..
+            } => {
+                let Some(action) = modifier_kind(modifier) else {
+                    return Ok(false);
+                };
+                (action, targets.as_slice(), false)
+            }
+            _ => return Ok(false),
+        };
+        let Some(kind) = pack_symbol(self.pack, "intent", action)
+            .and_then(|id| u16::try_from(id).ok())
+            .map(IntentKind)
+        else {
+            return Ok(false);
+        };
+        let Some(declaration) = item.payload.finalized(item.id, item.controller) else {
+            return Ok(false);
+        };
+        let view = self.view();
+        let mut replacements = Vec::new();
+        for &target in targets {
+            if !declaration.declared_objects.contains(&target) {
+                continue;
+            }
+            let Some(actor) = view.controller(target) else {
+                continue;
+            };
+            let Some(definition) = view.card_definition(target) else {
+                continue;
+            };
+            let card = &self.pack.cards[definition.0 as usize];
+            let start = card.slots.start.to_native();
+            for slot in start..start + card.slots.len.to_native() {
+                let entry = &self.pack.bytecode.slots[slot as usize];
+                if !matches!(entry.kind, tcg_pack::ArchivedSlotKind::Replacement)
+                    || !matches!(entry.status, tcg_pack::ArchivedSlotStatus::Executable)
+                {
+                    continue;
+                }
+                let rule = read_replacement_spec(self.pack, definition, slot)
+                    .map_err(|err| VmError::HostFailure(err.to_string()))?;
+                let subject = IntentSubject {
+                    kind,
+                    actor: Some(origin.actor),
+                    object: Some(target),
+                    source: Some(origin.source),
+                    from: view.entity_zone(target),
+                    to: None,
+                };
+                if rule.optional
+                    || rule
+                        .qualify(
+                            &view,
+                            Origin {
+                                actor,
+                                source: target,
+                                chain_item: origin.chain_item,
+                            },
+                            subject,
+                        )?
+                        .is_none()
+                {
+                    continue;
+                }
+                let eval = tcg_ir::eval::EvalContext {
+                    pack: self.pack,
+                    program: rule.program(),
+                    host: &view,
+                    actor,
+                    source: target,
+                    registers: &Default::default(),
+                    inputs: &Default::default(),
+                    targets: &Default::default(),
+                };
+                let replacement = tcg_ir::vm::replacement_intent(&rule, &eval)?;
+                let VmIntent::AddModifier {
+                    target: recipient,
+                    layer,
+                    modifier: VmModifier::AddStat { stat, amount },
+                    duration,
+                } = replacement
+                else {
+                    return Err(VmError::Malformed("expected a stat substitution"));
+                };
+                if recipient != target || amount < 0 {
+                    return Err(VmError::Malformed("invalid stat substitution"));
+                }
+                replacements.push((target, layer, stat, amount, duration));
+                break;
+            }
+        }
+        if replacements.is_empty() {
+            return Ok(false);
+        }
+        let keep = |target: &EntityRef| !replacements.iter().any(|(other, ..)| other == target);
+        let empty = match intent {
+            VmIntent::ReturnToOwner { cards, .. } | VmIntent::MoveToOwner { cards, .. } => {
+                cards.retain(keep);
+                cards.is_empty()
+            }
+            VmIntent::GrantKeywords { targets, .. }
+            | VmIntent::AddGroupModifier { targets, .. } => {
+                targets.retain(keep);
+                targets.is_empty()
+            }
+            _ => true,
+        };
+        // The keyword marker and damage-assignment restriction represent a
+        // single stun. Only the latter commits the substitute.
+        if !marker {
+            for (target, layer, stat, amount, duration) in replacements {
+                self.add_board_modifiers(
+                    &[target],
+                    layer,
+                    VmModifier::AddStat { stat, amount },
+                    duration,
+                )
+                .map_err(|error| VmError::HostFailure(error.to_string()))?;
+            }
+        }
+        Ok(empty)
     }
 
     fn chosen_modifier(&self, target: EntityRef, op: LayerOp) -> LayerOp {
@@ -507,6 +710,28 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             self.record_sweep_cause();
             return Ok(applied(count, None));
         }
+        if let VmModifier::GrantActivation { slot, ability } = modifier {
+            if duration != Duration::UntilEndOfTurn
+                || pack_symbol(self.pack, "layer", "activation_policy") != Some(u32::from(layer))
+            {
+                return Err(VmError::Malformed("unsupported activated ability grant").into());
+            }
+            let activation = self
+                .rules
+                .gear_activations
+                .granted_slot(self.pack, slot, ability)
+                .ok_or(VmError::Malformed("unbound activated ability grant"))?;
+            let mut granted = Vec::new();
+            for &target in targets {
+                if self.is_live(target)
+                    && self.facts.granted_activations.insert((target, activation))
+                {
+                    granted.push(target);
+                }
+            }
+            self.observe_causal_modify_targets(&granted);
+            return Ok(applied(i32::try_from(granted.len())?, None));
+        }
         if let VmModifier::AddTrait(id) = modifier
             && pack_symbol(self.pack, "trait", "assault_equals_shield") == Some(id)
             && duration == Duration::UntilEndOfTurn
@@ -616,6 +841,26 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             } else {
                 Vec::new()
             };
+            // Older definitions encode Stun by its effective restriction alone.
+            // Observe that committed operation once, never both representations.
+            if let Some(cause) = self.current_event_cause()
+                && let Some(stun) = pack_symbol(self.pack, "action", "assign_combat_damage")
+                    .and_then(|index| 1u128.checked_shl(index))
+                && matches!(operation, LayerOp::Restrictions { add, .. } if add & stun != 0)
+            {
+                let stunned = rules
+                    .iter()
+                    .filter_map(|rule| match (&rule.predicate, rule.operation) {
+                        (&LayerPredicate::Entity(target), LayerOp::Restrictions { add, .. })
+                            if add & stun != 0 =>
+                        {
+                            Some(target)
+                        }
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>();
+                self.capture_stuns(cause.actor, &stunned)?;
+            }
             self.runtime_layers.extend(rules);
             self.layer_sequence = sequence;
             self.board_resolution.affects_lethality(self.turn.active());
@@ -672,7 +917,12 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 pack_symbol(self.pack, "stat", "might")
                     .ok_or(MatchError::MissingSymbol("might"))?,
             )?;
-            for (&target, &timestamp) in &self.facts.buff_layers {
+            for (&target, &timestamp) in self
+                .facts
+                .buff_layers
+                .iter()
+                .flat_map(|(unit, layers)| layers.iter().map(move |ts| (unit, ts)))
+            {
                 let Some(controller) = view.controller(target) else {
                     continue;
                 };

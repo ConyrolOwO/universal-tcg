@@ -146,6 +146,9 @@ pub(super) fn project_special<R: RngSource + Clone>(
                         ReplacementKind::RegisteredRecall => 6,
                         ReplacementKind::SacrificeRecall => 7,
                         ReplacementKind::DeclineSacrificeRecall => 8,
+                        ReplacementKind::LocalRecall => 9,
+                        ReplacementKind::PaidRecall => 10,
+                        ReplacementKind::DeclinePaidRecall => 11,
                     },
                     ..ActionSpec::default()
                 })

@@ -84,7 +84,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             intent,
             |_, _| protected,
         )?;
-        if matches!(outcome, Some(CounterResult::Removed { .. })) {
+        if let Some(CounterResult::Removed { moved, .. }) = &outcome {
+            if let Some(arrived) = *moved {
+                self.capture_chain_recycle(arrived)?;
+            }
             self.facts.fury_spell_targets.remove(&item);
             if let Some((target_entity, target_card, target_controller)) = target_info {
                 self.observe_causal_answer(

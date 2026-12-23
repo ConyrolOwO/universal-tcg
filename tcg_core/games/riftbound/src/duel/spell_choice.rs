@@ -130,6 +130,24 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
     }
 
     pub(super) fn select_spell(&mut self, option: SpellOption) -> Result<PrioritySubmission> {
+        if self.facts.spell_exhaustion.is_none()
+            && !matches!(option.origin, SpellOrigin::Concealed { .. })
+            && let Some((donor, _, _, _)) =
+                self.view().spell_exhaust_offer(option.actor, option.source)
+        {
+            self.facts.spell_exhaustion = Some((option.source, vec![]));
+            let ordinary = self.fresh_spell_option(option);
+            self.facts.spell_exhaustion = None;
+            return self.offer_exhaustion(
+                option,
+                vec![donor],
+                ChoiceSchema::Set {
+                    min: u16::from(ordinary?.is_none()),
+                    max: 1,
+                },
+                false,
+            );
+        }
         if matches!(option.origin, SpellOrigin::Hand | SpellOrigin::Banish)
             && let Some(result) = self.open_spell_buff(option)?
         {
@@ -217,7 +235,10 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         self.publish_spell_declaration(declaration)
     }
 
-    fn fresh_spell_option(&mut self, option: SpellOption) -> Result<Option<SpellOption>> {
+    pub(super) fn fresh_spell_option(
+        &mut self,
+        option: SpellOption,
+    ) -> Result<Option<SpellOption>> {
         // An instructed spell is already on the chain, outside normal priority discovery.
         if option.origin.instructed() {
             return self.quote_staged_spell(option.actor, option.source);

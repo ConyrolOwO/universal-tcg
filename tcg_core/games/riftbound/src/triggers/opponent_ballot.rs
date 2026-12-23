@@ -97,7 +97,8 @@ impl OpponentBallot {
             || spec.optional
             || spec.finalization_cost.is_some()
             || !spec.targets.is_empty()
-            || spec.usage_limit.is_some()
+            // Per-capture limits have already been consumed by the host.
+            || capture.usage.is_some()
         {
             return Err(OpponentBallotError::Unsupported);
         }

@@ -241,6 +241,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     }
 
     pub(super) fn capture_discards(&mut self, actor: SeatId, cards: &[EntityRef]) -> Result<()> {
+        if !cards.is_empty()
+            && let Some(kind) = self.event_kind("cards_discarded")
+        {
+            self.capture_event(&self.caused_board_event(kind, actor, None, None), |_, _| 0)?;
+        }
         if let Some(kind) = self.event_kind("card_discarded") {
             // The trigger is active in the destination, on the new incarnation.
             for discarded in cards {

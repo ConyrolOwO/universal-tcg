@@ -144,10 +144,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     index: u16::try_from(index)?,
                 }
             };
-            ballot.push(PriorityAction::LegendResource(LegendResourceAction {
-                credit,
-                ..action
-            }))?;
+            ballot.push(PriorityAction::LegendResource(action.with_value(credit)))?;
         }
         self.rebuild_observers(Some(ballot.projection()))?;
         self.priority_sequence = request.get();
@@ -285,6 +282,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 .or_else(|| self.world().entity(source.entity))
             && crate::has_type(&self.pack.cards[state.definition.0 as usize], gear)
         {
+            self.facts.activated_gear[usize::from(actor.index())] = true;
             let mut event = self.caused_board_event(kind, actor, None, Some(source));
             event.lki.extend(before);
             event.payload.subject = Some(TriggerSubject {

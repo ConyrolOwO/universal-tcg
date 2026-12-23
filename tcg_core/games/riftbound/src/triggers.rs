@@ -671,7 +671,7 @@ impl<'p> Triggers<'p> {
         active: SeatId,
     ) -> Result<Vec<CapturedTrigger>, TriggerError> {
         let view = SnapshotView::for_event(host, event, Some(before));
-        let additional = if self.death_events[0] == Some(event.kind) {
+        let additional = if self.death_events.contains(&Some(event.kind)) {
             self.additional_deathknells(&view, before.lki.entity)?
         } else {
             0

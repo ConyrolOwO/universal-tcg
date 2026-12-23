@@ -119,6 +119,7 @@ pub(crate) struct TextCopy {
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct BoardFacts {
     pub(crate) play_permissions: BTreeSet<(SeatId, EntityRef)>,
+    pub(crate) named_plays: BTreeMap<EntityRef, (CardDefId, u32)>,
     pub(crate) named_tags: BTreeMap<EntityRef, String>,
     pub(crate) max_spell_energy: [u32; 2],
     pub(crate) spell_locks: [bool; 2],
@@ -139,6 +140,8 @@ pub struct BoardFacts {
     runtime_stats: BTreeSet<(EntityRef, u32)>,
     traits: BTreeMap<(EntityRef, u32), bool>,
     keyword_grants: Vec<ActiveKeywordGrant>,
+    pub(crate) granted_activations: BTreeSet<(EntityRef, u16)>,
+    pub(crate) activated_gear: [bool; 2],
     pub(crate) assault_from_shield: BTreeMap<EntityRef, u32>,
     temporary_target_protection: BTreeSet<EntityRef>,
     copied_tokens: BTreeSet<EntityRef>,
@@ -156,13 +159,15 @@ pub struct BoardFacts {
     pub(crate) unit_cost_increase: [u32; 2],
     pub(crate) chosen_champions: [Option<u32>; 2],
     pub(crate) site_events_this_turn: BTreeSet<(SeatId, ZoneId, u32)>,
-    pub(crate) buff_layers: BTreeMap<EntityRef, u64>,
+    pub(crate) buff_layers: BTreeMap<EntityRef, Vec<u64>>,
     pub(crate) buff_bonus: [u32; 2],
     pub(crate) free_hiding: [bool; 2],
+    pub(crate) spell_exhaustion: Option<(EntityRef, Vec<EntityRef>)>,
     pub(crate) target_discount: Option<(EntityRef, u16)>,
     pub(crate) buff_election: Option<crate::spells::buff_payment::BuffElection>,
     next_card_discounts: [(u32, u32); 2],
     pub(crate) next_spell_repeats: [u16; 2],
+    pub(crate) next_unit_any_site: [bool; 2],
     pub(crate) next_unit_accelerate: [bool; 2],
     pub(crate) next_spell_damage: [u32; 2],
     pub(crate) spell_damage: BTreeMap<EntityRef, u32>,
@@ -303,6 +308,8 @@ impl BoardFacts {
     pub(crate) fn expire_keywords(&mut self, turn: u64) {
         self.keyword_grants
             .retain(|grant| !matches!(grant.expires, KeywordExpiry::Turn(end) if turn >= end));
+        self.granted_activations.clear();
+        self.activated_gear = [false; 2];
         self.assault_from_shield.clear();
     }
 
@@ -427,6 +434,7 @@ impl BoardFacts {
     pub fn retain_live(&mut self, world: &WorldState) {
         let live = |entity| world.resolve_entity(entity).is_some();
         self.counters.retain(|&(entity, _), _| live(entity));
+        self.named_plays.retain(|&entity, _| live(entity));
         self.named_tags.retain(|&entity, _| live(entity));
         self.associated
             .retain(|&(entity, _), &mut zone| live(entity) && world.zone(zone).is_some());
@@ -446,6 +454,7 @@ impl BoardFacts {
             .retain(|&target| live(target));
         self.copied_tokens.retain(|&token| live(token));
         self.attached_this_turn.retain(|&gear| live(gear));
+        self.granted_activations.retain(|&(unit, _)| live(unit));
         self.buff_layers.retain(|&unit, _| live(unit));
     }
 }
@@ -479,6 +488,7 @@ pub(crate) struct BoardCatalog<'p> {
     relations: BTreeSet<u32>,
     resources: BTreeSet<u32>,
     stats: BTreeSet<u32>,
+    self_traits: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
     target_restrictions: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
     movement_charges: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
     moves_this_turn: Option<u32>,
@@ -577,6 +587,7 @@ impl<'p> BoardCatalog<'p> {
             .collect::<Result<Vec<_>, _>>()?;
 
         let base = printed.iter().map(|card| card.base).collect::<Arc<[_]>>();
+        let mut self_traits = BTreeMap::<_, Vec<_>>::new();
         let mut target_restrictions = BTreeMap::<_, Vec<_>>::new();
         let mut movement_charges = BTreeMap::<_, Vec<_>>::new();
         let mut self_stats = BTreeMap::<_, Vec<_>>::new();
@@ -613,6 +624,7 @@ impl<'p> BoardCatalog<'p> {
                     let spec = read_static_spec(pack, definition, slot)
                         .map_err(|_| BoardError::InvalidRestriction(definition, slot))?;
                     let table = match spec.layer.name {
+                        "traits" => &mut self_traits,
                         "restrictions" => &mut target_restrictions,
                         "move_cost" | "additional_move_cost" => &mut movement_charges,
                         "self_stats" => &mut self_stats,
@@ -688,6 +700,7 @@ impl<'p> BoardCatalog<'p> {
             relations: symbols("relation").map(|(id, _)| id).collect(),
             resources: symbols("resource").map(|(id, _)| id).collect(),
             stats,
+            self_traits,
             target_restrictions,
             movement_charges,
             moves_this_turn: crate::pack_symbol(pack, "counter", "moves_this_turn"),
@@ -910,12 +923,29 @@ impl SpellState for SpellBoard<'_, '_> {
             .map_or(0, |election| election.paid)
     }
 
+    fn permits_trash(&self, world: &WorldState, actor: SeatId) -> bool {
+        self.view(world).controls_trait(actor, "play_from_trash")
+    }
+
+    fn permits_name(&self, world: &WorldState, actor: SeatId, source: EntityRef) -> bool {
+        self.view(world).permits_name(actor, source)
+    }
+
     fn may_play_spell(&self, actor: SeatId) -> bool {
         self.services
             .facts
             .spell_locks
             .get(usize::from(actor.index()))
             == Some(&false)
+    }
+
+    fn spell_exhaustion(&self, source: EntityRef) -> Option<&[EntityRef]> {
+        self.services
+            .facts
+            .spell_exhaustion
+            .as_ref()
+            .filter(|(card, _)| *card == source)
+            .map(|(_, donors)| donors.as_slice())
     }
 
     fn target_discount(&self, source: EntityRef) -> Option<u16> {
@@ -1030,7 +1060,7 @@ impl SpellState for SpellBoard<'_, '_> {
 
     fn adjust_printed_box(
         &self,
-        _: &WorldState,
+        world: &WorldState,
         actor: SeatId,
         source: EntityRef,
         cost: &mut BoxCost,
@@ -1039,6 +1069,13 @@ impl SpellState for SpellBoard<'_, '_> {
             cost.energy = cost.energy.saturating_sub(permission.energy_reduction);
         }
         self.services.facts.adjust_next_card_box(actor, cost);
+        if self
+            .spell_exhaustion(source)
+            .is_none_or(|payment| !payment.is_empty())
+            && let Some((_, _, _, discount)) = self.view(world).spell_exhaust_offer(actor, source)
+        {
+            cost.energy = cost.energy.saturating_sub(discount);
+        }
     }
 }
 
@@ -1477,6 +1514,89 @@ impl<'p> BoardView<'_, 'p> {
             )
     }
 
+    /// Match a live intrinsic rule without re-entering derived trait evaluation.
+    pub(crate) fn controls_trait(&self, actor: SeatId, name: &str) -> bool {
+        self.public_permanents().any(|object| {
+            self.controller(object) == Some(actor) && self.has_self_trait(object, name)
+        })
+    }
+
+    pub(crate) fn permits_name(&self, actor: SeatId, source: EntityRef) -> bool {
+        if self.services.facts.named_plays.is_empty() {
+            return true;
+        }
+        let Some(def) = self.card_definition(source) else {
+            return false;
+        };
+        let cards = &self.model.catalog.pack.cards;
+        let key = cards[def.0 as usize].name_key;
+        !self
+            .services
+            .facts
+            .named_plays
+            .iter()
+            .any(|(&provider, &(named, zone))| {
+                cards[named.0 as usize].name_key == key
+                    && self.entity_zone(provider).and_then(|z| self.zone_kind(z)) == Some(zone)
+                    && self.controller(provider).is_some_and(|seat| seat != actor)
+            })
+    }
+
+    pub(crate) fn has_self_trait(&self, entity: EntityRef, name: &str) -> bool {
+        let catalog = &self.model.catalog;
+        let Some(id) = crate::pack_symbol(catalog.pack, "trait", name) else {
+            return false;
+        };
+        self.card_definition(entity).is_some_and(|card| {
+            self.text_definitions(entity, card)
+                .filter_map(|id| catalog.self_traits.get(&id))
+                .flatten()
+                .any(|rule| {
+                    rule.modifiers_for(self, entity, entity)
+                        .is_ok_and(|changes| changes.contains(&VmModifier::AddTrait(id)))
+                })
+        })
+    }
+
+    pub(crate) fn first_activation_rebate(
+        &self,
+        actor: SeatId,
+        source: EntityRef,
+    ) -> Result<u32, VmError> {
+        if self.services.facts.activated_gear[usize::from(actor.index())] {
+            return Ok(0);
+        }
+        let catalog = &self.model.catalog;
+        let energy = crate::pack_symbol(catalog.pack, "resource", "energy");
+        let mut amount = 0u32;
+        for field in self.services.facts.site_controllers.keys().copied() {
+            let Some(rules) = self
+                .card_definition(field)
+                .and_then(|d| catalog.optional_cost_rules.get(&d))
+            else {
+                continue;
+            };
+            for spec in rules
+                .iter()
+                .filter(|s| s.layer.name == "activation_cost_policy")
+            {
+                for change in spec.modifiers_for_actor(self, field, source, actor)? {
+                    if let VmModifier::PlayCostDiscount {
+                        resource,
+                        discount,
+                        first_matching_play_each_turn: true,
+                        ..
+                    } = change
+                        && Some(resource) == energy
+                    {
+                        amount = amount.saturating_add(discount.amount);
+                    }
+                }
+            }
+        }
+        Ok(amount)
+    }
+
     pub(crate) fn active_traits(&self, entity: EntityRef) -> Option<u128> {
         let mut traits = self.model.card(self.card_definition(entity)?)?.traits;
         for &trait_id in &self.model.catalog.traits {
@@ -1899,18 +2019,29 @@ impl ExprHost for BoardView<'_, '_> {
             return false;
         }
         let restrictions = &self.model.catalog.target_restrictions;
-        restrictions.is_empty()
-            || self
-                .card_definition(target)
-                .and_then(|definition| restrictions.get(&definition))
-                .is_none_or(|specs| {
-                    specs.iter().all(|spec| {
+        let permits = |provider| {
+            self.card_definition(provider).is_none_or(|definition| {
+                self.text_definitions(provider, definition)
+                    .filter_map(|id| restrictions.get(&id))
+                    .flatten()
+                    .all(|spec| {
                         matches!(
-                            spec.prohibits_target(self, target, actor, source, target),
+                            spec.prohibits_target(self, provider, actor, source, target),
                             Ok(false)
                         )
                     })
-                })
+            })
+        };
+        restrictions.is_empty()
+            || (permits(target)
+                && self
+                    .entity_zone(target)
+                    .and_then(|zone| self.world.members(zone))
+                    .into_iter()
+                    .flatten()
+                    .filter_map(|&id| self.world.bind_entity(id))
+                    .filter(|&provider| provider != target)
+                    .all(permits))
     }
 
     fn controlled_by(&self, entity: EntityRef, player: SeatId) -> Option<bool> {
@@ -1955,6 +2086,22 @@ impl ExprHost for BoardView<'_, '_> {
             || value != 0
             || self.services.facts.runtime_stats.contains(&(entity, stat)))
         .then_some(value)
+    }
+
+    fn counter_at_snapshot(
+        &self,
+        snapshot: &tcg_core::events::LkiSnapshot,
+        counter: u32,
+    ) -> Option<i32> {
+        // A casualty has left play. Its live restrictions may already be gone.
+        if let Some((stunned, mask)) = self.model.catalog.stunned
+            && counter == stunned
+        {
+            return snapshot
+                .derived
+                .map(|state| i32::from(state.restrictions & mask != 0));
+        }
+        self.counter(snapshot.entity, counter)
     }
 
     fn counter(&self, entity: EntityRef, counter: u32) -> Option<i32> {
@@ -2142,6 +2289,15 @@ impl ExprHost for BoardView<'_, '_> {
     fn has_trait(&self, entity: EntityRef, trait_id: u32) -> Option<bool> {
         if !self.model.catalog.traits.contains(&trait_id) {
             return None;
+        }
+        if self.self_layers
+            && crate::pack_symbol(
+                self.model.catalog.pack,
+                "trait",
+                "inherit_exhaust_abilities",
+            ) == Some(trait_id)
+        {
+            return Some(self.has_self_trait(entity, "inherit_exhaust_abilities"));
         }
         if self.self_layers && self.model.catalog.extra_energy == Some(trait_id) {
             let lower = Self {

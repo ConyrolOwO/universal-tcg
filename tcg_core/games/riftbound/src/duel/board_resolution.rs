@@ -169,11 +169,27 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     pub(super) fn combat_can_replace_deaths(&self, roster: &[crate::combat::CombatUnit]) -> bool {
         !self.board_resolution.hourglass_order.is_empty()
             || !self.board_resolution.registrations.is_empty()
+            || self
+                .world()
+                .members(self.zones().battlefield_cards)
+                .unwrap_or_default()
+                .iter()
+                .any(|&id| {
+                    self.world().entity(id).is_some_and(|state| {
+                        self.rules
+                            .battlefield_effects
+                            .has_local_recall(state.definition)
+                    })
+                })
             || roster.iter().any(|unit| {
                 self.world().resolve_entity(unit.unit).is_some_and(|state| {
                     self.rules
                         .battlefield_effects
                         .has_sacrifice_recall(state.definition)
+                        || self
+                            .rules
+                            .battlefield_effects
+                            .has_local_recall(state.definition)
                 })
             })
             || (0..self.world().seat_count())
@@ -632,9 +648,18 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         // but the total has already included its bonus (CR 715.3).
         let bonus_already_allocated = matches!(intent, VmIntent::DealAllocatedDamage { .. })
             && self.turn.priority().chain().last().is_some_and(|entry| {
-                matches!(&entry.payload, Item::Trigger { prepared, .. }
-                    if origin.chain_item == Some(entry.id.get())
-                        && self.rules.triggers.local_split_bonus(&prepared.capture).is_some())
+                origin.chain_item == Some(entry.id.get())
+                    && match &entry.payload {
+                        Item::Trigger { prepared, .. } => self
+                            .rules
+                            .triggers
+                            .local_split_bonus(&prepared.capture)
+                            .is_some(),
+                        Item::Spell(spell) => {
+                            crate::spells::uses_allocation(self.pack, spell.resolve_slot)
+                        }
+                        _ => false,
+                    }
             });
         // Use the signed source definition on the chain. In particular, a
         // Deathknell ability may outlive the gear whose text it executes.
@@ -1030,6 +1055,19 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                         ..captured.clone()
                     };
                     self.capture_event(&killed, |_, _| 0)?;
+                    // A linked follow-up requires the exact resolving spell.
+                    if self.reflexive_play.queue.delayed_len() != 0
+                        && let Some(kind) = self.event_kind("source_spell_kill")
+                    {
+                        let linked = Event {
+                            kind,
+                            intent_kind: IntentKind(kind.0),
+                            ..killed
+                        };
+                        let start = self.pending_triggers.len();
+                        self.capture_delayed_with_snapshot(&linked, Some(before))?;
+                        self.observe_causal_from_pending(&linked, start);
+                    }
                 }
             }
             // A death belongs to the last controller, while a deliberate kill

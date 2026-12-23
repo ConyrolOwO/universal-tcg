@@ -409,6 +409,30 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             inputs,
             targets,
         };
+        // A replaced return keeps the same object. The next comparison uses
+        // its live value, falling back to the bound last value after a move.
+        let refreshed;
+        let eval = if let Some((binding, target)) = self
+            .rules
+            .gear_activations
+            .retained_return_binding(request.grant.slot)
+            && let Some([unit]) = targets.get(&target).map(Vec::as_slice)
+            && view
+                .entity_zone(*unit)
+                .is_some_and(|z| self.is_board_zone(z))
+        {
+            let (name, value) =
+                tcg_ir::vm::evaluate_binding(&eval, binding, request.origin.chain_item)?;
+            let mut current = registers.clone();
+            current.insert(name, value);
+            refreshed = current;
+            tcg_ir::eval::EvalContext {
+                registers: &refreshed,
+                ..eval
+            }
+        } else {
+            eval
+        };
         let payment = match grant.cost_override {
             CostOverrideRef::Free if forced => InstructedPayment::IgnoreAll,
             CostOverrideRef::Free => InstructedPayment::Free,

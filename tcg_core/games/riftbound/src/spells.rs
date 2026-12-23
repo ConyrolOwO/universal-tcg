@@ -114,8 +114,20 @@ pub trait SpellState {
         None
     }
 
+    fn permits_trash(&self, _world: &WorldState, _actor: SeatId) -> bool {
+        false
+    }
+
+    fn permits_name(&self, _world: &WorldState, _actor: SeatId, _source: EntityRef) -> bool {
+        true
+    }
+
     fn may_play_spell(&self, _actor: SeatId) -> bool {
         true
+    }
+
+    fn spell_exhaustion(&self, _source: EntityRef) -> Option<&[EntityRef]> {
+        None
     }
 
     fn target_discount(&self, _source: EntityRef) -> Option<u16> {
@@ -548,7 +560,7 @@ pub struct CastSpell {
     origin: SpellOrigin,
     exit_replacement: Option<SpellExit>,
     object_cost: Option<PaidSpellObject>,
-    resolve_slot: u32,
+    pub(crate) resolve_slot: u32,
     declared_player: Option<SeatId>,
     zone_first: Option<tcg_ir::play_spec::declared_zone::ZoneFirstChoice>,
     declared_zone: Option<tcg_ir::play_spec::declared_zone::DeclaredZoneChoice>,
@@ -927,6 +939,9 @@ impl<'p> Spells<'p> {
                     continue;
                 }
                 let source = world.bind_entity(id).ok_or(SpellError::InvalidSource)?;
+                if !context.board.permits_name(world, actor, source) {
+                    continue;
+                }
                 if origin == SeatZone::Banish && !context.board.permits_banished(actor, source) {
                     continue;
                 }
@@ -1102,7 +1117,9 @@ impl<'p> Spells<'p> {
         source: EntityRef,
         selected: &SelectedSpell<'p>,
     ) -> Result<SpellPreview, SpellError> {
-        if !context.board.may_play_spell(actor) {
+        if !context.board.may_play_spell(actor)
+            || !context.board.permits_name(context.world, actor, source)
+        {
             return Err(SpellError::InvalidSource);
         }
         let election = context.board.buff_election(actor, source);
@@ -1162,7 +1179,11 @@ impl<'p> Spells<'p> {
         let world = &*context.world;
         let view = context.board.expressions(world);
         let empty = Bindings::new();
-        let unbound = TargetBindings::new();
+        let unbound = spec
+            .targets
+            .iter()
+            .map(|rule| (rule.bind.index, Vec::new()))
+            .collect::<TargetBindings>();
         let eval = EvalContext {
             program: spec.program(),
             pack: self.pack,
@@ -1208,6 +1229,50 @@ impl<'p> Spells<'p> {
             && spec.repeat_costs.is_empty()
         {
             let locked = option.origin.locked_target_zone(spec);
+            // A discount may read the public object selected before payment.
+            // Quote each eligible card using the same binding as finalization.
+            if !waived
+                && matches!(cost_override, CostOverrideRef::Discount(_))
+                && rule.count == [1, 1]
+                && let Some(trash) = self.fixed_trash(&eval, rule)
+            {
+                let mut prices = Vec::new();
+                for object in self.matching_targets(world, &eval, rule, Some(trash))? {
+                    let targets = TargetBindings::from([(rule.bind.index, vec![object])]);
+                    let bound = EvalContext {
+                        targets: &targets,
+                        ..eval
+                    };
+                    prices.push((
+                        object,
+                        self.box_cost(context, &bound, spec.card, cost_override)?,
+                    ));
+                }
+                let payable = |pools: &ResourcePools, price: &BoxCost| {
+                    self.deflect_quote(context, priority, actor, price)
+                        .plan(pools, 0)
+                        .is_some()
+                };
+                let payment =
+                    self.preview_payment(context, priority, actor, &cost, true, |pools| {
+                        prices.iter().any(|(_, price)| payable(pools, price))
+                    })?;
+                let candidates = prices
+                    .into_iter()
+                    .filter(|(_, price)| payable(context.pools, price))
+                    .map(|(object, _)| (object, 0))
+                    .collect();
+                return Ok(SpellPreview {
+                    option,
+                    step: PreviewStep::Target(target_payment::payable_group_with_waivers(
+                        candidates,
+                        rule.count,
+                        vec![],
+                        |_| true,
+                    )),
+                    payment,
+                });
+            }
             let mut preview = self.preview_target_group(
                 context,
                 priority,
@@ -1658,7 +1723,30 @@ impl<'p> Spells<'p> {
             .checked_add(base_repeats)
             .ok_or(SpellError::WrongTargetShape)?;
         let policy = self.policy(context, plan);
-        let mut paid = play::play(context.world, context.pools, &policy, &plan.request)?;
+        let mut staged;
+        let request = if let Some(donors) = context
+            .board
+            .spell_exhaustion(plan.request.source)
+            .filter(|v| !v.is_empty())
+        {
+            staged = plan.request.clone();
+            let count = u16::try_from(donors.len()).map_err(|_| SpellError::WrongTargetShape)?;
+            staged.costs.stages.push(vec![play::Payment::Objects {
+                action: EXHAUST_GROUP,
+                selection: TargetSelection {
+                    spec: play::TargetSpec {
+                        count: [count, count],
+                        filter: EXHAUST_GROUP_FILTER,
+                        group_constraint: None,
+                    },
+                    objects: donors.to_vec(),
+                },
+            }]);
+            &staged
+        } else {
+            &plan.request
+        };
+        let mut paid = play::play(context.world, context.pools, &policy, request)?;
         if let Some(Some(donor)) = context
             .board
             .buff_election(plan.request.actor, plan.request.source)
@@ -1776,6 +1864,20 @@ impl<'p> Spells<'p> {
         if spec.modes.is_some() {
             return self.prepare_modal_execution(context, item, spec, index);
         }
+        let mut expanded;
+        let spec = if let [target] = spec.targets.as_slice()
+            && let Some(paid) = item.paid.targets.first()
+            && target.count[1] < paid.spec.count[1]
+            && uses_allocation(self.pack, item.resolve_slot)
+        {
+            // Preserve the verified declaration's bound, even if a bonus left play.
+            expanded = read_play_spec(self.pack, item.definition)?
+                .ok_or(SpellError::Unsupported(item.definition))?;
+            expanded.targets[0].count[1] = paid.spec.count[1];
+            &expanded
+        } else {
+            spec
+        };
         let targets = spec
             .resolution_targets_with_extra(
                 &item.paid.receipt,
@@ -2186,7 +2288,11 @@ impl<'p> Spells<'p> {
         additional: object_cost::AdditionalChoice,
         selected: SelectedSpell<'p>,
     ) -> Result<SpellPlan<'p>, SpellError> {
-        if !context.board.may_play_spell(choice.actor) {
+        if !context.board.may_play_spell(choice.actor)
+            || !context
+                .board
+                .permits_name(context.world, choice.actor, choice.source)
+        {
             return Err(SpellError::InvalidSource);
         }
         let spec = &selected.spec;
@@ -2477,6 +2583,8 @@ impl<'p> Spells<'p> {
             | SpellOrigin::InstructedBanish
             | SpellOrigin::Concealed { .. } => SpellError::InvalidSource,
         })?;
+        let granted_trash =
+            origin == SpellOrigin::Trash && context.board.permits_trash(world, actor);
         let temporary_flow = origin == SpellOrigin::Trash
             && context.board.has_temporary_flow(actor, source)
             && !spec.alt_routes.iter().any(|route| {
@@ -2486,6 +2594,17 @@ impl<'p> Spells<'p> {
                     .any(|zone| zone.id == u32::from(self.trash_kind))
             });
         let (alt_index, route, exit_replacement) = match origin {
+            SpellOrigin::Trash if granted_trash => {
+                let route = spec.default.as_ref().ok_or(SpellError::InvalidSource)?;
+                let exit = route
+                    .exit_replacement
+                    .map(|_| {
+                        self.owned_banish_exit(context, spec, route, actor, source, entity.owner)
+                            .map(SpellExit::Resolution)
+                    })
+                    .transpose()?;
+                (None, route, exit)
+            }
             SpellOrigin::Hand | SpellOrigin::Banish | SpellOrigin::InstructedBanish => {
                 let route = spec.default.as_ref().ok_or(SpellError::Unsupported(card))?;
                 if route.condition.is_some()
@@ -2536,10 +2655,12 @@ impl<'p> Spells<'p> {
         let modal = spec.modes.is_some();
         if (spec.declared_zone.is_some() && !ordered_strikes::has_ordered_targets(spec))
             || (modal
-                && (!matches!(
-                    origin,
-                    SpellOrigin::Hand | SpellOrigin::Banish | SpellOrigin::InstructedBanish
-                ) || !spec.targets.is_empty()
+                && ((!granted_trash
+                    && !matches!(
+                        origin,
+                        SpellOrigin::Hand | SpellOrigin::Banish | SpellOrigin::InstructedBanish
+                    ))
+                    || !spec.targets.is_empty()
                     || !spec.alt_routes.is_empty()
                     || spec.additional_cost.is_some()
                     || spec.chain_target.is_some()
@@ -2553,6 +2674,7 @@ impl<'p> Spells<'p> {
             || (permission.is_none()
                 && origin != SpellOrigin::Banish
                 && !temporary_flow
+                && !granted_trash
                 && !route
                     .origin_zones
                     .iter()
@@ -2615,8 +2737,28 @@ impl<'p> Spells<'p> {
         {
             return Err(SpellError::NeedsRule(SpellGapReason::Declaration));
         }
+        let mut spec = Arc::clone(spec);
+        // CR 355.14 / 715.3. Bonus damage extends the announcement ceiling
+        // of a split. The VM recalculates the budget after the response window.
+        if matches!(spec.targets.as_slice(),[target] if target.count[0]==0 && target.group_constraint.is_some())
+            && uses_allocation(self.pack, resolve_slot)
+            && let Some(counter) = pack_symbol(self.pack, "counter", "local_damage_bonus")
+        {
+            let bonus = context
+                .board
+                .expressions(world)
+                .counter(source, counter)
+                .unwrap_or_default();
+            if bonus > 0 {
+                let mut expanded =
+                    read_play_spec(self.pack, card)?.ok_or(SpellError::Unsupported(card))?;
+                expanded.targets[0].count[1] = expanded.targets[0].count[1]
+                    .saturating_add(u16::try_from(bonus).unwrap_or(u16::MAX));
+                spec = Arc::new(expanded);
+            }
+        }
         Ok(SelectedSpell {
-            spec: Arc::clone(spec),
+            spec,
             timing,
             timing_id,
             resolve_slot,
@@ -2954,6 +3096,8 @@ impl<B: SpellState> SpellPolicy<'_, '_, B> {
     }
 }
 
+pub(crate) const EXHAUST_GROUP: u16 = 0x35b;
+const EXHAUST_GROUP_FILTER: u32 = u32::MAX - 1;
 impl<B: SpellState> PlayPolicy for SpellPolicy<'_, '_, B> {
     fn timing_allows(
         &self,
@@ -2992,6 +3136,16 @@ impl<B: SpellState> PlayPolicy for SpellPolicy<'_, '_, B> {
         filter: u32,
         target: EntityRef,
     ) -> bool {
+        if filter == EXHAUST_GROUP_FILTER {
+            return self
+                .board
+                .spell_exhaustion(source)
+                .is_some_and(|group| group.contains(&target))
+                && world
+                    .resolve_entity(target)
+                    .is_some_and(|state| state.orientation == crate::setup::READY)
+                && self.board.expressions(world).controller(target) == Some(actor);
+        }
         if filter == crate::hidden::REVEAL_PAYMENT_FILTER {
             return self.reveal.is_some_and(|record| {
                 record.actor == actor && record.source == source && target == source
@@ -3037,6 +3191,12 @@ impl<B: SpellState> PlayPolicy for SpellPolicy<'_, '_, B> {
         action: u16,
         choices: &[EntityRef],
     ) -> Result<(), PlayError> {
+        if action == EXHAUST_GROUP {
+            for &donor in choices {
+                context.set_orientation(donor, crate::turn::EXHAUSTED)?;
+            }
+            return Ok(());
+        }
         if let Some(record) = self.reveal {
             return crate::hidden::apply_reveal_payment(context, record, actor, action, choices);
         }
@@ -3060,6 +3220,13 @@ impl<B: SpellState> PlayPolicy for SpellPolicy<'_, '_, B> {
             .produce(context, actor, ability, source)
             .unwrap_or(Err(PlayError::UnsupportedPayment(ability)))
     }
+}
+
+pub(crate) fn uses_allocation(pack: &ArchivedGamePack, slot: u32) -> bool {
+    RuleProgram::new(pack, slot).is_ok_and(|program| {
+        (0..program.slot().instructions.len.to_native())
+            .any(|index| program.opcode(index) == Ok(tcg_pack::Opcode::AllocateBudget))
+    })
 }
 
 fn announced_bindings(spec: &PlaySpecRef<'_>, choices: &[TargetSelection]) -> TargetBindings {

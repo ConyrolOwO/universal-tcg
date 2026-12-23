@@ -108,6 +108,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             |declaration, invocation, event| -> Result<bool> {
                 let filter = read_event_filter(self.pack, declaration)
                     .map_err(|error| VmError::HostFailure(error.to_string()))?;
+                if filter.event.name == "source_spell_kill"
+                    && event.cause != Some(invocation.origin.to_event_cause())
+                {
+                    return Ok(false);
+                }
                 let (registers, inputs) =
                     delayed_event_bindings(self.pack, declaration, &invocation.captures)?;
                 let context = EvalContext {

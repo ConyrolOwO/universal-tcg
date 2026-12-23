@@ -82,6 +82,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             for unit in participants {
                 let mut event = self.caused_board_event(kind, score.actor, Some(unit), Some(unit));
                 event.payload.to = Some(score.site);
+                event.payload.amount = Some(i32::try_from(excess)?);
                 self.capture_event(&event, |_, _| 0)?;
             }
             Ok(())
@@ -158,6 +159,23 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             }
         }
         for gain in gains {
+            // Check control on designation. The ability follows this attacker,
+            // even if the battlefield or its controller changes in response.
+            if gain.attacking
+                && let Some(defender) = self
+                    .battlefield_control()
+                    .iter()
+                    .find(|site| site.site == field)
+                    .and_then(|site| site.controller)
+                && defender != gain.subject.controller
+                && let Some(kind) = self.event_kind("attack_controlled_site")
+            {
+                let mut event =
+                    self.caused_board_event(kind, defender, None, Some(gain.subject.object));
+                event.payload.subject = Some(gain.subject);
+                event.payload.to = Some(field);
+                count += self.capture_event(&event, |_, _| 0)?;
+            }
             let role = if gain.attacking { "attack" } else { "defend" };
             let events = [Some(role), gain.alone.then_some("combat_role_alone")];
             for name in events.into_iter().flatten() {
@@ -564,11 +582,43 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 self.capture_battlefield_origin_move(route)?;
             }
         }
+        self.capture_battlefield_move_groups(actor, &moves)?;
         let destination = moves
             .first()
             .map(|route| route.destination)
             .filter(|&site| moves.iter().all(|route| route.destination == site));
         Ok(applied(i32::try_from(moves.len())?, destination))
+    }
+
+    /// A simultaneous move has one observer event per battlefield destination.
+    /// The player causing the move need not control any of the movers.
+    pub(super) fn capture_battlefield_move_groups(
+        &mut self,
+        actor: SeatId,
+        moves: &[UnitMove],
+    ) -> Result<()> {
+        let Some(kind) = self.event_kind("battlefield_move_group") else {
+            return Ok(());
+        };
+        for (index, movement) in moves.iter().enumerate() {
+            let site = movement.destination;
+            if !self.zones().is_battlefield(self.world(), site)
+                || moves[..index]
+                    .iter()
+                    .any(|earlier| earlier.destination == site)
+            {
+                continue;
+            }
+            let object = movement.before.entity;
+            let mut event = self.caused_board_event(kind, actor, None, Some(object));
+            event.payload.subject = Some(TriggerSubject {
+                object,
+                controller: self.controller(object).ok_or(VmError::InvalidChoice)?,
+            });
+            event.payload.to = Some(site);
+            self.capture_event(&event, |_, _| 0)?;
+        }
+        Ok(())
     }
 
     pub(super) fn queue_move_contest(&mut self, actor: SeatId, site: ZoneId) {

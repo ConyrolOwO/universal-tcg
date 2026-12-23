@@ -238,6 +238,69 @@ impl BoardView<'_, '_> {
         Ok(increase)
     }
 
+    /// An optional group payment consists of the ready source and N other
+    /// ready friendly units. Both the group size and rebate are signed data.
+    pub(crate) fn spell_exhaust_offer(
+        &self,
+        actor: SeatId,
+        spell: EntityRef,
+    ) -> Option<(EntityRef, Vec<EntityRef>, u16, u32)> {
+        let catalog = &self.model.catalog;
+        if catalog.optional_play_costs.is_empty() {
+            return None;
+        }
+        for donor in (0..self.world.zone_count())
+            .map(ZoneId)
+            .filter(|&zone| self.zone_kind(zone) == catalog.legend_kind)
+            .flat_map(|zone| self.world.members(zone).unwrap_or_default())
+            .filter_map(|&entity| self.world.bind_entity(entity))
+        {
+            let Some(rules) = self
+                .card_definition(donor)
+                .and_then(|id| catalog.optional_play_costs.get(&id))
+            else {
+                continue;
+            };
+            for rule in rules {
+                let changes = rule.modifiers_for_actor(self, donor, spell, actor).ok()?;
+                let [
+                    VmModifier::SetStat { stat, amount },
+                    VmModifier::PlayCostDiscount {
+                        resource,
+                        discount,
+                        destination: None,
+                        active_turn_only: false,
+                        first_matching_play_each_turn: false,
+                    },
+                ] = changes.as_slice()
+                else {
+                    continue;
+                };
+                if Some(*stat) != pack_symbol(catalog.pack, "stat", "unit_exhaust_cost")
+                    || Some(*resource) != pack_symbol(catalog.pack, "resource", "energy")
+                    || discount.floor != 0
+                {
+                    continue;
+                }
+                let required = u16::try_from(*amount).ok()?;
+                let unit = pack_symbol(catalog.pack, "card_type", "unit")?;
+                let units = self
+                    .public_permanents()
+                    .filter(|&card| {
+                        card != donor
+                            && self.controller(card) == Some(actor)
+                            && self.has_card_type(card, unit) == Some(true)
+                            && self.orientation(card) == Some(Orientation::Ready)
+                    })
+                    .collect::<Vec<_>>();
+                if units.len() >= usize::from(required) {
+                    return Some((donor, units, required, discount.amount));
+                }
+            }
+        }
+        None
+    }
+
     pub(crate) fn gear_discount_sources(&self, actor: SeatId) -> Vec<EntityRef> {
         let catalog = &self.model.catalog;
         if catalog.optional_play_costs.is_empty() {

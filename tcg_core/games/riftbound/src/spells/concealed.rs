@@ -13,6 +13,9 @@ impl<'p> Spells<'p> {
         for record in records {
             if priority.window().seat() != Some(record.actor)
                 || !context.board.may_play_spell(record.actor)
+                || !context
+                    .board
+                    .permits_name(context.world, record.actor, record.source)
                 || !context.board.allows_hidden_reveal(
                     context.world,
                     record.actor,
