@@ -111,6 +111,7 @@ class FrameRecord:
     selected_path_index: int = 0
     syn_bitmask_u16: np.ndarray | None = None
     syn_entity_scalars: np.ndarray | None = None
+    value_valid: bool = True
 
 
 def split_tactical_batch(batch: dict[str, Any]) -> list[tuple[int, FrameRecord]]:
@@ -272,6 +273,7 @@ def write_v4_shard(
     game_ids: Sequence[int],
     pack_sha256: str,
     card_ids_sha256: str,
+    value_valid: Sequence[bool] | None = None,
 ) -> Path:
     """将整局样本压缩并原子写入单个 V4 `.npz` 分片
 
@@ -335,6 +337,14 @@ def write_v4_shard(
         "is_random_explore": np.asarray([r.is_random_explore for r in records], dtype=np.bool_),
         "persona_ids": np.asarray([r.persona_id for r in records], dtype=np.uint8),
     }
+    if value_valid is not None:
+        vv = np.asarray(value_valid, dtype=np.bool_)
+        if len(vv) != n_frames:
+            raise ValueError("value_valid length mismatch")
+        if not bool(vv.all()):
+            payload["value_valid"] = vv
+    elif any(not r.value_valid for r in records):
+        payload["value_valid"] = np.asarray([r.value_valid for r in records], dtype=np.bool_)
     has_syn = records[0].syn_bitmask_u16 is not None
     if any(
         (r.syn_bitmask_u16 is not None) != has_syn or (r.syn_entity_scalars is not None) != has_syn for r in records
@@ -493,6 +503,16 @@ def merge_v4_shards(shards: Sequence[dict[str, np.ndarray]]) -> dict[str, np.nda
         ),
         "persona_ids": np.concatenate([s["persona_ids"] for s in shards], axis=0),
     }
+    if any("value_valid" in s for s in shards):
+        merged["value_valid"] = np.concatenate(
+            [
+                s["value_valid"].astype(np.bool_, copy=False)
+                if "value_valid" in s
+                else np.ones(len(s["outcomes"]), dtype=np.bool_)
+                for s in shards
+            ],
+            axis=0,
+        )
     has_syn = "syn_bitmask_u16" in shards[0]
     if any(("syn_bitmask_u16" in s) != has_syn or ("syn_entity_scalars" in s) != has_syn for s in shards):
         raise ValueError("mixed synergy modes across merged shards")
@@ -679,21 +699,37 @@ def pack_minibatch_cpu(
     shard: dict[str, np.ndarray],
     indices: Sequence[int] | np.ndarray,
     config: V4ModelConfig,
-) -> tuple[WorldBatch, ActionBatch, torch.Tensor, torch.Tensor]:
+    *,
+    return_value_valid: bool = False,
+) -> (
+    tuple[WorldBatch, ActionBatch, torch.Tensor, torch.Tensor]
+    | tuple[WorldBatch, ActionBatch, torch.Tensor, torch.Tensor, torch.Tensor]
+):
     """在后台线程或工作进程中完成 CPU 端切片、分桶与动作掩码打包
 
     Args:
         shard: 已加载到内存的 V4 分片（或合并分片组）字典。
         indices: 目标批帧下标。
         config: 模型分桶配置。
+        return_value_valid: 是否附加返回逐帧公开价值有效布尔掩码（兼容缺省全 True 分片）。
 
     Returns:
-        CPU 上的 `(WorldBatch, ActionBatch, outcomes, teacher_probs)`，可供主线程异步搬运至 GPU。
+        CPU 上的 `(WorldBatch, ActionBatch, outcomes, teacher_probs)`，
+        若 `return_value_valid=True` 则额外附加 `value_valid` 布尔张量。
     """
     obs, sequences, seq_offsets, masks, outcomes, teacher_probs = slice_v4_shard(shard, indices)
     world = adapt_batch(obs, device="cpu", config=config)
     actions = ActionBatch.pack(world, sequences, seq_offsets, masks)
-    return world, actions, torch.from_numpy(outcomes.copy()), torch.from_numpy(teacher_probs.copy())
+    out_t = torch.from_numpy(outcomes.copy())
+    probs_t = torch.from_numpy(teacher_probs.copy())
+    if not return_value_valid:
+        return world, actions, out_t, probs_t
+    if "value_valid" in shard:
+        idx = np.asarray(indices, dtype=np.int64)
+        valid_arr = shard["value_valid"][idx].astype(np.bool_, copy=True)
+    else:
+        valid_arr = np.ones(len(outcomes), dtype=np.bool_)
+    return world, actions, out_t, probs_t, torch.from_numpy(valid_arr)
 
 
 def _move_token_batch(group: TokenBatch, device: torch.device | str, *, non_blocking: bool) -> TokenBatch:

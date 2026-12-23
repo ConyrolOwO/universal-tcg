@@ -59,12 +59,14 @@ pub fn classify(phase: Phase, c: &CandidateAction) -> Result<CandidateClass, Str
             0x100 | 0x260,
         )
         | (Q(P::CounterEnergy { .. }), 0x299)
-        | (Q(P::EquipmentCost { .. } | P::Weaponmaster { .. }), 0x28f | 0x2d0 | 0x2d1) => {
+        | (Q(P::EquipmentCost { .. } | P::Weaponmaster { .. }), 0x28f | 0x2d0 | 0x2d1)
+        | (Q(P::TriggerTarget(_) | P::TriggerZone(_)), 0x2d9) => {
             ResourceTap
         }
         (Q(P::Choice { .. } | P::DeploymentResources { .. } | P::SpellResources { .. }), 0x101)
         | (Q(P::RuneRecycle { .. }), 0x27d)
         | (Q(P::EquipmentCost { .. } | P::Weaponmaster { .. }), 0x28b)
+        | (Q(P::TriggerTarget(_) | P::TriggerZone(_)), 0x2d8)
         | (Q(P::ShownPrediction { .. }), 0x28c)
         | (Q(P::Predict { .. }), 0x241) => ResourceRecycle,
         (
@@ -127,11 +129,11 @@ pub fn classify(phase: Phase, c: &CandidateAction) -> Result<CandidateClass, Str
         (Q(P::DeploymentObject { .. }), 0x238)
         | (Q(P::SpellObject { .. }), 0x228)
         | (
-            Q(P::TriggerObjectFee { .. } | P::TriggerFee { .. }),
-            0x2d2 | 0x2d3 | 0x2d6 | 0x2d7 | 0x2b3,
+            Q(P::TriggerObjectFee { .. } | P::TriggerFee { .. } | P::EquipmentCost { .. }),
+            0x2d2 | 0x2d3 | 0x2d6 | 0x2d7 | 0x2d8 | 0x2b3,
         )
         | (Q(P::EmpowerCost { .. }), 0x28a)
-        | (Q(P::SpellBuff { .. }), 0x2d4) => PaySacOrDiscard,
+        | (Q(P::SpellBuff { .. }), 0x2d4 | 0x35b) => PaySacOrDiscard,
         (Q(P::EquipmentHost { .. }), 0x287) | (Q(P::GrantedAttachment { .. }), 0x2c3 | 0x2c4) => {
             EquipOrAttach
         }
@@ -236,7 +238,13 @@ pub(super) fn needs_option(phase: Phase, c: &CandidateAction, large: bool) -> bo
         )
         || matches!(phase, Phase::TriggerOrder)
         // A destination surcharge is independent of the unit's acceleration route.
-        || matches!((phase, c.kind), (Phase::Priority(P::Choice { .. }), 0x200) if c.flags & 0x40 != 0)
+        || matches!((phase, c.kind), (Phase::Priority(P::Choice { .. }), 0x200) if c.flags & 0xc0 != 0)
+        || matches!((phase, c.kind), (Phase::Priority(P::Choice { .. }), 0x201) if c.flags & 0xf0 != 0)
+        || matches!((phase, c.kind), (Phase::Priority(P::Choice { .. }), 0x207) if c.flags != 0)
+        || matches!(
+            (phase, c.kind),
+            (Phase::Priority(P::TriggerTarget(_) | P::TriggerZone(_)), 0x2d8) if c.flags != 0
+        )
         || matches!(
             (phase, c.kind),
             (

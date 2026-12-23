@@ -7,9 +7,12 @@ use std::{
     sync::{Arc, Mutex, OnceLock},
 };
 
+use rayon::prelude::*;
+use serde::Deserialize;
+#[cfg(test)]
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use tcg_core::{CardDefId, random::Xoshiro256PlusPlus};
+use tcg_core::{CardDefId, deck_validator::LegalityPolicy, random::Xoshiro256PlusPlus};
 use tcg_ir::{
     RuleProgram,
     activation_spec::read_activation_spec,
@@ -223,8 +226,12 @@ pub fn load_pack_and_decks(
     }
     let first = &decks[0].spec;
     let second = &decks[decks.len().min(2) - 1].spec;
-    let prepared = PreparedOpening::new(&view, [first, second])
-        .map_err(|e| format!("failed to prepare reference opening: {e}"))?;
+    let prepared = PreparedOpening::new_with_policy(
+        &view,
+        [first, second],
+        LegalityPolicy::AllowBanned,
+    )
+    .map_err(|e| format!("failed to prepare reference opening: {e}"))?;
     let zones = prepared
         .start(None, Xoshiro256PlusPlus::from_seed(0))
         .map_err(|e| format!("failed to start reference opening: {e}"))?
@@ -383,6 +390,16 @@ fn is_champion_or_token(pack: &ArchivedGamePack, card: &ArchivedCardDef) -> bool
     })
 }
 
+#[derive(Deserialize)]
+#[serde(untagged)]
+enum DeckFixture {
+    Wrapped {
+        deck_id: Option<String>,
+        deck: DeckSpec,
+    },
+    Plain(DeckSpec),
+}
+
 fn load_decks_from_dir(
     decks_dir: &Path,
     id_to_def: &HashMap<String, CardDefId>,
@@ -394,24 +411,17 @@ fn load_decks_from_dir(
         .collect();
     paths.sort_unstable();
 
-    let mut decks = Vec::with_capacity(paths.len());
-    for path in paths {
+    let parse_one = |path: &Path| -> Result<LoadedDeck, String> {
         let bytes =
-            fs::read(&path).map_err(|e| format!("failed to read deck {}: {e}", path.display()))?;
-        let fixture: Value = serde_json::from_slice(&bytes)
-            .map_err(|e| format!("invalid deck JSON {}: {e}", path.display()))?;
-        let deck_id = fixture["deck_id"]
-            .as_str()
-            .map(str::to_owned)
+            fs::read(path).map_err(|e| format!("failed to read deck {}: {e}", path.display()))?;
+        let (raw_id, spec) = match serde_json::from_slice::<DeckFixture>(&bytes) {
+            Ok(DeckFixture::Wrapped { deck_id, deck }) => (deck_id, deck),
+            Ok(DeckFixture::Plain(deck)) => (None, deck),
+            Err(e) => return Err(format!("invalid deck JSON {}: {e}", path.display())),
+        };
+        let deck_id = raw_id
             .or_else(|| path.file_stem().and_then(|s| s.to_str()).map(str::to_owned))
             .ok_or_else(|| format!("deck missing deck_id: {}", path.display()))?;
-        let deck_val = if fixture.get("deck").is_some() {
-            fixture["deck"].clone()
-        } else {
-            fixture
-        };
-        let spec: DeckSpec = serde_json::from_value(deck_val)
-            .map_err(|e| format!("invalid DeckSpec in {}: {e}", path.display()))?;
 
         // Include the chosen champion as one physical copy. The tracker
         // deducts it while visible and counts it again in a hidden hand or deck.
@@ -431,15 +441,20 @@ fn load_decks_from_dir(
             }
             Ok(counts)
         };
-        decks.push(LoadedDeck {
+        Ok(LoadedDeck {
             main_counts: count_sections(&["main", "chosen_champion"])?,
             rune_counts: count_sections(&["runes"])?,
             battlefield_counts: count_sections(&["battlefields"])?,
             deck_id,
             spec,
-        });
+        })
+    };
+
+    if paths.len() >= 16 {
+        paths.par_iter().map(|p| parse_one(p)).collect()
+    } else {
+        paths.iter().map(|p| parse_one(p)).collect()
     }
-    Ok(decks)
 }
 
 /// Return the canonical string slug for a `CardDefId` in `pack`.

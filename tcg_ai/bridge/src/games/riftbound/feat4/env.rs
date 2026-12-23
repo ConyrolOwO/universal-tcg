@@ -19,7 +19,7 @@ use std::{
     path::Path,
     sync::Arc,
 };
-use tcg_core::{SeatId, ZoneId, random::Xoshiro256PlusPlus};
+use tcg_core::{SeatId, ZoneId, deck_validator::LegalityPolicy, random::Xoshiro256PlusPlus};
 use tcg_riftbound::{
     duel::{Duel, DuelRules, RiftboundSession, SessionProgress, SessionRequest},
     hidden::FACE_DOWN,
@@ -388,6 +388,7 @@ pub struct EnvPool {
     skip_forced: bool,
     suppress_basic_runes: bool,
     use_deck_summary: bool,
+    allow_banned: bool,
     rules: Arc<DuelRules<'static>>,
     personas: PersonaSuite,
 }
@@ -438,6 +439,7 @@ impl EnvPool {
             skip_forced: false,
             suppress_basic_runes: payment_version == PaymentVersion::Auto,
             use_deck_summary: false,
+            allow_banned: false,
             rules,
             personas: PersonaSuite::default_suite(),
         })
@@ -532,6 +534,16 @@ impl EnvPool {
 
     pub fn use_deck_summary(&self) -> bool {
         self.use_deck_summary
+    }
+
+    /// Allow banlist-waived decks when resetting slots (e.g. full human deck pool).
+    pub fn with_allow_banned(mut self, enabled: bool) -> Self {
+        self.allow_banned = enabled;
+        self
+    }
+
+    pub fn allow_banned(&self) -> bool {
+        self.allow_banned
     }
 
     pub fn payment_version(&self) -> PaymentVersion {
@@ -1431,6 +1443,7 @@ impl EnvPool {
         personas: [usize; 2],
         use_deck_summary: bool,
         suppress_basic_runes: bool,
+        allow_banned: bool,
     ) -> Result<Slot, String> {
         let spec = |n| {
             catalog
@@ -1438,7 +1451,12 @@ impl EnvPool {
                 .map(|d: &LoadedDeck| &d.spec)
                 .ok_or("deck index out of bounds")
         };
-        let opening = PreparedOpening::new(&pack.view, [spec(a)?, spec(b)?])
+        let policy = if allow_banned {
+            LegalityPolicy::AllowBanned
+        } else {
+            LegalityPolicy::Standard
+        };
+        let opening = PreparedOpening::new_with_policy(&pack.view, [spec(a)?, spec(b)?], policy)
             .map_err(|e| e.to_string())?
             .start(first, Rng::from_seed(seed))
             .map_err(|e| e.to_string())?;
@@ -1474,6 +1492,7 @@ impl EnvPool {
         let (pack, catalog, rules) = (self.pack, &self.catalog, &self.rules);
         let summary = self.use_deck_summary;
         let suppress = self.suppress_basic_runes;
+        let allow_banned = self.allow_banned;
         let build = |&(a, b, seed): &(usize, usize, u64)| {
             Self::build_slot(
                 pack,
@@ -1485,6 +1504,7 @@ impl EnvPool {
                 [0, 0],
                 summary,
                 suppress,
+                allow_banned,
             )
             .map(Some)
         };
@@ -1830,6 +1850,7 @@ impl EnvPool {
         let (pack, catalog, rules) = (self.pack, &self.catalog, &self.rules);
         let summary = self.use_deck_summary;
         let suppress = self.suppress_basic_runes;
+        let allow_banned = self.allow_banned;
         let build = |(idx, &(slot_id, a, b, seed)): (usize, &(usize, usize, usize, u64))| {
             let pair = slot_personas.map_or([0, 0], |ps| [ps[idx].0, ps[idx].1]);
             Ok((
@@ -1844,6 +1865,7 @@ impl EnvPool {
                     pair,
                     summary,
                     suppress,
+                    allow_banned,
                 )?,
             ))
         };

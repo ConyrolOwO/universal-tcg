@@ -15,8 +15,9 @@ use crate::{
                 EnvPool, FoldedStepOutput, PackedPaths, ResilientStepOutput, RestrictedForks,
                 SearchRoot, WirePath, from_wire, to_wire,
             },
+            human_replay::{HumanReplayOptions, encode_human_replays},
         },
-        pack_store::LoadedDeck,
+        pack_store::{LoadedDeck, load_pack_and_decks},
     },
 };
 use numpy::{PyArray1, PyArray2, PyArrayMethods, PyReadonlyArray1, PyReadonlyArray2};
@@ -148,7 +149,7 @@ impl LockedPool<'_> {
 #[pymethods]
 impl Feat4EnvPool {
     #[new]
-    #[pyo3(signature=(pack_path,decks_dir,num_envs,known_to_viewer=false,enable_privileged=false,fold_equivalent_runes=false,*,payment_version=0,skip_forced=false,use_deck_summary=false,suppress_basic_runes=None,enable_transition=false,enable_synergy=false,synergy_sidecar=None,synergy_permute_seed=None))]
+    #[pyo3(signature=(pack_path,decks_dir,num_envs,known_to_viewer=false,enable_privileged=false,fold_equivalent_runes=false,*,payment_version=0,skip_forced=false,use_deck_summary=false,suppress_basic_runes=None,enable_transition=false,enable_synergy=false,synergy_sidecar=None,synergy_permute_seed=None,allow_banned=false))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         pack_path: &str,
@@ -165,6 +166,7 @@ impl Feat4EnvPool {
         enable_synergy: bool,
         synergy_sidecar: Option<String>,
         synergy_permute_seed: Option<u64>,
+        allow_banned: bool,
     ) -> PyResult<Self> {
         if !enable_synergy && (synergy_sidecar.is_some() || synergy_permute_seed.is_some()) {
             return Err(invalid(
@@ -200,7 +202,8 @@ impl Feat4EnvPool {
             suppress_basic_runes.unwrap_or(payment_version == PaymentVersion::Auto),
         )
         .with_deck_summary(use_deck_summary)
-        .with_fold_equivalent_runes(fold_equivalent_runes);
+        .with_fold_equivalent_runes(fold_equivalent_runes)
+        .with_allow_banned(allow_banned);
         if enable_transition {
             pool = pool.with_transition(Default::default()).map_err(invalid)?;
         }
@@ -247,6 +250,10 @@ impl Feat4EnvPool {
     #[getter]
     fn num_envs(&self) -> PyResult<usize> {
         Ok(self.lock()?.core.num_envs())
+    }
+    #[getter]
+    fn allow_banned(&self) -> PyResult<bool> {
+        Ok(self.lock()?.core.allow_banned())
     }
     #[getter]
     fn deck_ids(&self) -> PyResult<Vec<String>> {
@@ -1301,8 +1308,68 @@ impl Feat4EnvPool {
     }
 }
 
+#[pyfunction]
+#[pyo3(signature=(pack_path, decks_dir, replay_paths, *, base_game_id=0, known_to_viewer=true, fold_equivalent_runes=true, suppress_basic_runes=true, allow_banned=true, skip_forced=false))]
+#[allow(clippy::too_many_arguments)]
+fn encode_human_replays_feat4<'py>(
+    py: Python<'py>,
+    pack_path: &str,
+    decks_dir: &str,
+    replay_paths: Vec<String>,
+    base_game_id: u64,
+    known_to_viewer: bool,
+    fold_equivalent_runes: bool,
+    suppress_basic_runes: bool,
+    allow_banned: bool,
+    skip_forced: bool,
+) -> PyResult<Bound<'py, PyDict>> {
+    let opts = HumanReplayOptions {
+        known_to_viewer,
+        fold_equivalent_runes,
+        suppress_basic_runes,
+        allow_banned,
+        skip_forced,
+    };
+    let batch = py
+        .allow_threads(|| {
+            let (pack, _) = load_pack_and_decks(Path::new(pack_path), Path::new(decks_dir))?;
+            encode_human_replays(pack, &replay_paths, base_game_id, opts)
+        })
+        .map_err(invalid)?;
+
+    let out = PyDict::new(py);
+    let stats = PyDict::new(py);
+    stats.set_item("games_ok", batch.stats.games_ok)?;
+    stats.set_item("games_full", batch.stats.games_full)?;
+    stats.set_item("games_prefix", batch.stats.games_prefix)?;
+    stats.set_item("games_err", batch.stats.games_err)?;
+    stats.set_item("emitted_frames", batch.stats.emitted_frames)?;
+    stats.set_item("skipped_basic_rune", batch.stats.skipped_basic_rune)?;
+    stats.set_item("skipped_bridge_decline", batch.stats.skipped_bridge_decline)?;
+    stats.set_item("skipped_forced", batch.stats.skipped_forced)?;
+    stats.set_item("sample_errors", batch.stats.sample_errors)?;
+    out.set_item("stats", stats)?;
+
+    if batch.worlds.is_empty() {
+        out.set_item("empty", true)?;
+        return Ok(out);
+    }
+    out.set_item("empty", false)?;
+    let refs: Vec<&UniversalWorldIr> = batch.worlds.iter().collect();
+    out.set_item("observation", pack_worlds(py, &refs)?)?;
+    out.set_item("paths", pack_paths(py, &batch.paths)?)?;
+    out.set_item("masks", pack_paths(py, &batch.masks)?)?;
+    out.set_item("outcomes", PyArray1::from_vec(py, batch.outcomes))?;
+    out.set_item("value_valid", PyArray1::from_vec(py, batch.value_valid))?;
+    out.set_item("actors", PyArray1::from_vec(py, batch.actors))?;
+    out.set_item("game_ids", PyArray1::from_vec(py, batch.game_ids))?;
+    out.set_item("is_forced", PyArray1::from_vec(py, batch.is_forced))?;
+    Ok(out)
+}
+
 pub(super) fn register(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_class::<Feat4EnvPool>()?;
+    m.add_function(wrap_pyfunction!(encode_human_replays_feat4, m)?)?;
     let schema = PyDict::new(m.py());
     for &(name, cols) in PackedWorldBatch::COLUMNS {
         schema.set_item(name, cols.to_vec())?;

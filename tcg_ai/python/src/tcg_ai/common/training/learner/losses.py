@@ -122,6 +122,7 @@ def compute_v4_bc_loss_from_actions(
     value_weight: float = 1.0,
     value_smoothing: float = 0.0,
     value_mask: Tensor | None = None,
+    value_valid: Tensor | None = None,
     z_weight: float = 1e-4,
     frame_offsets: np.ndarray | None = None,
     transition_feat: Tensor | np.ndarray | None = None,
@@ -143,6 +144,7 @@ def compute_v4_bc_loss_from_actions(
         value_weight: 公开胜率 BCE 损失权重。
         value_smoothing: 仅作用于训练期 BCE 目标的温和标签平滑（如 0.04），抑制单分片组价值背题。
         value_mask: 可选布尔掩码 `[B]`，仅对选中子集帧反传公开价值损失以稀释单局 200 帧重复标签。
+        value_valid: 可选布尔掩码 `[B]`，标明哪些帧有真实终局标签（False 帧同时排除损失与 Brier 统计）。
         z_weight: 配分函数平方惩罚系数。
         frame_offsets: 启用 `trans28.v1` 重排时所需的 CPU 帧到路径边界 `[B+1]`。
         transition_feat: 可选公开过渡摘要 `[K, 28]`。
@@ -228,15 +230,17 @@ def compute_v4_bc_loss_from_actions(
     train_targets = (
         raw_targets * (1.0 - value_smoothing) + 0.5 * value_smoothing if value_smoothing > 0.0 else raw_targets
     )
-    if value_mask is None:
+    vvalid = None if value_valid is None else _vector(value_valid, world.v_pub_logit, dtype=torch.bool)
+    vmask = None if value_mask is None else _vector(value_mask, world.v_pub_logit, dtype=torch.bool)
+    loss_mask = vvalid if vmask is None else (vmask if vvalid is None else (vmask & vvalid))
+    if loss_mask is None:
         public_bce = _public_loss(world.v_pub_logit, train_targets)
+    elif loss_mask.any():
+        safe_targets = torch.where(loss_mask, train_targets, 0.5)
+        terms = F.binary_cross_entropy_with_logits(world.v_pub_logit.float(), safe_targets, reduction="none")
+        public_bce = torch.where(loss_mask, terms, 0.0).sum() / loss_mask.float().sum()
     else:
-        vmask = _vector(value_mask, world.v_pub_logit, dtype=torch.bool)
-        if vmask.any():
-            terms = F.binary_cross_entropy_with_logits(world.v_pub_logit.float(), train_targets, reduction="none")
-            public_bce = (terms * vmask.float()).sum() / vmask.float().sum()
-        else:
-            public_bce = world.v_pub_logit.float().sum() * 0.0
+        public_bce = world.v_pub_logit.float().sum() * 0.0
     public = value_weight * public_bce
 
     extra_diagnostics: dict[str, Tensor] = {}
@@ -303,8 +307,19 @@ def compute_v4_bc_loss_from_actions(
             path_acc,
         )
         v_probs = world.v_pub_logit.float().sigmoid()
-        frame_brier = (v_probs - raw_targets).square()
-        brier = frame_brier.mean()
+        if vvalid is None:
+            frame_brier = (v_probs - raw_targets).square()
+            brier = frame_brier.mean()
+            value_valid_count = v_probs.new_tensor(float(scores.num_frames))
+        else:
+            safe_raw = torch.where(vvalid, raw_targets, 0.5)
+            frame_brier = (v_probs - safe_raw).square()
+            value_valid_count = vvalid.float().sum()
+            brier = (
+                torch.where(vvalid, frame_brier, 0.0).sum() / value_valid_count.clamp_min(1.0)
+                if vvalid.any()
+                else v_probs.new_zeros(())
+            )
         if per_frame_out is not None:
             frame_ce = torch.zeros(scores.num_frames, dtype=torch.float32, device=logits.device)
             frame_ce.index_add_(0, scores.frames, -(probs * scores.log_pi.detach().float()))
@@ -325,6 +340,7 @@ def compute_v4_bc_loss_from_actions(
         top1_non_forced_acc=nf_acc,
         non_forced_frames=nf_count,
         v_pub_brier=brier,
+        value_valid_frames=value_valid_count,
         **extra_diagnostics,
     )
     if scores.delta is not None and delta_l2_weight > 0.0:

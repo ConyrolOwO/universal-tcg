@@ -241,6 +241,7 @@ impl EnvPool {
             skip_forced: self.skip_forced,
             suppress_basic_runes: self.suppress_basic_runes,
             use_deck_summary: false,
+            allow_banned: self.allow_banned,
             rules: Arc::clone(&self.rules),
             personas: PersonaSuite::default_suite(),
         };

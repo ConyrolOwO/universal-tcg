@@ -16,6 +16,7 @@ class Feat4Rules:
         skip_forced: 树内对精确唯一的后继请求跳过网络，照常提交原生动作。
         payment_version: 自动报价版本，0 为 Legacy，1 为 Overlap，2 为 Auto。
         suppress_basic_runes: 仅从 AI 普通优先权候选中去掉独立符文操作，V2 默认开启。
+        allow_banned: 是否放行禁卡构筑（仅用于全量人类卡组池等离线训练场景）。
 
     Raises:
         ValueError: 值类型错误或未知支付版本。
@@ -25,10 +26,15 @@ class Feat4Rules:
     skip_forced: bool = False
     payment_version: int = 0
     suppress_basic_runes: bool | None = None
+    allow_banned: bool = False
 
     def __post_init__(self) -> None:
-        if type(self.fold_equivalent_runes) is not bool or type(self.skip_forced) is not bool:
-            raise ValueError("fold_equivalent_runes and skip_forced must be boolean")
+        if (
+            type(self.fold_equivalent_runes) is not bool
+            or type(self.skip_forced) is not bool
+            or type(self.allow_banned) is not bool
+        ):
+            raise ValueError("fold_equivalent_runes, skip_forced and allow_banned must be boolean")
         if type(self.payment_version) is not int or self.payment_version not in (0, 1, 2):
             raise ValueError("payment_version must be 0 (Legacy), 1 (Overlap) or 2 (Auto)")
         if self.suppress_basic_runes is None:
@@ -51,6 +57,7 @@ class Feat4Rules:
             getattr(args, "skip_forced", False),
             getattr(args, "payment_version", 0),
             getattr(args, "suppress_basic_runes", None),
+            getattr(args, "allow_banned", False),
         )
 
     def pool_kwargs(self) -> dict[str, bool | int]:
@@ -66,6 +73,8 @@ class Feat4Rules:
             result["skip_forced"] = True
         if self.payment_version == 2 or self.suppress_basic_runes:
             result["suppress_basic_runes"] = bool(self.suppress_basic_runes)
+        if self.allow_banned:
+            result["allow_banned"] = True
         return result
 
     def search_options(self) -> dict[str, bool]:
@@ -82,12 +91,15 @@ class Feat4Rules:
         Returns:
             可用于回放的动作设置，包括使用默认值的字段。
         """
-        return {
+        meta: dict[str, bool | int] = {
             "fold_equivalent_runes": self.fold_equivalent_runes,
             "payment_version": self.payment_version,
             "suppress_basic_runes": bool(self.suppress_basic_runes),
             **self.search_options(),
         }
+        if self.allow_banned:
+            meta["allow_banned"] = True
+        return meta
 
     @classmethod
     def from_replay(cls, record: dict[str, Any]) -> Feat4Rules:
@@ -109,15 +121,20 @@ class Feat4Rules:
             raise ValueError("invalid action_rules in replay")
         if "suppress_basic_runes" not in values and values.get("payment_version") in (0, 1):
             values = {**values, "suppress_basic_runes": False}
-        if values.keys() != cls().metadata().keys() or type(values["suppress_basic_runes"]) is not bool:
+        allow_banned = values.get("allow_banned", False)
+        if type(allow_banned) is not bool:
+            raise ValueError("invalid allow_banned in replay")
+        base_values = {k: v for k, v in values.items() if k != "allow_banned"}
+        if base_values.keys() != cls().metadata().keys() or type(base_values["suppress_basic_runes"]) is not bool:
             raise ValueError("invalid action_rules in replay")
-        if values["unified_fold"] is not values["fold_equivalent_runes"]:
+        if base_values["unified_fold"] is not base_values["fold_equivalent_runes"]:
             raise ValueError("inconsistent unified_fold in replay")
         return cls(
-            values["fold_equivalent_runes"],
-            values["skip_forced"],
-            values["payment_version"],
-            values["suppress_basic_runes"],
+            base_values["fold_equivalent_runes"],
+            base_values["skip_forced"],
+            base_values["payment_version"],
+            base_values["suppress_basic_runes"],
+            allow_banned,
         )
 
     def check_pool(self, pool: Any) -> None:
@@ -134,6 +151,7 @@ class Feat4Rules:
             getattr(pool, "skip_forced", False),
             getattr(pool, "payment_version", 0),
             getattr(pool, "suppress_basic_runes", False),
+            getattr(pool, "allow_banned", False),
         )
         if active != self:
             raise ValueError(f"replay action_rules mismatch: expected {self}, got {active}")
@@ -162,6 +180,11 @@ def add_rule_arguments(cli: argparse.ArgumentParser, *, search: bool = True) -> 
         action=argparse.BooleanOptionalAction,
         default=None,
         help="AI 过滤普通独立横置和回收，V2 默认开启",
+    )
+    cli.add_argument(
+        "--allow-banned",
+        action="store_true",
+        help="允许环境池使用含禁卡构筑（仅限离线全量人类卡组池训练与诊断）",
     )
 
 

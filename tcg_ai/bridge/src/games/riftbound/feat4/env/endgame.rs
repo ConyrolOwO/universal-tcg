@@ -719,6 +719,7 @@ impl EnvPool {
             [0, 0],
             self.use_deck_summary,
             snap.suppress_basic_runes,
+            self.allow_banned,
         )?;
         for (idx, entry) in snap.trace.iter().enumerate() {
             match entry {

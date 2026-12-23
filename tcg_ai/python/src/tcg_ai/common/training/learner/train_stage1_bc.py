@@ -125,11 +125,19 @@ def _discover_shards(data_dir: Path, max_shards: int | None) -> list[Path]:
     return paths
 
 
-def _build_config(tier: str, *, no_thermometer: bool, no_film: bool, card_id_dropout: float) -> V4ModelConfig:
+def _build_config(
+    tier: str,
+    *,
+    no_thermometer: bool,
+    no_film: bool,
+    card_id_dropout: float,
+    value_head_residual_dim: int = 0,
+) -> V4ModelConfig:
     opts = {
         "use_thermometer": not no_thermometer,
         "use_film": not no_film,
         "card_id_dropout": card_id_dropout,
+        "value_head_residual_dim": value_head_residual_dim,
     }
     if tier == "tiny":
         return V4ModelConfig.tiny(**opts)
@@ -202,7 +210,7 @@ def _iter_shard_batches(
 
     if pack_workers <= 1:
         for sub in chunks:
-            yield pack_minibatch_cpu(shard, sub, config)
+            yield pack_minibatch_cpu(shard, sub, config, return_value_valid=True)
         return
 
     q: queue.Queue[Any] = queue.Queue(maxsize=max(2, prefetch))
@@ -213,7 +221,7 @@ def _iter_shard_batches(
             with ThreadPoolExecutor(max_workers=pack_workers) as executor:
                 pending: list[Future] = []
                 for sub in chunks:
-                    pending.append(executor.submit(pack_minibatch_cpu, shard, sub, config))
+                    pending.append(executor.submit(pack_minibatch_cpu, shard, sub, config, return_value_valid=True))
                     if len(pending) >= prefetch:
                         q.put(("ok", pending.pop(0).result()))
                 for fut in pending:
@@ -252,13 +260,13 @@ def _evaluate(
     skip_random_explore: bool = False,
 ) -> dict[str, float]:
     model.eval()
-    sums = torch.zeros(7, dtype=torch.float64, device=device)
+    sums = torch.zeros(8, dtype=torch.float64, device=device)
     seen = 0
     for shard_path in val_shards:
         if max_val_samples > 0 and seen >= max_val_samples:
             break
         shard = load_v4_shard(shard_path, pack_sha256=pack_sha256, card_ids_sha256=card_ids_sha256)
-        for world_cpu, actions_cpu, outcomes_cpu, probs_cpu in _iter_shard_batches(
+        for world_cpu, actions_cpu, outcomes_cpu, probs_cpu, valid_cpu in _iter_shard_batches(
             shard,
             batch_size=batch_size,
             rank=rank,
@@ -275,6 +283,7 @@ def _evaluate(
             actions = move_action_batch(actions_cpu, device, non_blocking=device.type == "cuda")
             outcomes = outcomes_cpu.to(device, non_blocking=device.type == "cuda")
             teacher_probs = probs_cpu.to(device, non_blocking=device.type == "cuda")
+            value_valid = valid_cpu.to(device, non_blocking=device.type == "cuda")
             n = len(outcomes)
             with torch.amp.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16):
                 res = compute_v4_bc_loss_from_actions(
@@ -286,17 +295,20 @@ def _evaluate(
                     label_smoothing=0.0,
                     entropy_coef=0.0,
                     value_weight=1.0,
+                    value_valid=value_valid,
                     z_weight=0.0,
                 )
             m = res.metrics
             nf = m["non_forced_frames"]
+            vv = m.get("value_valid_frames", float(n))
             sums[0] += m["nll"] * n
             sums[1] += m["top1_path_acc"] * n
             sums[2] += m["top1_non_forced_acc"] * nf
-            sums[3] += m["v_pub_brier"] * n
+            sums[3] += m["v_pub_brier"] * vv
             sums[4] += m["mean_step_entropy"] * n
             sums[5] += float(n)
             sums[6] += float(nf)
+            sums[7] += float(vv)
             seen += n * world_size
             if max_val_samples > 0 and seen >= max_val_samples:
                 break
@@ -305,13 +317,15 @@ def _evaluate(
         dist.all_reduce(sums, op=dist.ReduceOp.SUM)
     total = max(float(sums[5].item()), 1.0)
     total_nf = max(float(sums[6].item()), 1.0)
+    total_vv = max(float(sums[7].item()), 1.0)
     return {
         "val_samples": int(sums[5].item()),
         "val_non_forced_samples": int(sums[6].item()),
+        "val_value_valid_samples": int(sums[7].item()),
         "val_nll": float(sums[0].item() / total),
         "val_top1_path": float(sums[1].item() / total),
         "val_top1_non_forced": float(sums[2].item() / total_nf),
-        "val_v_pub_brier": float(sums[3].item() / total),
+        "val_v_pub_brier": float(sums[3].item() / total_vv),
         "val_entropy": float(sums[4].item() / total),
     }
 
@@ -330,6 +344,12 @@ def parse_args() -> argparse.Namespace:
     cli.add_argument("--no-thermometer", action="store_true", help="消融：关闭温度计编码")
     cli.add_argument("--no-film", action="store_true", help="消融：关闭动态 FiLM")
     cli.add_argument("--card-id-dropout", type=float, default=0.1, help="训练期卡牌 ID 嵌入整卡丢弃率")
+    cli.add_argument(
+        "--value-head-residual-dim",
+        type=int,
+        default=0,
+        help="公开价值头规范化宽残差旁路隐层宽度（0 关闭，推荐 128）",
+    )
     cli.add_argument("--max-shards", type=int, help="限制使用的最大分片数（如 108 做 Gate 1 快速对照）")
     cli.add_argument("--val-ratio", type=float, default=0.05, help="按分片留出的验证集比例")
     cli.add_argument("--max-val-samples", type=int, default=65536, help="每次验证最多评估的全局样本数")
@@ -379,6 +399,8 @@ def parse_args() -> argparse.Namespace:
         cli.error("val-ratio must be in [0, 0.5)")
     if not 0.0 < args.value_subsample <= 1.0 or not 0.0 <= args.value_smoothing < 0.5 or args.value_lr_scale <= 0.0:
         cli.error("invalid value-subsample, value-smoothing or value-lr-scale")
+    if args.value_head_residual_dim < 0:
+        cli.error("value-head-residual-dim must be non-negative")
     return args
 
 
@@ -447,6 +469,7 @@ def main() -> None:
             no_thermometer=args.no_thermometer,
             no_film=args.no_film,
             card_id_dropout=args.card_id_dropout,
+            value_head_residual_dim=args.value_head_residual_dim,
         )
         model = V4Model(cfg, table).to(device)
         value_params = [p for name, p in model.named_parameters() if name.startswith("encoder.value_head.")]
@@ -553,7 +576,7 @@ def main() -> None:
                     else:
                         next_fut = None
 
-                    for world_cpu, actions_cpu, outcomes_cpu, probs_cpu in _iter_shard_batches(
+                    for world_cpu, actions_cpu, outcomes_cpu, probs_cpu, valid_cpu in _iter_shard_batches(
                         shard,
                         batch_size=args.batch_size,
                         rank=rank,
@@ -574,11 +597,17 @@ def main() -> None:
                         actions = move_action_batch(actions_cpu, device, non_blocking=device.type == "cuda")
                         outcomes = outcomes_cpu.to(device, non_blocking=device.type == "cuda")
                         teacher_probs = probs_cpu.to(device, non_blocking=device.type == "cuda")
+                        value_valid = valid_cpu.to(device, non_blocking=device.type == "cuda")
+                        has_partial = not bool(value_valid.all())
                         if args.value_subsample < 1.0:
-                            n_batch = len(outcomes)
-                            n_keep = max(1, int(round(n_batch * args.value_subsample)))
-                            value_mask = torch.zeros(n_batch, dtype=torch.bool, device=device)
-                            value_mask[torch.randperm(n_batch, device=device)[:n_keep]] = True
+                            valid_idx = torch.nonzero(value_valid, as_tuple=False).squeeze(-1)
+                            value_mask = torch.zeros(len(outcomes), dtype=torch.bool, device=device)
+                            if len(valid_idx) > 0:
+                                n_keep = max(1, int(round(len(valid_idx) * args.value_subsample)))
+                                perm = torch.randperm(len(valid_idx), device=device)[:n_keep]
+                                value_mask[valid_idx[perm]] = True
+                        elif has_partial:
+                            value_mask = value_valid
                         else:
                             value_mask = None
 
@@ -595,6 +624,7 @@ def main() -> None:
                                 value_weight=args.value_weight,
                                 value_smoothing=args.value_smoothing,
                                 value_mask=value_mask,
+                                value_valid=value_valid if has_partial else None,
                                 z_weight=args.z_weight,
                             )
                         loss_out.loss.backward()

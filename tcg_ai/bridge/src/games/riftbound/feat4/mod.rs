@@ -3,6 +3,7 @@ pub mod belief;
 mod codec;
 pub mod env;
 mod history;
+pub mod human_replay;
 pub mod mcts;
 mod sandbox;
 pub use history::{HistoryView, PublicHistory};
