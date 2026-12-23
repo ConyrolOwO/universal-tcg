@@ -506,6 +506,7 @@ struct DeploymentProfile<'p> {
 #[derive(Clone)]
 pub struct Deployments<'p> {
     pub(crate) prior_wave_four_replay: bool,
+    pub(crate) prior_wave_five_replay: bool,
     pack: &'p ArchivedGamePack,
     zones: Zones,
     legends: LegendResources<'p>,
@@ -568,6 +569,7 @@ impl<'p> Deployments<'p> {
             .collect();
         Ok(Self {
             prior_wave_four_replay: false,
+            prior_wave_five_replay: false,
             pack,
             zones,
             legends: LegendResources::from_archive(pack, zones)?,
@@ -2007,6 +2009,15 @@ impl<'p> Deployments<'p> {
             None
         };
         let scope = deployment_scope(kind, priority);
+        let preview_instructed = !self.prior_wave_five_replay
+            && matches!(
+                quote,
+                ScopedQuote::Instructed {
+                    instruction,
+                    acceleration: DeploymentAcceleration::Declined,
+                    ..
+                } if matches!(instruction.payment, InstructedPayment::AnyPower)
+            );
         let price_box = |mut price: BoxCost, preview_scoped: bool| {
             context.board.adjust_printed_box(world, choice, &mut price);
             context
@@ -2053,11 +2064,24 @@ impl<'p> Deployments<'p> {
             let preview = match (preview_scoped, quote.listing()) {
                 (false, _) => None,
                 (true, Some(quotes)) => quotes.preview(scope, &price, || {
-                    self.preview_scoped_credits(context, priority, actor, scope, &price)
+                    self.preview_scoped_credits(
+                        context,
+                        priority,
+                        actor,
+                        scope,
+                        &price,
+                        preview_instructed,
+                    )
                 })?,
                 (true, None) => {
-                    scratch =
-                        self.preview_scoped_credits(context, priority, actor, scope, &price)?;
+                    scratch = self.preview_scoped_credits(
+                        context,
+                        priority,
+                        actor,
+                        scope,
+                        &price,
+                        preview_instructed,
+                    )?;
                     scratch.as_ref()
                 }
             };
@@ -2088,7 +2112,7 @@ impl<'p> Deployments<'p> {
         };
         let (cost, mut costs, scoped_payment, object_cost) =
             if let Some(objects) = board_object_cost {
-                let preview_scoped = quote.previews_resources();
+                let preview_scoped = quote.previews_resources() || preview_instructed;
                 self.quote_object_price(
                     context,
                     spec.expect("declared object cost"),
@@ -2098,8 +2122,9 @@ impl<'p> Deployments<'p> {
                     |cost| price_box(cost, preview_scoped),
                 )?
             } else {
-                let (cost, costs, scoped) = price_box(cost, quote.previews_resources())?
-                    .ok_or(DeploymentError::Unaffordable)?;
+                let (cost, costs, scoped) =
+                    price_box(cost, quote.previews_resources() || preview_instructed)?
+                        .ok_or(DeploymentError::Unaffordable)?;
                 (cost, costs, scoped, None)
             };
 
@@ -2183,17 +2208,29 @@ impl<'p> Deployments<'p> {
         actor: SeatId,
         scope: SpendContext,
         cost: &BoxCost,
+        instructed_payment: bool,
     ) -> Result<Option<ResourcePools>, DeploymentError> {
         let (needs_energy, needs_power) = scoped_credit_needs(cost);
         if !needs_energy && !needs_power {
             return Ok(None);
         }
-        let mut actions =
+        let mut actions = if instructed_payment {
             self.legends
-                .options(context.world, priority, actor, context.board, Some(scope))?;
+                .payment_options(context.world, actor, context.board, Some(scope))?
+        } else {
+            self.legends
+                .options(context.world, priority, actor, context.board, Some(scope))?
+        };
         actions.retain(|&action| {
-            self.legends
-                .useful(context.world, action, needs_energy, needs_power)
+            (!instructed_payment
+                || action.banish.is_none()
+                    && matches!(
+                        action.value(),
+                        crate::legend_resources::ActivationCredit::Fixed(_)
+                    ))
+                && self
+                    .legends
+                    .useful(context.world, action, needs_energy, needs_power)
         });
         Ok(self
             .legends

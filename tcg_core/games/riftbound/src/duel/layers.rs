@@ -619,6 +619,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .layer_sequence
             .checked_add(1)
             .ok_or(VmError::Malformed("timestamp exhausted"))?;
+        let was_unit = self.is_unit(target);
         let becomes_unit = matches!(
             modifier,
             VmModifier::AddType(kind) if pack_symbol(self.pack, "card_type", "unit") == Some(kind)
@@ -661,6 +662,17 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             self.equipment_copies.forget_gear(target);
             self.facts.attached_this_turn.remove(&target);
             self.refresh_witness_layers()?;
+        }
+        // FAQ 66/91, CR 319.7, CR 466.1. A battlefield gear that becomes a unit
+        // establishes unit presence there and contests an open/enemy battlefield.
+        if becomes_unit
+            && !was_unit
+            && !self.rules.prior_wave_five_replay
+            && let Some(site) = self.entity_zone(target)
+            && self.zones().is_battlefield(self.world(), site)
+            && let Some(controller) = self.controller(target)
+        {
+            self.queue_move_contest(controller, site);
         }
         self.board_resolution.affects_lethality(self.turn.active());
         Ok(applied(1, None))

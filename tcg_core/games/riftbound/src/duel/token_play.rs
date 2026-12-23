@@ -1111,6 +1111,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             }
         }
         self.observe_showdown_move(entry.from, entry.destination)?;
+        if !self.rules.prior_wave_five_replay {
+            self.refresh_witness_layers()?;
+        }
         if entry.kind == DeploymentKind::Unit {
             self.queue_move_contest(entry.actor, entry.destination);
         }

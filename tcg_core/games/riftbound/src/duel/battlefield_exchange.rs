@@ -565,16 +565,37 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         use tcg_ir::{static_spec::read_static_spec, vm::VmModifier};
         use tcg_pack::{ArchivedSlotKind, ArchivedSlotStatus};
 
-        if !self.battlefield_exchange.has_exchanged() {
+        if self.rules.prior_wave_five_replay && !self.battlefield_exchange.has_exchanged() {
             return Ok(Vec::new());
         }
         let board = self.view();
         let mut rules = Vec::new();
-        for source in self.entry.battlefields {
-            let slot_range = &self.pack.cards[source.definition.0 as usize].slots;
+        let sources: Vec<(CardDefId, EntityRef, ZoneId)> = if self.rules.prior_wave_five_replay {
+            self.entry
+                .battlefields
+                .into_iter()
+                .map(|source| (source.definition, source.card, source.site))
+                .collect()
+        } else {
+            self.zone_members(self.zones().battlefield_cards)
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|card| {
+                    let definition = board.card_definition(card)?;
+                    let site = tcg_ir::eval::ExprHost::associated_zone(
+                        &board,
+                        self.rules.site_relation,
+                        card,
+                    )?;
+                    Some((definition, card, site))
+                })
+                .collect()
+        };
+        for (definition, card, site) in sources {
+            let slot_range = &self.pack.cards[definition.0 as usize].slots;
             let start = slot_range.start.to_native();
             let end = start + slot_range.len.to_native();
-            let targets = self.zone_members(source.site).unwrap_or_default();
+            let targets = self.zone_members(site).unwrap_or_default();
             for slot in start..end {
                 let entry = &self.pack.bytecode.slots[slot as usize];
                 if !matches!(entry.kind, ArchivedSlotKind::StaticAbility)
@@ -582,13 +603,13 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 {
                     continue;
                 }
-                let spec = read_static_spec(self.pack, source.definition, slot)?;
+                let spec = read_static_spec(self.pack, definition, slot)?;
                 if spec.layer.name != "add_might" {
                     continue;
                 }
-                let actor = self.controller(source.card).unwrap_or(self.turn.active());
+                let actor = self.controller(card).unwrap_or(self.turn.active());
                 for &target in &targets {
-                    for modifier in spec.modifiers_for_actor(&board, source.card, target, actor)? {
+                    for modifier in spec.modifiers_for_actor(&board, card, target, actor)? {
                         let VmModifier::AddStat { stat, amount } = modifier else {
                             return Err(
                                 VmError::Malformed("unhandled battlefield stat modifier").into()
@@ -597,7 +618,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                         rules.push(LayerRule {
                             layer: u8::try_from(spec.layer.id)?,
                             timestamp: 0,
-                            source: Some(source.card),
+                            source: Some(card),
                             duration: LayerDuration::Ongoing,
                             predicate: LayerPredicate::Entity(target),
                             operation: LayerOp::AddStat {
