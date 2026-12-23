@@ -256,6 +256,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     return Ok(applied(0, None));
                 }
                 self.spend_unit_buff(target)?;
+                self.board_resolution.affects_lethality(actor);
                 return Ok(applied(1, None));
             }
             self.facts.set_counter(target, counter, amount);

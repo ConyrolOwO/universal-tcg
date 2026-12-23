@@ -4,8 +4,7 @@ use tcg_core::{SeatId, random::RngSource};
 
 use crate::{
     combat::{
-        AssignmentAnswer, AssignmentRequest, AssignmentRules, Combat, CombatError, CombatProgress,
-        CombatUnit,
+        AssignmentAnswer, AssignmentRequest, Combat, CombatError, CombatProgress, CombatUnit,
     },
     combat_apply::{CombatInput, CombatReceipt, OrdinaryCombat},
     movement::ShowdownStart,
@@ -60,7 +59,7 @@ impl ShowdownFlow {
         }
         duel.require_no_pending_triggers()?;
 
-        let rules = AssignmentRules::default();
+        let rules = duel.combat_assignment_rules();
 
         if matches!(self.stage, Stage::Start) {
             let current = priority.showdown().ok_or(MatchError::Window(window))?;

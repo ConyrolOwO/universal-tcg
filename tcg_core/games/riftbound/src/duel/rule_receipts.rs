@@ -57,6 +57,8 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             }),
             _ => false,
         });
+        let is_spell = declared.is_some_and(|entry| matches!(entry.payload, Item::Spell(_)));
+        let spell_target_kind = self.event_kind("spell_target_declared");
         for object in targets {
             let Some(controller) = self.controller(object) else {
                 continue;
@@ -88,6 +90,14 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             }
             event.payload.subject = Some(TriggerSubject { object, controller });
             self.capture_event(&event, |_, _| 0)?;
+            if is_spell && let Some(spell_kind) = spell_target_kind {
+                let spell_event = Event {
+                    kind: spell_kind,
+                    intent_kind: IntentKind(spell_kind.0),
+                    ..event
+                };
+                self.capture_event(&spell_event, |_, _| 0)?;
+            }
         }
         Ok(())
     }

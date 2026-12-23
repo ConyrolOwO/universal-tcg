@@ -171,7 +171,10 @@ pub struct BoardFacts {
     pub(crate) next_unit_accelerate: [bool; 2],
     pub(crate) next_spell_damage: [u32; 2],
     pub(crate) spell_damage: BTreeMap<EntityRef, u32>,
+    pub(crate) spell_damage_counts: BTreeMap<tcg_core::EntityId, u32>,
     pub(crate) gear_waivers: [Vec<u32>; 2],
+    pub(crate) spell_waivers: [Vec<u32>; 2],
+    pub(crate) used_token_duplicators: BTreeSet<EntityRef>,
     pub(crate) repeat_election: Option<RepeatElection>,
     pub(crate) instructed_spell: Option<crate::spells::InstructedSpellPermission>,
     pub(crate) temporary_flow: BTreeSet<(SeatId, EntityRef)>,
@@ -493,6 +496,10 @@ pub(crate) struct BoardCatalog<'p> {
     movement_charges: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
     moves_this_turn: Option<u32>,
     shield_value: Option<u32>,
+    assault_value: Option<u32>,
+    deflect_value: Option<u32>,
+    hunt_value: Option<u32>,
+    spell_damage_count_this_turn: Option<u32>,
     self_stats: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
     unit_stats: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
     unit_keywords: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
@@ -524,6 +531,7 @@ pub(crate) struct BoardCatalog<'p> {
     flow_keyword: Option<u32>,
     in_showdown: Option<u32>,
     optional_cost_rebate: Option<u32>,
+    repeat_energy_rebate: Option<u32>,
     empower_cost_rebate: Option<u32>,
     battlefield_cards_kind: Option<u32>,
     battlefield_kind: Option<u32>,
@@ -705,6 +713,14 @@ impl<'p> BoardCatalog<'p> {
             movement_charges,
             moves_this_turn: crate::pack_symbol(pack, "counter", "moves_this_turn"),
             shield_value: crate::pack_symbol(pack, "counter", "shield_value"),
+            assault_value: crate::pack_symbol(pack, "counter", "assault_value"),
+            deflect_value: crate::pack_symbol(pack, "counter", "deflect_value"),
+            hunt_value: crate::pack_symbol(pack, "counter", "hunt_value"),
+            spell_damage_count_this_turn: crate::pack_symbol(
+                pack,
+                "counter",
+                "spell_damage_count_this_turn",
+            ),
             self_stats,
             unit_stats,
             unit_keywords,
@@ -747,6 +763,7 @@ impl<'p> BoardCatalog<'p> {
             flow_keyword: crate::pack_symbol(pack, "keyword", "Flow"),
             in_showdown: crate::pack_symbol(pack, "counter", "in_showdown"),
             optional_cost_rebate: crate::pack_symbol(pack, "trait", "optional_cost_rebate"),
+            repeat_energy_rebate: crate::pack_symbol(pack, "trait", "repeat_energy_rebate"),
             empower_cost_rebate: crate::pack_symbol(pack, "trait", "empower_cost_rebate"),
             battlefield_cards_kind: crate::pack_symbol(pack, "zone", "battlefields"),
             battlefield_kind,
@@ -968,6 +985,10 @@ impl SpellState for SpellBoard<'_, '_> {
         self.view(world).optional_cost_rebates(actor)
     }
 
+    fn repeat_energy_rebates(&self, world: &WorldState, actor: SeatId) -> u32 {
+        self.view(world).repeat_energy_rebates(actor)
+    }
+
     fn expressions<'a>(&'a self, world: &'a WorldState) -> impl ExprHost + 'a {
         self.view(world)
     }
@@ -1067,6 +1088,9 @@ impl SpellState for SpellBoard<'_, '_> {
     ) {
         if let Some(permission) = self.instructed_spell(actor, source) {
             cost.energy = cost.energy.saturating_sub(permission.energy_reduction);
+        }
+        for &waiver in &self.services.facts.spell_waivers[usize::from(actor.index())] {
+            cost.energy = cost.energy.saturating_sub(waiver);
         }
         self.services.facts.adjust_next_card_box(actor, cost);
         if self
@@ -1243,7 +1267,7 @@ impl<'p> BoardView<'_, 'p> {
                 {
                     result.push(RepeatFee {
                         count: 1,
-                        energy: *energy,
+                        energy: energy.saturating_sub(self.repeat_energy_rebates(actor)),
                         domain,
                         power: *power,
                     });
@@ -1296,6 +1320,60 @@ impl<'p> BoardView<'_, 'p> {
                 .is_ok_and(|modifiers| modifiers.into_iter().any(|modifier| matches!(modifier, VmModifier::AddTrait(id) if id == rebate))))
                 .count() as u32
         }).sum()
+    }
+
+    pub(crate) fn repeat_energy_rebates(&self, actor: SeatId) -> u32 {
+        let catalog = &self.model.catalog;
+        let Some(rebate) = catalog.repeat_energy_rebate else {
+            return 0;
+        };
+        if catalog.optional_cost_rules.is_empty() {
+            return 0;
+        }
+        self.world
+            .entities()
+            .filter_map(|(entity, state)| {
+                let rules = catalog.optional_cost_rules.get(&state.definition)?;
+                let source = EntityRef {
+                    entity,
+                    incarnation: state.incarnation,
+                };
+                (self.controller(source) == Some(actor)).then_some((source, rules))
+            })
+            .map(|(source, rules)| {
+                rules
+                    .iter()
+                    .filter(|rule| {
+                        rule.modifiers_for_actor(self, source, source, actor)
+                            .is_ok_and(|modifiers| {
+                                modifiers
+                                    .into_iter()
+                                    .any(|modifier| matches!(modifier, VmModifier::AddTrait(id) if id == rebate))
+                            })
+                    })
+                    .count() as u32
+            })
+            .sum()
+    }
+
+    pub(crate) fn single_phase_channel(&self, actor: SeatId) -> bool {
+        let catalog = &self.model.catalog;
+        let Some(id) = crate::pack_symbol(catalog.pack, "trait", "single_phase_channel") else {
+            return false;
+        };
+        self.public_permanents()
+            .filter_map(|source| {
+                Some((
+                    source,
+                    catalog.resource_rules.get(&self.card_definition(source)?)?,
+                ))
+            })
+            .any(|(source, rules)| {
+                rules.iter().any(|rule| {
+                    rule.modifiers_for_actor(self, source, source, actor)
+                        .is_ok_and(|changes| changes.contains(&VmModifier::AddTrait(id)))
+                })
+            })
     }
 
     pub(crate) fn world(&self) -> &WorldState {
@@ -2131,6 +2209,56 @@ impl ExprHost for BoardView<'_, '_> {
                 .printed_amount(self.card_definition(entity)?, keyword)?;
             let amount = printed.checked_add(self.extra_keyword_amount(entity, keyword)?)?;
             return i32::try_from(amount).ok();
+        }
+        if self.model.catalog.assault_value == Some(counter) {
+            let keyword = crate::pack_symbol(self.model.catalog.pack, "keyword", "Assault")?;
+            let printed = self
+                .model
+                .catalog
+                .combat
+                .printed_amount(self.card_definition(entity)?, keyword)?;
+            let amount = printed.checked_add(self.extra_keyword_amount(entity, keyword)?)?;
+            return i32::try_from(amount).ok();
+        }
+        if self.model.catalog.hunt_value == Some(counter) {
+            let keyword = crate::pack_symbol(self.model.catalog.pack, "keyword", "Hunt")?;
+            let printed = self
+                .model
+                .catalog
+                .combat
+                .printed_amount(self.card_definition(entity)?, keyword)?;
+            let amount = printed.checked_add(self.extra_keyword_amount(entity, keyword)?)?;
+            return i32::try_from(amount).ok();
+        }
+        if self.model.catalog.deflect_value == Some(counter) {
+            let keyword = crate::pack_symbol(self.model.catalog.pack, "keyword", "Deflect")?;
+            let total = self.effective_deflect(entity, keyword).or_else(|| {
+                let actual = self.model.derived(self.world, entity)?;
+                actual
+                    .keywords
+                    .contains(u8::try_from(keyword).ok()?)
+                    .then(|| {
+                        let def = self
+                            .model
+                            .catalog
+                            .pack
+                            .cards
+                            .get(actual.definition.0 as usize)?;
+                        crate::spells::printed_deflect(self.model.catalog.pack, def)
+                    })
+                    .flatten()
+            });
+            return Some(i32::from(total.unwrap_or(0)));
+        }
+        if self.model.catalog.spell_damage_count_this_turn == Some(counter) {
+            let count = self
+                .services
+                .facts
+                .spell_damage_counts
+                .get(&entity.entity)
+                .copied()
+                .unwrap_or(0);
+            return Some(i32::try_from(count).unwrap_or(i32::MAX));
         }
         if self.link_snapshot == Some(entity)
             && self.model.catalog.combat.in_combat == Some(counter)

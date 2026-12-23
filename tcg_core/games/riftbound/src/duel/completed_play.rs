@@ -111,7 +111,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         // receipt still describes the original zone at finalization.
         let from = spell.finalized_by;
         let origin = match spell.origin() {
-            SpellOrigin::Hand => zones.owned(from, SeatZone::Hand),
+            SpellOrigin::Hand | SpellOrigin::InstructedHand => zones.owned(from, SeatZone::Hand),
             SpellOrigin::InstructedBanish | SpellOrigin::Banish => {
                 zones.owned(self.owner(arrived).unwrap_or(from), SeatZone::Banish)
             }

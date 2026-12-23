@@ -38,6 +38,9 @@ impl<'p> Spells<'p> {
 #[derive(Clone)]
 pub(crate) struct InstructedReplay {
     pub(crate) actor: SeatId,
+    pub(crate) owner: SeatId,
+    pub(crate) optional: bool,
+    pub(crate) bonus_per_turn_damage: bool,
     pub(crate) source: EntityRef,
     pub(crate) trash: ZoneId,
     pub(crate) chain: ZoneId,
@@ -54,31 +57,33 @@ impl<'p> Spells<'p> {
         request: OfferPlayRequest,
     ) -> Result<Option<InstructedReplay>, SpellError> {
         let actor = request.player;
+        let Some(source) = context.world.bind_entity(request.origin.source.entity) else {
+            return Ok(None);
+        };
         if !context.board.may_play_spell(actor)
-            || !context
-                .board
-                .permits_name(context.world, actor, request.origin.source)
+            || !context.board.permits_name(context.world, actor, source)
         {
             return Ok(None);
         }
-        let source = request.origin.source;
         let Some(state) = context.world.resolve_entity(source) else {
             return Ok(None);
         };
+        let owner = state.owner;
         let trash = self
             .zones
-            .owned(actor, SeatZone::Trash)
+            .owned(owner, SeatZone::Trash)
             .ok_or(SpellError::InvalidSource)?;
         let chain = self
             .zones
             .owned(actor, SeatZone::Chain)
             .ok_or(SpellError::InvalidSource)?;
-        if request.optional
-            || request.origin.actor != actor
-            || state.owner != actor
-            || state.controller != actor
-            || context.world.locate(source.entity).map(|at| at.zone) != Some(trash)
-        {
+        let view = context.board.expressions(context.world);
+        let valid_actor = if !request.optional {
+            request.origin.actor == actor && owner == actor && state.controller == actor
+        } else {
+            (owner == actor || view.opponent(owner) == Some(actor)) && state.controller == owner
+        };
+        if !valid_actor || context.world.locate(source.entity).map(|at| at.zone) != Some(trash) {
             return Ok(None);
         }
 
@@ -93,15 +98,17 @@ impl<'p> Spells<'p> {
         ) else {
             return Err(unsupported());
         };
+        let bonus_per_turn_damage = grant
+            .id
+            .is_some_and(|id| id.value == "bonus_per_turn_damage");
         if origin.id != u32::from(self.trash_kind)
             || grant.condition.is_some()
-            || grant.id.is_some()
+            || (grant.id.is_some() && !bonus_per_turn_damage)
             || !matches!(grant.timing, TimingRef::Immediate)
             || !matches!(grant.duration, GrantDurationRef::Static)
         {
             return Err(unsupported());
         }
-        let view = context.board.expressions(context.world);
         let eval = EvalContext {
             program,
             pack: self.pack,
@@ -109,11 +116,15 @@ impl<'p> Spells<'p> {
             registers: &Bindings::new(),
             inputs: &Bindings::new(),
             targets: &TargetBindings::new(),
-            actor,
+            actor: request.origin.actor,
             source,
         };
-        let filter_node = program.node(filter.index).map_err(VmError::from)?;
-        if filter_node.tag.to_native() != symbol_tag("entity")
+        let filter_tag = program
+            .node(filter.index)
+            .map_err(VmError::from)?
+            .tag
+            .to_native();
+        if (filter_tag != symbol_tag("entity") && filter_tag != symbol_tag("same_allocation"))
             || !eval.filter(filter.index, source).map_err(VmError::from)?
         {
             return Err(unsupported());
@@ -121,7 +132,7 @@ impl<'p> Spells<'p> {
         let destination = eval.zone(exit.index).map_err(VmError::from)?;
         let exit = if destination == trash {
             SpellExit::Resolution(trash)
-        } else if self.zones.owned(actor, SeatZone::Banish) == Some(destination) {
+        } else if self.zones.owned(owner, SeatZone::Banish) == Some(destination) {
             SpellExit::LeavesChain(destination)
         } else {
             return Err(unsupported());
@@ -162,6 +173,9 @@ impl<'p> Spells<'p> {
             .adjust_printed_box(context.world, actor, source, &mut cost);
         Ok(Some(InstructedReplay {
             actor,
+            owner,
+            optional: request.optional,
+            bonus_per_turn_damage,
             source,
             trash,
             chain,
@@ -342,7 +356,7 @@ fn live_staged(world: &WorldState, staged: &InstructedReplay) -> Result<StagedSo
         .locate(staged.source.entity)
         .ok_or(SpellError::InvalidSource)?;
     if physical.definition != staged.definition
-        || physical.owner != staged.actor
+        || physical.owner != staged.owner
         || physical.controller != staged.actor
         || at.zone != staged.chain
     {

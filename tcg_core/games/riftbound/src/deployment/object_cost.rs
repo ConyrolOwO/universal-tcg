@@ -297,6 +297,12 @@ impl PendingDeploymentDestroy {
     pub const fn target(&self) -> EntityRef {
         self.prepared.target
     }
+
+    pub(crate) fn targets(&self) -> Vec<EntityRef> {
+        std::iter::once(self.prepared.target)
+            .chain(self.prepared.additional.iter().copied())
+            .collect()
+    }
 }
 
 pub(super) struct PaidObject {
@@ -596,18 +602,21 @@ impl Deployments<'_> {
         if !matches!(prepared.action, BoardObjectAction::Destroy { .. }) {
             return Err(DeploymentError::InvalidObjectPayment);
         }
-        let completed = match (&deaths.original.departures[..], &deaths.replacements[..]) {
-            ([exit], []) => {
-                exit.draft.cause == DepartureKind::Destroy
-                    && exit.draft.actor == choice.actor
-                    && exit.draft.before.lki.entity == target
-                    && exit.draft.before.controller() == choice.actor
-            }
-            ([], [replaced]) => {
-                replaced.choice.target == target && replaced.before.controller() == choice.actor
-            }
-            _ => false,
-        };
+        let expected = std::iter::once(target)
+            .chain(prepared.additional.iter().copied())
+            .collect::<Vec<_>>();
+        let completed = deaths.original.departures.len() + deaths.replacements.len()
+            == expected.len()
+            && expected.iter().all(|&victim| {
+                deaths.original.departures.iter().any(|exit| {
+                    exit.draft.cause == DepartureKind::Destroy
+                        && exit.draft.actor == choice.actor
+                        && exit.draft.before.lki.entity == victim
+                        && exit.draft.before.controller() == choice.actor
+                }) || deaths.replacements.iter().any(|replaced| {
+                    replaced.choice.target == victim && replaced.before.controller() == choice.actor
+                })
+            });
         if !completed {
             return Err(DeploymentError::InvalidObjectPayment);
         }
@@ -716,7 +725,7 @@ impl Deployments<'_> {
             && !matches!(
                 (action, count, bind),
                 (
-                    ObjectCostActionRef::RemoveCounter { .. },
+                    ObjectCostActionRef::RemoveCounter { .. } | ObjectCostActionRef::Destroy,
                     [0, u16::MAX],
                     Some(_)
                 )
@@ -861,10 +870,24 @@ impl Deployments<'_> {
                 printed.clone(),
             )
         };
-        if matches!(
-            objects.targets.first(),
-            Some((_, BoardObjectAction::RemoveCounter { .. }))
-        ) {
+        let unbounded_set = spec.additional_cost.as_ref().is_some_and(|cost| {
+            matches!(
+                cost.stages.as_slice(),
+                [stage] if matches!(
+                    stage.payments.as_slice(),
+                    [PaymentRef::Object { count: [0, u16::MAX], .. }]
+                )
+            )
+        });
+        if unbounded_set
+            && matches!(
+                objects.targets.first(),
+                Some((
+                    _,
+                    BoardObjectAction::RemoveCounter { .. } | BoardObjectAction::Destroy { .. }
+                ))
+            )
+        {
             let bind = objects.bind.ok_or(DeploymentError::InvalidObjectPayment)?;
             let mut donors = Vec::new();
             let discover = matches!(objects.election, ObjectElection::Discover);

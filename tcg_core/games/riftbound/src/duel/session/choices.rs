@@ -520,6 +520,10 @@ fn submit_bound<R: RngSource + Clone>(
         PriorityPrompt::TriggerFee { .. } => {
             duel.submit_trigger_fee(actor, single()?).map(|_| None)
         }
+        PriorityPrompt::TriggerObjectFee { .. } if matches!(schema, ChoiceSchema::Set { .. }) => {
+            duel.submit_trigger_object_fees(actor, request, options)
+                .map(|_| None)
+        }
         PriorityPrompt::TriggerObjectFee { .. } => duel
             .submit_trigger_object_fee(actor, single()?)
             .map(|_| None),
@@ -553,7 +557,7 @@ fn submit_bound<R: RngSource + Clone>(
         }
         PriorityPrompt::ReadyRunes { .. } => duel.submit_ready_runes(actor, target).map(|_| None),
         PriorityPrompt::InstructedSpellTarget { .. } => duel
-            .submit_instructed_spell_target(actor, single()?)
+            .submit_optional_instructed_spell_target(actor, single()?)
             .map(|_| None),
         PriorityPrompt::LinkedReplay { .. } => {
             duel.submit_linked_replay(actor, single()?).map(|_| None)

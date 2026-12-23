@@ -807,7 +807,8 @@ impl<'p, R: RngSource + Clone> RiftboundSession<'p, R> {
     fn open_trigger(&mut self, actor: SeatId, index: usize) -> Result<Option<SessionProgress>> {
         let before = self.duel.pending_triggers().len();
         let capture = &self.duel.pending_triggers()[index];
-        if !capture.has_declaration() && !capture.optional {
+        if !capture.has_declaration() && !capture.optional && capture.scheduled_selection.is_none()
+        {
             self.place_plain_trigger(actor, index, true)?;
             return Ok(None);
         }
@@ -815,35 +816,37 @@ impl<'p, R: RngSource + Clone> RiftboundSession<'p, R> {
             .has_declaration()
             .then(|| self.duel.rules.triggers.declaration(capture))
             .transpose()?;
-        let chosen = if spec.is_none() && !capture.payment_required {
-            self.duel.open_trigger_targets(actor, index)?
-        } else if spec.is_some_and(|spec| spec.player_target.is_some()) {
-            self.duel.open_opponent_trigger(actor, index)?
-        } else if spec.is_some_and(|spec| spec.zone_target.is_some()) {
-            self.duel.open_zone_trigger(actor, index)?
-        } else if capture.payment_required {
-            self.duel.open_trigger_fee(actor, index)?
-        } else if self.duel.is_token_producer(capture)?
-            || spec.is_some_and(|spec| !spec.targets.is_empty())
-        {
-            self.duel.open_trigger_targets(actor, index)?
-        } else if let Some(prompt) = self.duel.open_exchange_trigger(actor, index)? {
-            Some(prompt)
-        } else if !self.duel.pending_triggers()[index].optional {
-            self.place_plain_trigger(actor, index, true)?;
-            None
-        } else {
-            let actions = [ACCEPT_TRIGGER, DECLINE_TRIGGER]
-                .map(|kind| self.trigger_action(actor, index, kind));
-            self.project(actor, ChoiceSchema::Option, &actions)?;
-            return self
-                .publish(
-                    actor,
-                    SessionPhase::TriggerOptional,
-                    Decision::TriggerOptional(index),
-                )
-                .map(Some);
-        };
+        let chosen =
+            if spec.is_none() && !capture.payment_required && capture.scheduled_selection.is_some()
+            {
+                self.duel.open_trigger_targets(actor, index)?
+            } else if spec.is_some_and(|spec| spec.player_target.is_some()) {
+                self.duel.open_opponent_trigger(actor, index)?
+            } else if spec.is_some_and(|spec| spec.zone_target.is_some()) {
+                self.duel.open_zone_trigger(actor, index)?
+            } else if capture.payment_required {
+                self.duel.open_trigger_fee(actor, index)?
+            } else if self.duel.is_token_producer(capture)?
+                || spec.is_some_and(|spec| !spec.targets.is_empty())
+            {
+                self.duel.open_trigger_targets(actor, index)?
+            } else if let Some(prompt) = self.duel.open_exchange_trigger(actor, index)? {
+                Some(prompt)
+            } else if !self.duel.pending_triggers()[index].optional {
+                self.place_plain_trigger(actor, index, true)?;
+                None
+            } else {
+                let actions = [ACCEPT_TRIGGER, DECLINE_TRIGGER]
+                    .map(|kind| self.trigger_action(actor, index, kind));
+                self.project(actor, ChoiceSchema::Option, &actions)?;
+                return self
+                    .publish(
+                        actor,
+                        SessionPhase::TriggerOptional,
+                        Decision::TriggerOptional(index),
+                    )
+                    .map(Some);
+            };
         if let Some(prompt) = chosen
             && let Some(opened) = self.publish_native(prompt)?
         {

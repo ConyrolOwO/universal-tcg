@@ -72,6 +72,19 @@ impl PaidCardDestroy {
             }
         }
     }
+
+    fn source_and_targets(&self) -> (SeatId, EntityRef, Vec<EntityRef>) {
+        match self {
+            Self::Deployment(paid) => {
+                let choice = paid.choice();
+                (choice.actor, choice.source, paid.targets())
+            }
+            _ => {
+                let (actor, source, target) = self.source_and_target();
+                (actor, source, vec![target])
+            }
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -92,6 +105,7 @@ pub(super) struct Resolution {
     // CR 429.5.c: damage must belong to the resolution immediately
     // preceding cleanup, not merely to an earlier effect this turn.
     spell_damage: Vec<(EntityRef, EventCause)>,
+    effect_damage: Vec<(EntityRef, EventCause)>,
     combat_choice: Option<Box<CombatChoice>>,
 }
 
@@ -459,12 +473,12 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         paid: PaidCardDestroy,
         pools_before: ResourcePools,
     ) -> Result<PrioritySubmission> {
-        let (actor, source, target) = paid.source_and_target();
+        let (actor, source, targets) = paid.source_and_targets();
         let next = self
             .begin_deaths(DeathBatch::Destroy {
                 actor,
                 source: Some(source),
-                cards: &[target],
+                cards: &targets,
             })
             .inspect_err(|_| self.resources = pools_before)?;
         self.invalidate_priority_ballot();
@@ -537,13 +551,13 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         &mut self,
         index: usize,
         prepared: PreparedTrigger,
-        target: EntityRef,
+        targets: &[EntityRef],
     ) -> Result<TriggerTargetSubmission> {
         let origin = prepared.capture.origin;
         let deaths = self.begin_deaths(DeathBatch::Destroy {
             actor: origin.actor,
             source: Some(origin.source),
-            cards: &[target],
+            cards: targets,
         })?;
         self.replace_priority_projection(ProjectedChoice::None);
         self.continue_trigger_cost_death(PaidTriggerDestroy { index, prepared }, deaths)
@@ -732,6 +746,15 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         self.damage_effects
             .shields
             .retain(|shield| shield.has_remaining());
+        if receipt.marks.iter().any(|mark| mark.placed > 0)
+            && let Some(cause) = self.spell_kill_cause()
+        {
+            *self
+                .facts
+                .spell_damage_counts
+                .entry(cause.source.entity)
+                .or_default() += 1;
+        }
         for mark in &receipt.marks {
             if mark.placed > 0 {
                 if let Some(cause) = self.spell_kill_cause()
@@ -739,6 +762,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 {
                     self.board_resolution
                         .spell_damage
+                        .push((mark.draft.target.lki.entity, cause));
+                }
+                if let Some(cause) = self.current_event_cause() {
+                    self.board_resolution
+                        .effect_damage
                         .push((mark.draft.target.lki.entity, cause));
                 }
                 self.observe_causal_answer(
@@ -863,6 +891,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     if receipt.original.departures.is_empty() && receipt.replacements.is_empty() {
                         self.board_resolution.needs_sweep = None;
                         self.board_resolution.spell_damage.clear();
+                        self.board_resolution.effect_damage.clear();
                         self.causal.sweep_cause = None;
                         return Ok(true);
                     }
@@ -1073,15 +1102,32 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             // A death belongs to the last controller, while a deliberate kill
             // belongs to the player resolving the instruction (including a
             // delayed ability). Do not credit state-based lethal cleanup.
-            if event.payload.draft.cause == crate::battlefield_effects::DepartureKind::Destroy
-                && event.payload.draft.kind == crate::battlefield_effects::PermanentKind::Unit
+            let kill_credit =
+                if event.payload.draft.kind == crate::battlefield_effects::PermanentKind::Unit {
+                    match event.payload.draft.cause {
+                        crate::battlefield_effects::DepartureKind::Destroy => {
+                            Some((event.payload.draft.actor, effect_cause))
+                        }
+                        crate::battlefield_effects::DepartureKind::LethalDamage => self
+                            .board_resolution
+                            .effect_damage
+                            .iter()
+                            .rev()
+                            .find(|(object, _)| *object == before.lki.entity)
+                            .map(|(_, cause)| (cause.actor, Some(*cause))),
+                        crate::battlefield_effects::DepartureKind::Return => None,
+                    }
+                } else {
+                    None
+                };
+            if let Some((killer, kill_cause)) = kill_credit
                 && let Some(kind) = self.event_kind("unit_killed")
             {
                 let killed = Event {
                     kind,
                     intent_kind: IntentKind(kind.0),
-                    actor: Some(event.payload.draft.actor),
-                    cause: effect_cause,
+                    actor: Some(killer),
+                    cause: kill_cause,
                     ..captured
                 };
                 let pending_start = self.pending_triggers.len();

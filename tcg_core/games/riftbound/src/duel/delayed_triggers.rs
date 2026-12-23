@@ -101,7 +101,12 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         // A departure has already advanced the object's incarnation. Compare the
         // saved binding to the event snapshot, never to a later copy on the board.
         let live = self.view();
-        let host = crate::triggers::SnapshotView::for_event(&live, event, casualty);
+        let host = crate::triggers::SnapshotView::for_event(
+            &live,
+            event,
+            casualty,
+            pack_symbol(self.pack, "counter", "buff"),
+        );
         let captured = queue.observe_with_captures(
             event,
             event.payload.subject.map(|subject| subject.object),
@@ -209,7 +214,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     }
 }
 
-fn delayed_selection_bind(pack: &ArchivedGamePack, slot: u32) -> Option<u32> {
+pub(super) fn delayed_selection_bind(pack: &ArchivedGamePack, slot: u32) -> Option<u32> {
     use tcg_ir::ArchivedCellValue;
     use tcg_pack::{Opcode, symbol_tag};
     let program = RuleProgram::new(pack, slot).ok()?;

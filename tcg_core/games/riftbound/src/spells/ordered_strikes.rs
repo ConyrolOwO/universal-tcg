@@ -823,6 +823,9 @@ impl<'p> Spells<'p> {
                     .ok_or(SpellError::Unaffordable)?;
             }
         }
+        original.energy = original
+            .energy
+            .saturating_sub(context.board.repeat_energy_rebates(context.world, actor));
         let reducers = context.board.optional_cost_rebates(context.world, actor);
         let spending = SpendContext::from_priority(SpendPurpose::Spell, priority);
         let mut possible = Vec::new();

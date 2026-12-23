@@ -60,12 +60,6 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             ));
         };
         if request.schedule == TriggerSchedule::Reflexive {
-            // A grant stages a real permanent on the chain. The reflexive
-            // ability exists only if this exact child finishes entering.
-            let child = self
-                .instructed_units
-                .staged_source()
-                .ok_or(VmError::InvalidChoice)?;
             let entry = self
                 .turn
                 .priority()
@@ -83,7 +77,6 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             };
             if request.origin.source != donor
                 || request.origin.chain_item != Some(id.get())
-                || !matches!(request.captures.as_slice(),[tcg_ir::vm::VmValue::EntitySet(set)] if set.as_slice()==[child])
                 || !matches!(
                     RuleProgram::new(self.pack, request.body_slot)?.slot().kind,
                     ArchivedSlotKind::Subroutine
@@ -91,9 +84,76 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             {
                 return Err(VmError::InvalidChoice);
             }
-            self.reflexive_play
-                .after_entry
-                .push((child, definition, request));
+            if let Some(child) = self
+                .instructed_units
+                .staged_source()
+                .or_else(|| self.instructed_units.last_pending_source(id))
+            {
+                // A grant stages a real permanent on the chain (or pending from
+                // banish). The reflexive ability exists only if this exact child
+                // finishes entering.
+                if !matches!(request.captures.as_slice(), [tcg_ir::vm::VmValue::EntitySet(set)] if set.as_slice() == [child])
+                {
+                    return Err(VmError::InvalidChoice);
+                }
+                self.reflexive_play
+                    .after_entry
+                    .push((child, definition, request));
+                return Ok(());
+            }
+            if !request.captures.is_empty() {
+                return Err(VmError::InvalidChoice);
+            }
+            let mut capture = CapturedTrigger::from_reflexive(
+                donor,
+                definition,
+                tcg_ir::schedule::ReadyTrigger {
+                    origin: request.origin,
+                    body_slot: request.body_slot,
+                    captures: Vec::new(),
+                    optional: false,
+                    optional_fee: None,
+                },
+            );
+            if let Some(bind) =
+                super::delayed_triggers::delayed_selection_bind(self.pack, capture.slot)
+            {
+                let mut vm = Vm::new(
+                    self.pack,
+                    capture.donor_definition,
+                    capture.slot,
+                    capture.origin,
+                    tcg_ir::vm::TargetBindings::new(),
+                    capture.captures.clone(),
+                )?;
+                let Progress::NeedChoice(ballot) = vm.step(self)? else {
+                    return Err(VmError::InvalidChoice);
+                };
+                let (candidates, min, max) = match ballot.request.kind {
+                    tcg_ir::vm::ChoiceKind::Entity {
+                        candidates,
+                        visibility: tcg_ir::vm::SelectionVisibility::Public,
+                    } => (candidates, 1, 1),
+                    tcg_ir::vm::ChoiceKind::Entities {
+                        candidates,
+                        min,
+                        max,
+                        visibility: tcg_ir::vm::SelectionVisibility::Public,
+                    } if max >= 1 => (candidates, min, max),
+                    _ => return Err(VmError::InvalidChoice),
+                };
+                if candidates.len() < usize::from(min) || candidates.is_empty() {
+                    return Ok(());
+                }
+                capture.optional = min == 0;
+                capture.scheduled_selection = Some(Box::new(crate::triggers::TriggerTargetOffer {
+                    bind,
+                    count: [min, max],
+                    candidates,
+                    group_constraint: None,
+                }));
+            }
+            self.pending_triggers.push(capture);
             return Ok(());
         }
         let Some(crate::priority::ChainEntry {
@@ -126,6 +186,14 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         }
         self.reflexive_play.queue.register(request);
         Ok(())
+    }
+
+    pub(super) fn rebind_after_entry_source(&mut self, old: EntityRef, current: EntityRef) {
+        for (child, _, _) in &mut self.reflexive_play.after_entry {
+            if *child == old {
+                *child = current;
+            }
+        }
     }
 
     pub(super) fn finish_instructed_trigger(&mut self, staged: EntityRef, entered: EntityRef) {
@@ -194,7 +262,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 if (prepared.capture.is_reflexive() || self.event_kind("completed_play") == Some(prepared.capture.event))
                     && prepared.capture.slot == request.grant.slot
                     && prepared.capture.origin.source == request.origin.source
-                    && entry.controller == request.player)
+                    && (entry.controller == request.player || entry.controller == request.origin.actor))
         });
         if !valid
             || request.origin.chain_item != Some(parent.get())
@@ -226,7 +294,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         {
             return Ok(applied(0, None));
         }
-        move_replayed(context.world, staged.source, staged.chain)?;
+        move_replayed(context.world, staged.source, staged.chain, staged.actor)?;
         staged.source = context
             .world
             .bind_entity(staged.source.entity)
@@ -303,14 +371,19 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     .map(|at| at.zone)
                     == Some(staged.chain)
             {
-                move_replayed(&mut self.entry.world, staged.source, staged.trash)?;
+                move_replayed(
+                    &mut self.entry.world,
+                    staged.source,
+                    staged.trash,
+                    staged.owner,
+                )?;
             }
             self.reflexive_play.staged = None;
             self.invalidate_priority_ballot();
             return Ok(false);
         }
         let request = self.next_priority_request()?;
-        let actions = targets
+        let mut actions = targets
             .into_iter()
             .map(|(target, tax)| ActionSpec {
                 kind: INSTRUCTED_SPELL_TARGET,
@@ -319,6 +392,12 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 ..ActionSpec::default()
             })
             .collect::<Vec<_>>();
+        if staged.optional {
+            actions.push(ActionSpec {
+                kind: super::instructed_units::DECLINE_INSTRUCTED_UNIT,
+                ..ActionSpec::default()
+            });
+        }
         self.rebuild_observers(Some(ProjectionBallot {
             active: staged.actor,
             schema: ChoiceSchema::Option,
@@ -340,6 +419,15 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         actor: SeatId,
         response: PriorityResponse,
     ) -> Result<ChainId> {
+        self.submit_optional_instructed_spell_target(actor, response)?
+            .ok_or_else(|| BallotError::InvalidOption.into())
+    }
+
+    pub fn submit_optional_instructed_spell_target(
+        &mut self,
+        actor: SeatId,
+        response: PriorityResponse,
+    ) -> Result<Option<ChainId>> {
         let ballot = self.replay_ballot().ok_or(BallotError::StaleRequest)?;
         if ballot.actor != actor {
             return Err(BallotError::WrongSeat.into());
@@ -364,6 +452,37 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let cache = &self.entry.observers[usize::from(actor.index())];
         if !cache.is_current(&self.entry.world) {
             return Err(BallotError::StaleProjection.into());
+        }
+        if expected.kind == super::instructed_units::DECLINE_INSTRUCTED_UNIT && staged.optional {
+            let candidate = cache
+                .observe_view()
+                .candidates
+                .and_then(|choices| choices.get(index))
+                .filter(|action| {
+                    action.kind == super::instructed_units::DECLINE_INSTRUCTED_UNIT
+                        && action.subject.is_none()
+                })
+                .ok_or(BallotError::StaleProjection)?;
+            let _ = candidate;
+            if self.entry.world.resolve_entity(staged.source).is_some()
+                && self
+                    .entry
+                    .world
+                    .locate(staged.source.entity)
+                    .map(|at| at.zone)
+                    == Some(staged.chain)
+            {
+                move_replayed(
+                    &mut self.entry.world,
+                    staged.source,
+                    staged.trash,
+                    staged.owner,
+                )?;
+            }
+            self.reflexive_play.staged = None;
+            self.invalidate_priority_ballot();
+            self.rebuild_observers(None)?;
+            return Ok(None);
         }
         let target = cache
             .observe_view()
@@ -396,21 +515,40 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             tax,
         )?;
         drop(board);
+        let replay_bonus = if staged.bonus_per_turn_damage {
+            self.facts
+                .spell_damage_counts
+                .get(&staged.source.entity)
+                .copied()
+                .unwrap_or(0)
+        } else {
+            0
+        };
+        let cast_source = cast.paid.source;
         let id = priority.announce_instructed_spell(parent, actor, Item::Spell(cast))?;
         self.reflexive_play.staged = None;
         self.invalidate_priority_ballot();
         self.record_announced(actor, id, ordinal)?;
+        if replay_bonus > 0 {
+            *self.facts.spell_damage.entry(cast_source).or_default() += replay_bonus;
+        }
         self.rebuild_observers(None)?;
-        Ok(id)
+        Ok(Some(id))
     }
 }
 
-fn move_replayed(world: &mut WorldState, source: EntityRef, zone: ZoneId) -> Result<()> {
+fn move_replayed(
+    world: &mut WorldState,
+    source: EntityRef,
+    zone: ZoneId,
+    controller: SeatId,
+) -> Result<()> {
     let slot = world.members(zone).ok_or(WorldError::NoZone(zone))?.len() as u16;
     world.move_entity(
         source.entity,
         Location { zone, slot },
         IncarnationChange::Advance,
     )?;
+    world.set_controller(source.entity, controller)?;
     Ok(())
 }

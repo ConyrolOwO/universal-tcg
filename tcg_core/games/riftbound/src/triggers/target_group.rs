@@ -119,6 +119,9 @@ impl TriggerTargetGroup {
                         .is_some()
             });
         }
+        if actions.len() < usize::from(offer.count[0]) {
+            return Ok(None);
+        }
         let max = offer.count[1].min(u16::try_from(actions.len()).unwrap_or(u16::MAX));
         let locations = distinct_zones.map(|_| LocationChoices {
             remaining: locations.into_iter().collect(),
@@ -126,11 +129,12 @@ impl TriggerTargetGroup {
             selected: Vec::new(),
             paid_power: 0,
         });
+        let min = offer.count[0];
         Ok(Some(Self {
             request,
             capture: capture.clone(),
             bind: offer.bind,
-            schema: ChoiceSchema::Set { min: 0, max },
+            schema: ChoiceSchema::Set { min, max },
             actions,
             waivers,
             locations,

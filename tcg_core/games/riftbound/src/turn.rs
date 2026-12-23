@@ -242,6 +242,16 @@ impl<C> TurnFlow<C> {
         world: &mut WorldState,
         skip_units: bool,
     ) -> Result<Vec<EntityRef>, TurnError> {
+        self.awaken_filtered(pack, world, skip_units, &[])
+    }
+
+    pub(crate) fn awaken_filtered(
+        &mut self,
+        pack: &ArchivedGamePack,
+        world: &mut WorldState,
+        skip_units: bool,
+        skip_entities: &[EntityRef],
+    ) -> Result<Vec<EntityRef>, TurnError> {
         self.require(TurnPhase::Awaken)?;
         self.quiet()?;
         let active = self.active();
@@ -258,6 +268,10 @@ impl<C> TurnFlow<C> {
                     .ok_or(WorldError::NoZone(zone))?
                     .to_vec();
                 for id in members {
+                    let bound = world.bind_entity(id).ok_or(WorldError::NoEntity(id))?;
+                    if skip_entities.contains(&bound) {
+                        continue;
+                    }
                     let entity = world.entity(id).ok_or(WorldError::NoEntity(id))?;
                     let definition = pack
                         .cards
@@ -268,7 +282,7 @@ impl<C> TurnFlow<C> {
                         && !(skip_units && has_type(definition, self.unit_type))
                     {
                         world.set_orientation(id, READY)?;
-                        readied.push(world.bind_entity(id).ok_or(WorldError::NoEntity(id))?);
+                        readied.push(bound);
                     }
                 }
             }

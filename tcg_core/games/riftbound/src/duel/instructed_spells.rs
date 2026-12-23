@@ -55,13 +55,10 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         let Window::Resolving(parent) = self.turn.priority().window() else {
             return Err(VmError::InvalidChoice.into());
         };
-        let Some(entry) = self
-            .turn
-            .priority()
-            .chain()
-            .last()
-            .filter(|entry| entry.id == parent && entry.controller == request.player)
-        else {
+        let Some(entry) = self.turn.priority().chain().last().filter(|entry| {
+            entry.id == parent
+                && (entry.controller == request.player || entry.controller == request.origin.actor)
+        }) else {
             return Err(VmError::InvalidChoice.into());
         };
         let Item::Trigger { prepared, .. } = &entry.payload else {
@@ -87,22 +84,15 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             return Err(VmError::InvalidChoice.into());
         }
         let grant = read_inline_play_grant(self.pack, request.grant)?;
-        let ([zone], Some(filter), CostOverrideRef::Discount(discounts), Some(exit)) = (
+        let ([zone], Some(filter), Some(exit)) = (
             grant.origin_zones.as_slice(),
             grant.target_filter,
-            grant.cost_override,
             grant.exit_replacement,
         ) else {
             return Err(VmError::Malformed("instructed Spell grant").into());
         };
-        let [discount] = discounts.as_slice() else {
-            return Err(VmError::Malformed("instructed Spell Energy reduction").into());
-        };
         if zone.name != "trash"
-            || discount.resource.id != u32::from(self.rules.runes.energy().0)
-            || discount.floor.unwrap_or_default() != 0
             || grant.condition.is_some()
-            || request.optional
             || !matches!(grant.timing, TimingRef::Immediate)
             || !matches!(grant.duration, GrantDurationRef::Static)
         {
@@ -131,7 +121,20 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         if eval.zone(exit.index)? != deck {
             return Err(VmError::Malformed("instructed Spell exit").into());
         }
-        let energy_reduction = u32::try_from(eval.int(discount.amount.index)?)?;
+        let energy_id = u32::from(self.rules.runes.energy().0);
+        let (energy_reduction, waive_energy) = match grant.cost_override {
+            CostOverrideRef::Discount(discounts) => {
+                let [discount] = discounts.as_slice() else {
+                    return Err(VmError::Malformed("instructed Spell Energy reduction").into());
+                };
+                if discount.resource.id != energy_id || discount.floor.unwrap_or_default() != 0 {
+                    return Err(VmError::Malformed("unsupported instructed Spell grant").into());
+                }
+                (u32::try_from(eval.int(discount.amount.index)?)?, false)
+            }
+            CostOverrideRef::WaiveBase(resource) if resource.id == energy_id => (0, true),
+            _ => return Err(VmError::Malformed("unsupported instructed Spell grant").into()),
+        };
         let mut candidates = Vec::new();
         for &entity in self.world().members(trash).unwrap_or_default() {
             let source = self
@@ -149,7 +152,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             source: request.origin.source,
             exit: deck,
             energy_reduction,
-            waive_energy: false,
+            waive_energy,
             waive_power: false,
             total_discount: 0,
             staged: false,
@@ -172,12 +175,28 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         if actions.is_empty() {
             return Ok(HostStep::Complete(applied(0, None)));
         }
+        let subject_candidates: Vec<_> =
+            actions.iter().filter_map(|action| action.subject).collect();
+        let kind = if request.optional {
+            actions.push(ActionSpec {
+                kind: super::instructed_units::DECLINE_INSTRUCTED_UNIT,
+                ..ActionSpec::default()
+            });
+            ChoiceKind::Entities {
+                candidates: subject_candidates,
+                min: 0,
+                max: 1,
+                visibility: SelectionVisibility::PrivateSearch,
+            }
+        } else {
+            ChoiceKind::Entity {
+                candidates: subject_candidates,
+                visibility: SelectionVisibility::PrivateSearch,
+            }
+        };
         let ballot = ChoiceRequest {
             player: actor,
-            kind: ChoiceKind::Entity {
-                candidates: actions.iter().filter_map(|action| action.subject).collect(),
-                visibility: SelectionVisibility::PrivateSearch,
-            },
+            kind,
         };
         self.instructed_spells.source = Some(SourceSelection {
             origin: request.origin,
@@ -191,7 +210,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         })
     }
 
-    fn preview_scoped_spell(
+    pub(super) fn preview_scoped_spell(
         &mut self,
         permission: InstructedSpellPermission,
     ) -> Result<Option<SpellOption>> {
@@ -391,15 +410,26 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         let ChoiceAnswer::Entities(cards) = answer else {
             return Err(VmError::InvalidChoice.into());
         };
+        if payload != SELECT_SPELL || choice.origin != origin {
+            return Err(VmError::InvalidChoice.into());
+        }
+        if cards.is_empty()
+            && choice
+                .actions
+                .iter()
+                .any(|action| action.kind == super::instructed_units::DECLINE_INSTRUCTED_UNIT)
+        {
+            self.instructed_spells.source = None;
+            self.rebuild_observers(None)?;
+            return Ok(Some(HostStep::Complete(applied(0, None))));
+        }
         let [source] = cards.as_slice() else {
             return Err(VmError::InvalidChoice.into());
         };
-        if payload != SELECT_SPELL
-            || choice.origin != origin
-            || !choice
-                .actions
-                .iter()
-                .any(|action| action.subject == Some(*source))
+        if !choice
+            .actions
+            .iter()
+            .any(|action| action.subject == Some(*source))
         {
             return Err(VmError::InvalidChoice.into());
         }
@@ -533,6 +563,21 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             .actions
             .get(index)
             .ok_or(BallotError::InvalidOption)?;
+        if expected.kind == super::instructed_units::DECLINE_INSTRUCTED_UNIT {
+            let observer = &self.entry.observers[usize::from(actor.index())];
+            if !observer.is_current(self.world())
+                || observer
+                    .observe_view()
+                    .candidates
+                    .and_then(|actions| actions.get(index))
+                    .is_none_or(|action| action.kind != expected.kind || action.subject.is_some())
+            {
+                return Err(BallotError::StaleProjection.into());
+            }
+            return self.run_effect(|vm, host| {
+                vm.resume(host, ticket, actor, &ChoiceAnswer::Entities(Vec::new()))
+            });
+        }
         let source = self.bind_scoped_spell_choice(actor, index, expected)?;
         self.run_effect(|vm, host| {
             vm.resume(host, ticket, actor, &ChoiceAnswer::Entities(vec![source]))

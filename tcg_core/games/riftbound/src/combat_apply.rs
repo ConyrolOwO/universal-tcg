@@ -65,6 +65,7 @@ pub struct CombatInput<'a> {
 pub struct UnitBeforeCombatEvent {
     pub lki: LkiSnapshot,
     pub marked: u32,
+    pub(crate) buffs: i32,
     pub(crate) traits: u128,
     pub(crate) token: bool,
 }
@@ -274,6 +275,7 @@ pub struct CombatApplication<'p> {
     pack: &'p ArchivedGamePack,
     zones: Zones,
     damage: u32,
+    buff: Option<u32>,
     unit_type: u32,
     no_combat_damage: u128,
     non_token_permanent: PrintedCardFilter,
@@ -295,6 +297,7 @@ impl<'p> CombatApplication<'p> {
             zones,
             unit_type,
             damage: symbol("counter", "damage")?,
+            buff: pack_symbol(pack, "counter", "buff"),
             no_combat_damage: pack_symbol(pack, "action", "assign_combat_damage")
                 .and_then(|action| 1u128.checked_shl(action))
                 .unwrap_or_default(),
@@ -821,6 +824,10 @@ impl<'p> CombatApplication<'p> {
                 derived: Some(derived),
             },
             marked,
+            buffs: self
+                .buff
+                .and_then(|id| view.counter(unit, id))
+                .unwrap_or_default(),
             token: view.is_token(unit).ok_or(CombatApplyError::StaleRoster)?,
             traits: view
                 .active_traits(unit)

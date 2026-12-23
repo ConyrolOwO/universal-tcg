@@ -246,7 +246,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             return Err(invalid());
         }
         let zone = match spell.origin() {
-            crate::spells::SpellOrigin::Hand => self.zones().owned(origin.actor, SeatZone::Hand),
+            crate::spells::SpellOrigin::Hand | crate::spells::SpellOrigin::InstructedHand => {
+                self.zones().owned(origin.actor, SeatZone::Hand)
+            }
             crate::spells::SpellOrigin::InstructedBanish | crate::spells::SpellOrigin::Banish => {
                 self.zones().owned(origin.actor, SeatZone::Banish)
             }

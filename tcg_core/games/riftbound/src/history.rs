@@ -118,7 +118,9 @@ const UNIT_DEATHS: usize = BEGINNING_UNIT_DEATHS + 1;
 const FINALIZED_NON_TOKEN_UNITS: usize = UNIT_DEATHS + 1;
 const EXPERIENCE_GAINED: usize = FINALIZED_NON_TOKEN_UNITS + 1;
 const ENEMY_UNITS_CHOSEN: usize = EXPERIENCE_GAINED + 1;
-const METRIC_COUNT: usize = ENEMY_UNITS_CHOSEN + 1;
+const FRIENDLY_UNIT_DEATHS: usize = ENEMY_UNITS_CHOSEN + 1;
+const CARDS_DISCARDED: usize = FRIENDLY_UNIT_DEATHS + 1;
+const METRIC_COUNT: usize = CARDS_DISCARDED + 1;
 
 impl TurnHistory {
     pub fn from_pack(pack: &ArchivedGamePack, seat_count: u8) -> Result<Self, HistoryError> {
@@ -159,6 +161,8 @@ impl TurnHistory {
                 pack_symbol(pack, "metric", "turn_finalized_non_token_units"),
                 pack_symbol(pack, "metric", "turn_gained_experience"),
                 pack_symbol(pack, "metric", "turn_enemy_unit_targets"),
+                pack_symbol(pack, "metric", "turn_friendly_unit_deaths"),
+                pack_symbol(pack, "metric", "turn_cards_discarded"),
             ],
             started_metric: pack_symbol(pack, "metric", "turns_started"),
             points_metric: pack_symbol(pack, "metric", "points"),
@@ -431,6 +435,8 @@ impl TurnHistory {
         beginning: Option<SeatId>,
     ) -> Result<(), HistoryError> {
         let seat = self.seat_index(controller)?;
+        self.counts[seat][FRIENDLY_UNIT_DEATHS] =
+            self.counts[seat][FRIENDLY_UNIT_DEATHS].saturating_add(1);
         for counts in &mut self.counts[..usize::from(self.seat_count)] {
             counts[UNIT_DEATHS] = counts[UNIT_DEATHS].saturating_add(1);
         }
@@ -438,6 +444,17 @@ impl TurnHistory {
             let deaths = &mut self.counts[seat][BEGINNING_UNIT_DEATHS];
             *deaths = deaths.saturating_add(1);
         }
+        Ok(())
+    }
+
+    pub(crate) fn record_discards(
+        &mut self,
+        actor: SeatId,
+        discarded: usize,
+    ) -> Result<(), HistoryError> {
+        let seat = self.seat_index(actor)?;
+        let count = &mut self.counts[seat][CARDS_DISCARDED];
+        *count = count.saturating_add(i32::try_from(discarded).unwrap_or(i32::MAX));
         Ok(())
     }
 

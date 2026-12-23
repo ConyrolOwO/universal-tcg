@@ -94,6 +94,8 @@ struct DirectedUnit {
 #[derive(Clone)]
 struct UnitSelection {
     rules: DirectedUnit,
+    unit_site_override: Option<Option<ZoneId>>,
+    allow_spells: bool,
     origin: Origin,
     revealed: Vec<EntityRef>,
     actions: Vec<ActionSpec>,
@@ -126,6 +128,14 @@ pub(super) struct InstructedUnits {
 impl InstructedUnits {
     pub(super) fn staged_source(&self) -> Option<EntityRef> {
         self.staged.as_ref().map(|choice| choice.source)
+    }
+
+    pub(super) fn last_pending_source(&self, parent: ChainId) -> Option<EntityRef> {
+        self.pending
+            .iter()
+            .rev()
+            .find(|play| play.rules.parent == parent)
+            .map(|play| play.source)
     }
 
     pub(super) fn choosing_source(&self) -> bool {
@@ -371,6 +381,8 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let zone = match grant.origin_zones.as_slice() {
             [zone] if zone.name == "hand" => SeatZone::Hand,
             [zone] if zone.name == "trash" => SeatZone::Trash,
+            [zone] if zone.name == "deck" => SeatZone::Deck,
+            [zone] if zone.name == "banish" => SeatZone::Banish,
             _ => return Err(VmError::InvalidChoice.into()),
         };
         let source = self
@@ -449,8 +461,21 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             }
             _ => return Err(VmError::InvalidChoice.into()),
         };
+        let mut unit_site_override = None;
+        let mut allow_spells = false;
         let location = match grant.id.map(|id| id.value) {
             None => InstructedLocation::Normal,
+            Some("source_site_for_units") => {
+                if forced || zone != SeatZone::Hand || payment != InstructedPayment::Free {
+                    return Err(VmError::InvalidChoice.into());
+                }
+                let ava_site = view
+                    .entity_zone(request.origin.source)
+                    .filter(|&site| self.zones().is_battlefield(self.world(), site));
+                unit_site_override = Some(ava_site);
+                allow_spells = true;
+                InstructedLocation::Normal
+            }
             Some("declared_site_ignore_all") => {
                 if chooser == actor
                     || zone != SeatZone::Hand
@@ -502,19 +527,25 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 payment,
             },
         };
+        let spell_type = pack_symbol(self.pack, "card_type", "spell");
+        let gear_type = self.rules.deployment.play_card_type(DeploymentKind::Gear);
         let mut eligible = Vec::new();
+        let mut eligible_spells = Vec::new();
         for &id in self.world().members(source).unwrap_or_default() {
             let card = self.world().bind_entity(id).ok_or(VmError::InvalidChoice)?;
-            if (view.has_card_type(card, self.rules.instructed_units.unit_type) == Some(true)
-                || (zone == SeatZone::Hand
-                    && !forced
-                    && view.has_card_type(
-                        card,
-                        self.rules.deployment.play_card_type(DeploymentKind::Gear),
-                    ) == Some(true)))
-                && eval.filter(filter.index, card)?
+            if !eval.filter(filter.index, card)? {
+                continue;
+            }
+            if view.has_card_type(card, self.rules.instructed_units.unit_type) == Some(true)
+                || (!forced
+                    && matches!(zone, SeatZone::Hand | SeatZone::Deck | SeatZone::Banish)
+                    && view.has_card_type(card, gear_type) == Some(true))
             {
                 eligible.push(card);
+            } else if allow_spells
+                && spell_type.is_some_and(|kind| view.has_card_type(card, kind) == Some(true))
+            {
+                eligible_spells.push(card);
             }
         }
         let mut actions = Vec::new();
@@ -522,7 +553,27 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             eligible.sort_by_key(|&card| view.card_definition(card).map(|id| id.0));
         }
         for card in eligible {
-            if let Some(choice) = self.instructed_destinations(rules, card, false)?.first() {
+            let card_rules = if self.has_card_type(card, self.rules.instructed_units.unit_type)
+                == Some(true)
+                && let Some(site_override) = unit_site_override
+            {
+                let Some(site) = site_override else {
+                    continue;
+                };
+                DirectedUnit {
+                    instruction: UnitPlayInstruction {
+                        location: InstructedLocation::Fixed(site),
+                        ..rules.instruction
+                    },
+                    ..rules
+                }
+            } else {
+                rules
+            };
+            if let Some(choice) = self
+                .instructed_destinations(card_rules, card, false)?
+                .first()
+            {
                 actions.push(ActionSpec {
                     kind: SELECT_INSTRUCTED_UNIT,
                     subject: Some(card),
@@ -531,10 +582,40 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 });
             }
         }
+        if allow_spells && !eligible_spells.is_empty() {
+            let actor_trash = self
+                .zones()
+                .owned(actor, SeatZone::Trash)
+                .ok_or(VmError::InvalidChoice)?;
+            for card in eligible_spells {
+                let permission = crate::spells::InstructedSpellPermission {
+                    parent,
+                    actor,
+                    origin: crate::spells::SpellOrigin::InstructedHand,
+                    source: card,
+                    exit: actor_trash,
+                    energy_reduction: 0,
+                    waive_energy: true,
+                    waive_power: true,
+                    total_discount: 0,
+                    staged: false,
+                };
+                if let Some(option) = self.preview_scoped_spell(permission)? {
+                    actions.push(ActionSpec {
+                        kind: SELECT_INSTRUCTED_UNIT,
+                        subject: Some(card),
+                        cost_ref: u16::try_from(option.power)?,
+                        ..ActionSpec::default()
+                    });
+                }
+            }
+        }
         Ok(
-            match self.offer_candidates(
+            match self.offer_candidates_ext(
                 request.origin,
                 rules,
+                unit_site_override,
+                allow_spells,
                 actions,
                 request.optional,
                 Vec::new(),
@@ -596,6 +677,20 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         &mut self,
         origin: Origin,
         rules: DirectedUnit,
+        actions: Vec<ActionSpec>,
+        optional: bool,
+        revealed: Vec<EntityRef>,
+    ) -> Result<HostStep<()>> {
+        self.offer_candidates_ext(origin, rules, None, false, actions, optional, revealed)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn offer_candidates_ext(
+        &mut self,
+        origin: Origin,
+        rules: DirectedUnit,
+        unit_site_override: Option<Option<ZoneId>>,
+        allow_spells: bool,
         mut actions: Vec<ActionSpec>,
         optional: bool,
         revealed: Vec<EntityRef>,
@@ -630,6 +725,8 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         };
         self.instructed_units.selected = Some(UnitSelection {
             rules,
+            unit_site_override,
+            allow_spells,
             origin,
             revealed,
             actions,
@@ -747,11 +844,13 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     }
 
     fn stage_instructed_unit(&mut self, rules: DirectedUnit, source: EntityRef) -> Result<()> {
+        let old = source;
         let chain = self
             .zones()
             .owned(rules.player, SeatZone::Chain)
             .ok_or(VmError::InvalidChoice)?;
         let source = move_unit(&mut self.entry.world, source, chain, rules.player)?;
+        self.rebind_after_entry_source(old, source);
         self.instructed_units.staged = Some(StagedUnit {
             rules,
             source,
@@ -803,7 +902,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         {
             return Err(VmError::InvalidChoice);
         }
-        let rules = selection.rules;
+        let mut rules = selection.rules;
+        let unit_site_override = selection.unit_site_override;
+        let allow_spells = selection.allow_spells;
         if !selection.revealed.is_empty() {
             let revealed = selection.revealed.clone();
             self.commit_revealed_play(origin, rules, *source, revealed)
@@ -811,6 +912,60 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             self.instructed_units.selected = None;
             self.rebuild_observers(None).map_err(host_error)?;
             return Ok(HostStep::Complete(()));
+        }
+        if allow_spells
+            && pack_symbol(self.pack, "card_type", "spell")
+                .is_some_and(|kind| self.has_card_type(*source, kind) == Some(true))
+        {
+            if self.facts.instructed_spell.is_some() {
+                return Err(VmError::InvalidChoice);
+            }
+            let actor = rules.player;
+            let chain = self
+                .zones()
+                .owned(actor, SeatZone::Chain)
+                .ok_or(VmError::InvalidChoice)?;
+            let exit = self
+                .owner(*source)
+                .and_then(|owner| self.zones().owned(owner, SeatZone::Trash))
+                .ok_or(VmError::InvalidChoice)?;
+            let preview = crate::spells::InstructedSpellPermission {
+                parent: rules.parent,
+                actor,
+                origin: crate::spells::SpellOrigin::InstructedHand,
+                source: *source,
+                exit,
+                energy_reduction: 0,
+                waive_energy: true,
+                waive_power: true,
+                total_discount: 0,
+                staged: false,
+            };
+            if self
+                .preview_scoped_spell(preview)
+                .map_err(host_error)?
+                .is_none()
+            {
+                return Err(VmError::InvalidChoice);
+            }
+            let moved =
+                move_unit(&mut self.entry.world, *source, chain, actor).map_err(host_error)?;
+            self.facts.instructed_spell = Some(crate::spells::InstructedSpellPermission {
+                source: moved,
+                staged: true,
+                ..preview
+            });
+            self.instructed_units.selected = None;
+            self.rebuild_observers(None).map_err(host_error)?;
+            return Ok(HostStep::Complete(()));
+        }
+        if self.has_card_type(*source, self.rules.instructed_units.unit_type) == Some(true)
+            && let Some(site_override) = unit_site_override
+        {
+            let Some(site) = site_override else {
+                return Err(VmError::InvalidChoice);
+            };
+            rules.instruction.location = InstructedLocation::Fixed(site);
         }
         if self
             .instructed_destinations(rules, *source, false)

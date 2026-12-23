@@ -66,6 +66,9 @@ mod phaseB_wave2_tests;
 #[cfg(test)]
 #[allow(non_snake_case)]
 mod phaseB_wave3_tests;
+#[cfg(test)]
+#[allow(non_snake_case)]
+mod phaseB_wave4_tests;
 mod play_modifiers;
 mod player_information;
 mod prediction;
@@ -2259,7 +2262,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                     if let Some(prompt) = self.open_trigger_fee(chooser, index)? {
                         return Ok(prompt);
                     }
-                } else if capture.optional {
+                } else if capture.optional || capture.scheduled_selection.is_some() {
                     if let Some(prompt) = self.open_trigger_targets(chooser, index)? {
                         return Ok(prompt);
                     }
@@ -2962,7 +2965,10 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         self.facts.next_unit_any_site = [false; 2];
         self.facts.next_spell_damage = [0; 2];
         self.facts.spell_damage.clear();
+        self.facts.spell_damage_counts.clear();
         self.facts.gear_waivers = Default::default();
+        self.facts.spell_waivers = Default::default();
+        self.facts.used_token_duplicators.clear();
         self.facts.buff_bonus = [0; 2];
         self.facts.free_hiding = [false; 2];
         if let Some(counter) = pack_symbol(self.pack, "counter", "double_damage") {
@@ -2992,13 +2998,26 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
     }
 
     pub fn awaken(&mut self, skip_units: bool) -> Result<Vec<EntityRef>> {
-        let skip_units = skip_units
-            || self
-                .view()
-                .restricts_entry_rule(self.turn.active(), "awaken_unit");
-        let changed = self
-            .turn
-            .awaken(self.pack, &mut self.entry.world, skip_units)?;
+        let active = self.turn.active();
+        let skip_units = skip_units || self.view().restricts_entry_rule(active, "awaken_unit");
+        let skip_entities: Vec<EntityRef> = if skip_units {
+            Vec::new()
+        } else {
+            let unit = pack_symbol(self.pack, "card_type", "unit");
+            let view = self.view();
+            self.friendly_permanents(active)
+                .filter(|&object| {
+                    unit.is_some_and(|kind| view.has_card_type(object, kind) == Some(true))
+                        && view.prevents_unit_awaken(object)
+                })
+                .collect()
+        };
+        let changed = self.turn.awaken_filtered(
+            self.pack,
+            &mut self.entry.world,
+            skip_units,
+            &skip_entities,
+        )?;
         let actor = self.turn.active();
         self.facts.beginning_player = Some(actor);
         for &object in &changed {
@@ -3451,7 +3470,13 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
     }
 
     pub fn channel(&mut self, ready_count: u16, exhausted_bonus: u16) -> Result<RuneChannel> {
-        let bonus = self.view().extra_exhausted_runes(self.turn.active());
+        let active = self.turn.active();
+        let ready_count = if ready_count > 1 && self.view().single_phase_channel(active) {
+            1
+        } else {
+            ready_count
+        };
+        let bonus = self.view().extra_exhausted_runes(active);
         let exhausted_bonus = exhausted_bonus.saturating_add(bonus);
         Ok(self
             .turn
@@ -3639,10 +3664,14 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
     /// are captured before the later combat victory and control checks.
     pub fn apply_combat(
         &mut self,
-        input: CombatInput<'_>,
+        mut input: CombatInput<'_>,
         policy: &impl CombatPolicy,
     ) -> Result<CombatReceipt> {
         self.require_no_pending_triggers()?;
+        let board_rules = self.combat_assignment_rules();
+        input.rules.ignore_attacker_targets_tank |= board_rules.ignore_attacker_targets_tank;
+        input.rules.ignore_defender_targets_tank |= board_rules.ignore_defender_targets_tank;
+        input.rules.recall_defenders_on_tie |= board_rules.recall_defenders_on_tie;
         let priority = self.turn.priority();
         let window = priority.window();
         if window != Window::FinishShowdown
@@ -3786,6 +3815,31 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 lki: event.lki,
             };
             self.capture_death_event(&captured, death.before)?;
+            if let Some(kind) = self.event_kind("unit_killed")
+                && let Some(hit) = combat.damage.iter().find(|hit| {
+                    hit.before.lki.entity == death.before.lki.entity
+                        && hit.placed > 0
+                        && hit.assigner != death.before.controller()
+                })
+            {
+                let killed = Event {
+                    kind,
+                    intent_kind: IntentKind(kind.0),
+                    actor: Some(hit.assigner),
+                    ..captured
+                };
+                let pending_start = self.pending_triggers.len();
+                let observers = self.rules.triggers.capture_death(
+                    &self.entry.world,
+                    self,
+                    &killed,
+                    death.before,
+                    self.turn.active(),
+                )?;
+                self.append_trigger_captures(observers)?;
+                self.capture_delayed_with_snapshot(&killed, Some(death.before))?;
+                self.observe_causal_from_pending(&killed, pending_start);
+            }
         }
         self.capture_unit_deaths(casualties)?;
         self.recall_unattached_equipment()?;
@@ -4078,6 +4132,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                         }) || activation.declared.iter().any(|&target| {
                             self.entity_zone(target).is_none_or(|zone| {
                                 !self.is_board_zone(zone)
+                                    && !self.battlefield_sources().any(|field| field.card == target)
                                     && !(activation.allows_concealed_targets
                                         && (self.zones().is_concealed(self.world(), zone)
                                             || self
@@ -4205,6 +4260,12 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                     // Rebuild the actual VM filter after responses and never
                     // replace an illegal or departed target with another one.
                     if !vm.accepts_pending_choice(actor, &answer) {
+                        let empty = ChoiceAnswer::Entities(Vec::new());
+                        if vm.accepts_pending_choice(actor, &empty) {
+                            vm.resume(self, ballot.ticket, actor, &empty)?;
+                            self.resolving = Some((id, vm));
+                            return Ok(ChainProgress::Effect(Progress::Running));
+                        }
                         return self.finish_spell(id);
                     }
                     vm.resume(self, ballot.ticket, actor, &answer)?;
@@ -4683,6 +4744,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                     self.facts.set_counter(source, counter, 1);
                 }
                 self.facts.next_spell_repeats[usize::from(actor.index())] = 0;
+                self.facts.spell_waivers[usize::from(actor.index())].clear();
                 let damage =
                     std::mem::take(&mut self.facts.next_spell_damage[usize::from(actor.index())]);
                 if damage != 0 {
@@ -5140,7 +5202,7 @@ impl<R: RngSource + Clone> ExprHost for Duel<'_, R> {
         if pack_symbol(self.pack, "counter", "in_combat") == Some(counter) {
             return Some(i32::from(self.was_combat_member(snapshot)));
         }
-        self.view().counter(snapshot.entity, counter)
+        self.view().counter_at_snapshot(snapshot, counter)
     }
 
     delegate_view! {
@@ -5356,10 +5418,16 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     world.retire_entity(card)?;
                     continue;
                 }
+                let same_zone = world
+                    .locate(card.entity)
+                    .is_some_and(|location| location.zone == zone);
+                let len = world.members(zone).ok_or(WorldError::NoZone(zone))?.len() as u16;
                 let slot = if placement == Some(tcg_ir::vm::Placement::Top) {
                     0
+                } else if same_zone {
+                    len.saturating_sub(1)
                 } else {
-                    world.members(zone).ok_or(WorldError::NoZone(zone))?.len() as u16
+                    len
                 };
                 world.move_entity(
                     card.entity,
@@ -5614,9 +5682,15 @@ impl<R: RngSource + Clone> tcg_ir::vm::VmHost for Duel<'_, R> {
         // A discounted trash spell carries its own exit replacement. Preserve
         // that grant for the spell pipeline, including target and payment checks.
         if matches!(grant.origin_zones.as_slice(), [zone] if zone.name == "hand"
-            || (zone.name == "trash"
+            || zone.name == "deck"
+            || (matches!(zone.name, "trash" | "banish")
                 && grant.exit_replacement.is_none()
                 && matches!(grant.cost_override, tcg_ir::play_spec::CostOverrideRef::Discount(_) | tcg_ir::play_spec::CostOverrideRef::Free)))
+            && !(matches!(grant.origin_zones.as_slice(), [zone] if zone.name == "banish")
+                && matches!(
+                    grant.cost_override,
+                    tcg_ir::play_spec::CostOverrideRef::Free
+                ))
         {
             self.offer_filtered_unit(request, grant, registers, inputs, targets)
                 .map_err(|error| VmError::HostFailure(error.to_string()))

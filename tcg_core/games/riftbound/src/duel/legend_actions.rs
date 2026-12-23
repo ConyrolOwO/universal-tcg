@@ -241,6 +241,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 crate::combat_apply::UnitBeforeCombatEvent {
                     lki: before,
                     marked: 0,
+                    buffs: 0,
                     traits: 0,
                     token: crate::board_view::printed_list(
                         self.pack,

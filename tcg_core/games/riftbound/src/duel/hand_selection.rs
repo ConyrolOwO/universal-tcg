@@ -241,6 +241,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     }
 
     pub(super) fn capture_discards(&mut self, actor: SeatId, cards: &[EntityRef]) -> Result<()> {
+        if !cards.is_empty() {
+            self.turn
+                .history_mut()
+                .record_discards(actor, cards.len())?;
+        }
         if !cards.is_empty()
             && let Some(kind) = self.event_kind("cards_discarded")
         {

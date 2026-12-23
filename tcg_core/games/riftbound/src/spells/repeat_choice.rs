@@ -838,6 +838,7 @@ impl<'p> Spells<'p> {
         eval: &EvalContext<'_, '_, impl ExprHost>,
         repeat: &RepeatCostRef<'_>,
         minimum_tax: u32,
+        energy_rebate: u32,
     ) -> Result<RepeatQuote, SpellError> {
         let unsupported = || SpellError::NeedsRule(SpellGapReason::Declaration);
         if repeat.max_repetitions != 1
@@ -865,7 +866,8 @@ impl<'p> Spells<'p> {
             return Err(unsupported());
         }
         let energy = u32::try_from(eval.int(energy.index).map_err(VmError::from)?)
-            .map_err(|_| unsupported())?;
+            .map_err(|_| unsupported())?
+            .saturating_sub(energy_rebate);
         let (power, domain) = match extra {
             [] => (0, None),
             [

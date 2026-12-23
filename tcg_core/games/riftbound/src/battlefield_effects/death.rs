@@ -21,6 +21,7 @@ const SMITE: &str = "riftbound:smite";
 pub(super) const LOCAL_RECALL: &str = "local-heal-exhaust-recall";
 pub(super) const PAID_RECALL: &str = "paid-heal-exhaust-recall";
 const REGISTERED_RECALL: &str = "turn-heal-exhaust-recall";
+const REGISTERED_PAID_RECALL: &str = "turn-paid-heal-exhaust-recall";
 pub(super) const LEGEND_RECALL: &str = "rules-legend-paid-recall";
 const LEGEND_RECALL_OPERATION: &str = "replace_death_with_paid_legend_recall";
 
@@ -375,13 +376,32 @@ impl BattlefieldEffects<'_> {
             // Reserve the chosen payments against the same pre-death board.
             // Further saves (including the legend) must be jointly affordable.
             for (controller, options) in &mut candidates {
-                let mut used = 0u32;
-                for choice in pending
-                    .chosen
-                    .iter()
-                    .filter(|c| c.source_controller == *controller)
+                let mut staged_pools = state.pools.cloned();
+                if let (Some(rules), Some(pools)) =
+                    (self.legend_recall_runes.as_deref(), staged_pools.as_mut())
                 {
-                    used += self.recall_power(state, *choice)?;
+                    let mut staged_world = state.world.clone();
+                    for choice in pending.chosen.iter().filter(|c| {
+                        c.source_controller == *controller
+                            && matches!(
+                                c.kind,
+                                ReplacementKind::PaidRecall | ReplacementKind::LegendRecall
+                            )
+                    }) {
+                        let price = self.recall_cost(state, *choice)?;
+                        let costs = rules
+                            .quote_box(&staged_world, pools, *controller, &price)
+                            .ok_or(BattlefieldEffectError::StaleDeathChoice)?;
+                        *pools = rules
+                            .stage_trigger_cost(
+                                &mut staged_world,
+                                pools,
+                                *controller,
+                                choice.source,
+                                &costs,
+                            )
+                            .map_err(|_| BattlefieldEffectError::StaleDeathChoice)?;
+                    }
                 }
                 options.retain(|choice| {
                     if !matches!(
@@ -390,20 +410,15 @@ impl BattlefieldEffects<'_> {
                     ) {
                         return true;
                     }
-                    let Ok(amount) = self.recall_power(state, *choice) else {
+                    let Ok(price) = self.recall_cost(state, *choice) else {
                         return false;
                     };
                     self.legend_recall_runes
                         .as_ref()
-                        .zip(state.pools)
+                        .zip(staged_pools.as_ref())
                         .is_some_and(|(rules, pools)| {
                             rules
-                                .quote_box(
-                                    state.world,
-                                    pools,
-                                    *controller,
-                                    &recall_price(used + amount),
-                                )
+                                .quote_box(state.world, pools, *controller, &price)
                                 .is_some()
                         })
                 });
@@ -537,39 +552,32 @@ impl BattlefieldEffects<'_> {
         self.local_recall.contains_key(&card) || self.paid_recall.contains_key(&card)
     }
 
-    fn recall_power(
+    fn recall_cost(
         &self,
         state: &CombatState<'_, '_>,
         choice: DeathChoice,
-    ) -> Result<u32, BattlefieldEffectError> {
+    ) -> Result<BoxCost, BattlefieldEffectError> {
+        if choice.kind == ReplacementKind::LegendRecall {
+            return Ok(recall_price(1));
+        }
         if choice.kind != ReplacementKind::PaidRecall {
-            return Ok(u32::from(choice.kind == ReplacementKind::LegendRecall));
+            return Ok(BoxCost {
+                energy: 0,
+                power: PowerRequirement::None,
+            });
         }
         let invalid = || BattlefieldEffectError::InvalidReplacement(PAID_RECALL);
-        let slot = self
-            .paid_recall
-            .get(&choice.source_card)
-            .ok_or_else(invalid)?;
-        let rule =
-            read_replacement_spec(self.pack, choice.source_card, *slot).map_err(|_| invalid())?;
-        let tcg_ir::play_spec::PaymentRef::AnyResource {
-            payer: None,
-            resources,
-            amount,
-        } = rule.payment_at(1).map_err(|_| invalid())?
-        else {
-            return Err(invalid());
+        let (card, slot) = if let Some(entry) = choice.registration {
+            (entry.registration.card, entry.registration.slot)
+        } else {
+            let slot = self
+                .paid_recall
+                .get(&choice.source_card)
+                .ok_or_else(invalid)?;
+            (choice.source_card, *slot)
         };
+        let rule = read_replacement_spec(self.pack, card, slot).map_err(|_| invalid())?;
         let runes = self.legend_recall_runes.as_ref().ok_or_else(invalid)?;
-        if resources.len() != RuneDomain::ALL.len()
-            || !RuneDomain::ALL.iter().all(|&domain| {
-                resources
-                    .iter()
-                    .any(|r| r.id == u32::from(runes.power(domain).0))
-            })
-        {
-            return Err(invalid());
-        }
         let eval = tcg_ir::eval::EvalContext {
             program: rule.program(),
             pack: self.pack,
@@ -582,7 +590,57 @@ impl BattlefieldEffects<'_> {
                 .subject_targets(Some(choice.target))
                 .map_err(|_| invalid())?,
         };
-        u32::try_from(eval.int(amount.index).map_err(|_| invalid())?).map_err(|_| invalid())
+        match rule.payment_at(1).map_err(|_| invalid())? {
+            tcg_ir::play_spec::PaymentRef::AnyResource {
+                payer: None,
+                resources,
+                amount,
+            } => {
+                let domains: Vec<_> = RuneDomain::ALL
+                    .into_iter()
+                    .filter(|&domain| {
+                        resources
+                            .iter()
+                            .any(|r| r.id == u32::from(runes.power(domain).0))
+                    })
+                    .collect();
+                if domains.is_empty() || domains.len() != resources.len() {
+                    return Err(invalid());
+                }
+                let amount = u32::try_from(eval.int(amount.index).map_err(|_| invalid())?)
+                    .map_err(|_| invalid())?;
+                Ok(BoxCost {
+                    energy: 0,
+                    power: PowerRequirement::OneOf { amount, domains },
+                })
+            }
+            tcg_ir::play_spec::PaymentRef::Resource {
+                payer: None,
+                resource,
+                amount,
+            } => {
+                let amount = u32::try_from(eval.int(amount.index).map_err(|_| invalid())?)
+                    .map_err(|_| invalid())?;
+                if resource.id == u32::from(runes.energy().0) {
+                    return Ok(BoxCost {
+                        energy: amount,
+                        power: PowerRequirement::None,
+                    });
+                }
+                let domain = RuneDomain::ALL
+                    .into_iter()
+                    .find(|&domain| resource.id == u32::from(runes.power(domain).0))
+                    .ok_or_else(invalid)?;
+                Ok(BoxCost {
+                    energy: 0,
+                    power: PowerRequirement::OneOf {
+                        amount,
+                        domains: vec![domain],
+                    },
+                })
+            }
+            _ => Err(invalid()),
+        }
     }
 
     fn local_recall_choices(
@@ -653,7 +711,7 @@ impl BattlefieldEffects<'_> {
                         registration: None,
                         sacrifice: None,
                     };
-                    self.recall_power(state, option)?;
+                    self.recall_cost(state, option)?;
                     available.push(option);
                 }
             }
@@ -838,6 +896,16 @@ impl BattlefieldEffects<'_> {
                     REGISTERED_RECALL_BODY,
                 )?;
                 ReplacementKind::RegisteredRecall
+            } else if rule.id.value == REGISTERED_PAID_RECALL {
+                if !rule.requires_registration
+                    || !rule.optional
+                    || rule.filter.intent.name != "destroy"
+                    || rule.body.len() != 5
+                    || rule.program().opcode(rule.body[0]).ok() != Some(Opcode::ReplaceOriginal)
+                {
+                    return Err(invalid);
+                }
+                ReplacementKind::PaidRecall
             } else if self.card_is(registration.card, SMITE) {
                 check_rule(&rule, SMITE, "redirect-destruction", true, SMITE_BODY)?;
                 ReplacementKind::Banish
@@ -850,18 +918,28 @@ impl BattlefieldEffects<'_> {
                     BattlefieldEffectError::InvalidReplacement("registered death replacement")
                 })?;
             if let Some(alternative) = alternative {
-                if alternative.chooser != state.view().controller(target) {
+                let target_controller = state.view().controller(target);
+                if alternative.chooser != target_controller {
                     return Err(invalid);
                 }
-                choices.push(DeathChoice {
+                let source_controller = if kind == ReplacementKind::PaidRecall {
+                    target_controller.ok_or(invalid)?
+                } else {
+                    entry.origin.actor
+                };
+                let option = DeathChoice {
                     kind,
                     target,
                     source: entry.origin.source,
                     source_card: registration.card,
                     sacrifice: None,
-                    source_controller: entry.origin.actor,
+                    source_controller,
                     registration: Some(entry),
-                });
+                };
+                if kind == ReplacementKind::PaidRecall {
+                    self.recall_cost(state, option)?;
+                }
+                choices.push(option);
             }
         }
         Ok(choices)
@@ -986,6 +1064,14 @@ impl BattlefieldEffects<'_> {
             })
             .collect::<Result<Vec<_>, BattlefieldEffectError>>()?;
         let mut result = CombatReplacements::default();
+        for choice in &pending.chosen {
+            if choice.kind == ReplacementKind::DeclinePaidRecall
+                && let Some(reg) = choice.registration
+                && !result.consumed_registrations.contains(&reg)
+            {
+                result.consumed_registrations.push(reg);
+            }
+        }
         for (choice, gear) in chosen {
             let before = pending
                 .drafts
@@ -1009,6 +1095,11 @@ impl BattlefieldEffects<'_> {
             } else if choice.kind == ReplacementKind::LocalRecall {
                 self.heal_exhaust_recall(state, undo, choice, before, None)?
             } else if choice.kind == ReplacementKind::PaidRecall {
+                if let Some(reg) = choice.registration
+                    && !result.consumed_registrations.contains(&reg)
+                {
+                    result.consumed_registrations.push(reg);
+                }
                 let rules = self
                     .legend_recall_runes
                     .as_deref()
@@ -1018,7 +1109,7 @@ impl BattlefieldEffects<'_> {
                     .as_deref()
                     .or(state.pools)
                     .ok_or(BattlefieldEffectError::StaleDeathChoice)?;
-                let price = recall_price(self.recall_power(state, choice)?);
+                let price = self.recall_cost(state, choice)?;
                 let costs = rules
                     .quote_box(state.world, pools, choice.source_controller, &price)
                     .ok_or(BattlefieldEffectError::StaleDeathChoice)?;

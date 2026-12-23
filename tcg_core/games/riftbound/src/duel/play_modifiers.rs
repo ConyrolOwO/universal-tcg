@@ -84,6 +84,13 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             {
                 self.facts.gear_waivers[seat].push(maximum);
             }
+            VmPlayModifier::WaiveResource { resource, maximum }
+                if applies("spell")
+                    && next_only
+                    && pack_symbol(self.pack, "resource", "energy") == Some(resource) =>
+            {
+                self.facts.spell_waivers[seat].push(maximum);
+            }
             _ => return Err(MatchError::MissingSymbol("play modifier").into()),
         }
         Ok(applied(1, None))

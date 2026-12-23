@@ -25,6 +25,7 @@ pub const DISCARD_TRIGGER_FEE: u16 = 0x2d2;
 pub const DESTROY_TRIGGER_FEE: u16 = 0x2d3;
 pub const REMOVE_BUFF_TRIGGER_FEE: u16 = 0x2d6;
 pub const RETURN_TRIGGER_FEE: u16 = 0x2d7;
+pub const REMOVE_EMPOWER_TRIGGER_FEE: u16 = 0x2d8;
 pub const BANISH_SOURCE_TRIGGER_FEE: u16 = 0x2b3;
 const EXHAUST_SOURCE: u16 = 0x39;
 const RECYCLE_SOURCE: u16 = 0x3a;
@@ -40,6 +41,7 @@ struct TriggerFee {
 
 struct TriggerFeeObjects {
     action: u16,
+    count: u16,
     candidates: Vec<EntityRef>,
 }
 
@@ -56,6 +58,7 @@ pub(super) struct TriggerFeeBallot {
 pub(super) struct TriggerObjectFeeBallot {
     request: NonZeroU32,
     index: usize,
+    count: u16,
     capture: CapturedTrigger,
     announcement: Announcement,
     deflect: u16,
@@ -176,7 +179,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 fee.objects
                     .as_ref()
                     .and_then(|objects| match objects.candidates.as_slice() {
-                        [only] if objects.action == RECYCLE_SOURCE => Some((objects.action, *only)),
+                        [only] if objects.action == RECYCLE_SOURCE => {
+                            Some((objects.action, vec![*only]))
+                        }
                         _ => None,
                     });
             let announcement = Announcement {
@@ -199,9 +204,12 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 .targets
                 .is_empty()
             && let Some(objects) = fee.objects.filter(|objects| match objects.action {
-                REMOVE_BUFF_TRIGGER_FEE => !fee.exhaust_source,
+                REMOVE_BUFF_TRIGGER_FEE | REMOVE_EMPOWER_TRIGGER_FEE => {
+                    !fee.exhaust_source && objects.count == 1
+                }
                 DISCARD_TRIGGER_FEE => {
-                    fee.exhaust_source
+                    objects.count == 1
+                        && fee.exhaust_source
                         && self.entity_zone(capture.origin.source)
                             == self.zones().owned(capture.origin.actor, SeatZone::Legend)
                 }
@@ -556,7 +564,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 .resource_trigger_fee(&capture)?
                 .and_then(|fee| fee.objects)
         {
-            if objects.candidates.is_empty() {
+            if objects.candidates.len() < usize::from(objects.count) {
                 return Err(BallotError::StaleRequest.into());
             }
             if objects.action == BURN_TOP {
@@ -564,7 +572,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     index,
                     announcement,
                     deflect,
-                    Some((BURN_TOP, objects.candidates[0])),
+                    Some((BURN_TOP, vec![objects.candidates[0]])),
                 );
             }
             if objects.action == BANISH_SOURCE_TRIGGER_FEE {
@@ -572,7 +580,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     index,
                     announcement,
                     deflect,
-                    Some((objects.action, capture.origin.source)),
+                    Some((objects.action, vec![capture.origin.source])),
                 );
             }
             let prompt = self.publish_trigger_object_fee(
@@ -598,6 +606,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         may_decline: bool,
     ) -> Result<PriorityPrompt> {
         let request = self.next_priority_request()?;
+        let count = objects.count;
         let mut actions = objects
             .candidates
             .into_iter()
@@ -607,21 +616,30 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 ..ActionSpec::default()
             })
             .collect::<Vec<_>>();
-        if may_decline {
+        if may_decline && count == 1 {
             actions.push(ActionSpec {
                 kind: SKIP_TRIGGER_FEE,
                 ..ActionSpec::default()
             });
         }
+        let schema = if count > 1 {
+            ChoiceSchema::Set {
+                min: count,
+                max: count,
+            }
+        } else {
+            ChoiceSchema::Option
+        };
         self.rebuild_observers(Some(ProjectionBallot {
             active: capture.chooser,
-            schema: ChoiceSchema::Option,
+            schema,
             actions: &actions,
         }))?;
         self.priority_sequence = request.get();
         let ballot = TriggerObjectFeeBallot {
             request,
             index,
+            count,
             capture,
             announcement,
             deflect,
@@ -632,6 +650,65 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         Ok(prompt)
     }
 
+    pub fn submit_trigger_object_fees(
+        &mut self,
+        chooser: SeatId,
+        request: NonZeroU32,
+        options: &[u16],
+    ) -> Result<TriggerTargetSubmission> {
+        let ballot = self
+            .trigger_object_fee_ballot()
+            .filter(|ballot| ballot.request == request && ballot.count > 1)
+            .ok_or(BallotError::StaleRequest)?;
+        if ballot.capture.chooser != chooser {
+            return Err(BallotError::WrongSeat.into());
+        }
+        if self.pending_triggers.get(ballot.index) != Some(&ballot.capture)
+            || !self
+                .trigger_placement_options()
+                .any(|index| ballot.index == index)
+        {
+            return Err(BallotError::StaleRequest.into());
+        }
+        if options.len() != usize::from(ballot.count)
+            || options.windows(2).any(|pair| pair[0] >= pair[1])
+        {
+            return Err(BallotError::InvalidOption.into());
+        }
+        let observer = &self.entry.observers[usize::from(chooser.index())];
+        if !observer.is_current(self.world()) {
+            return Err(BallotError::StaleProjection.into());
+        }
+        let mut selected = Vec::with_capacity(options.len());
+        let mut action_kind = None;
+        for &raw in options {
+            let index = usize::from(raw);
+            let action = ballot
+                .actions
+                .get(index)
+                .ok_or(BallotError::InvalidOption)?;
+            let candidate = observer
+                .observe_view()
+                .candidates
+                .and_then(|candidates| candidates.get(index))
+                .filter(|candidate| candidate.kind == action.kind)
+                .ok_or(BallotError::StaleProjection)?;
+            let object = candidate
+                .subject
+                .and_then(|handle| observer.resolve_handle(self.world(), handle))
+                .filter(|object| action.subject == Some(*object))
+                .ok_or(BallotError::StaleProjection)?;
+            action_kind = Some(action.kind);
+            selected.push(object);
+        }
+        self.commit_trigger_fee(
+            ballot.index,
+            ballot.announcement.clone(),
+            ballot.deflect,
+            Some((action_kind.ok_or(BallotError::InvalidOption)?, selected)),
+        )
+    }
+
     pub fn submit_trigger_object_fee(
         &mut self,
         chooser: SeatId,
@@ -639,7 +716,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     ) -> Result<TriggerTargetSubmission> {
         let ballot = self
             .trigger_object_fee_ballot()
-            .filter(|ballot| ballot.request == response.request)
+            .filter(|ballot| ballot.request == response.request && ballot.count == 1)
             .ok_or(BallotError::StaleRequest)?;
         if ballot.capture.chooser != chooser {
             return Err(BallotError::WrongSeat.into());
@@ -687,7 +764,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             ballot.index,
             ballot.announcement.clone(),
             ballot.deflect,
-            Some((action.kind, selected)),
+            Some((action.kind, vec![selected])),
         )
     }
 
@@ -696,7 +773,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         index: usize,
         mut announcement: Announcement,
         deflect: u16,
-        object: Option<(u16, EntityRef)>,
+        object: Option<(u16, Vec<EntityRef>)>,
     ) -> Result<TriggerTargetSubmission> {
         let capture = self.pending_triggers[index].clone();
         let chooser = capture.chooser;
@@ -705,10 +782,14 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             let fee = self
                 .resource_trigger_fee(&capture)?
                 .ok_or(BallotError::StaleRequest)?;
-            match (&fee.objects, object) {
+            match (&fee.objects, &object) {
                 (None, None) => {}
                 (Some(objects), Some((action, selected)))
-                    if objects.action == action && objects.candidates.contains(&selected) => {}
+                    if objects.action == *action
+                        && selected.len() == usize::from(objects.count)
+                        && selected.iter().enumerate().all(|(i, item)| {
+                            objects.candidates.contains(item) && !selected[..i].contains(item)
+                        }) => {}
                 _ => return Err(BallotError::InvalidOption.into()),
             }
             let costs = self
@@ -752,10 +833,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     },
                 );
             }
-            if let Some((action, selected)) = object {
+            if let Some((action, ref selected)) = object {
                 paid.stages[0].push(PaymentFact::Objects {
                     action,
-                    selected: vec![selected],
+                    selected: selected.clone(),
                 });
             }
             paid_state = Some((
@@ -791,31 +872,35 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                         .zones()
                         .owned(actor, SeatZone::Trash)
                         .ok_or(BallotError::WrongSeat)?;
-                    next.discard_hand_cards(actor, &[selected], trash)?;
+                    next.discard_hand_cards(actor, &selected, trash)?;
                 }
                 DESTROY_TRIGGER_FEE => {
                     let prepared = prepared.ok_or(MatchError::InvalidTriggerChoice)?;
-                    let result = next.begin_trigger_cost_death(index, prepared, selected)?;
+                    let result = next.begin_trigger_cost_death(index, prepared, &selected)?;
                     *self = next;
                     return Ok(result);
                 }
                 RETURN_TRIGGER_FEE => {
                     let hand = pack_symbol(next.pack, "zone", "hand")
                         .ok_or(MatchError::MissingSymbol("hand"))?;
-                    next.return_to_owners(actor, &[selected], hand)?;
+                    next.return_to_owners(actor, &selected, hand)?;
                 }
                 RECYCLE_SOURCE => {
                     let deck = pack_symbol(next.pack, "zone", "deck")
                         .ok_or(MatchError::MissingSymbol("deck"))?;
-                    next.return_to_owners(actor, &[selected], deck)?;
+                    next.return_to_owners(actor, &selected, deck)?;
                 }
                 BANISH_SOURCE_TRIGGER_FEE => {
                     let banish = pack_symbol(next.pack, "zone", "banish")
                         .ok_or(MatchError::MissingSymbol("banish"))?;
-                    next.return_to_owners(actor, &[selected], banish)?;
+                    next.return_to_owners(actor, &selected, banish)?;
                 }
                 REMOVE_BUFF_TRIGGER_FEE => {
-                    next.spend_unit_buff(selected)?;
+                    next.spend_unit_buff(selected[0])?;
+                }
+                REMOVE_EMPOWER_TRIGGER_FEE => {
+                    let counter = next.rules.showdown_members.empowered_counter();
+                    next.set_board_counter(actor, selected[0], counter, 0)?;
                 }
                 _ => return Err(BallotError::InvalidOption.into()),
             }
@@ -1037,6 +1122,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                         available &= !legal.is_empty();
                         objects = Some(TriggerFeeObjects {
                             action: RETURN_TRIGGER_FEE,
+                            count: 1,
                             candidates: legal,
                         });
                         continue;
@@ -1058,6 +1144,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                         available &= !legal.is_empty();
                         objects = Some(TriggerFeeObjects {
                             action: RECYCLE_SOURCE,
+                            count: 1,
                             candidates: legal,
                         });
                         continue;
@@ -1083,6 +1170,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                         available &= !legal.is_empty();
                         objects = Some(TriggerFeeObjects {
                             action: BURN_TOP,
+                            count: 1,
                             candidates: legal,
                         });
                         continue;
@@ -1099,15 +1187,19 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     available &= legal;
                     objects = Some(TriggerFeeObjects {
                         action: BANISH_SOURCE_TRIGGER_FEE,
+                        count: 1,
                         candidates: legal.then_some(source).into_iter().collect(),
                     });
                 }
                 PaymentRef::Object {
                     action,
                     candidates,
-                    count: [1, 1],
+                    count: [min, max],
                     bind: None,
                 } if objects.is_none()
+                    && min == max
+                    && *min >= 1
+                    && (*min == 1 || matches!(action, ObjectCostActionRef::Destroy))
                     && matches!(
                         action,
                         ObjectCostActionRef::Discard | ObjectCostActionRef::Destroy
@@ -1142,9 +1234,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                             legal.push(object);
                         }
                     }
-                    available &= !legal.is_empty();
+                    available &= legal.len() >= usize::from(*min);
                     objects = Some(TriggerFeeObjects {
                         action: kind,
+                        count: *min,
                         candidates: legal,
                     });
                 }
@@ -1154,16 +1247,19 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     count: [1, 1],
                     bind: None,
                 } if objects.is_none()
-                    && Some(counter.id) == pack_symbol(self.pack, "counter", "buff")
+                    && (Some(counter.id) == pack_symbol(self.pack, "counter", "buff")
+                        || Some(counter.id) == pack_symbol(self.pack, "counter", "empowered"))
                     && eval.int(amount.index)? == 1 =>
                 {
                     let actor = capture.origin.actor;
+                    let is_empower =
+                        Some(counter.id) == pack_symbol(self.pack, "counter", "empowered");
+                    let legend_zone = self.zones().owned(actor, SeatZone::Legend);
                     let mut legal = Vec::new();
                     for object in eval.host.entities() {
-                        let eligible = self
-                            .entity_zone(object)
-                            .is_some_and(|zone| self.is_board_zone(zone))
-                            && self.controller(object) == Some(actor)
+                        let eligible = self.entity_zone(object).is_some_and(|zone| {
+                            self.is_board_zone(zone) || (is_empower && legend_zone == Some(zone))
+                        }) && self.controller(object) == Some(actor)
                             && eval.host.counter(object, counter.id).unwrap_or_default() > 0
                             && entity_visible_to(
                                 self.world(),
@@ -1179,7 +1275,12 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     }
                     available &= !legal.is_empty();
                     objects = Some(TriggerFeeObjects {
-                        action: REMOVE_BUFF_TRIGGER_FEE,
+                        action: if is_empower {
+                            REMOVE_EMPOWER_TRIGGER_FEE
+                        } else {
+                            REMOVE_BUFF_TRIGGER_FEE
+                        },
+                        count: 1,
                         candidates: legal,
                     });
                 }

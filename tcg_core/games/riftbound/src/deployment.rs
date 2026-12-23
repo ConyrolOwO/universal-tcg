@@ -2692,7 +2692,10 @@ fn validate_default(
     {
         return Err(DeploymentError::InvalidSource);
     }
-    if !instructed
+    if (!instructed
+        || grant
+            .id
+            .is_some_and(|id| id.value == "always_check_condition"))
         && let Some(condition) = grant.condition
         && !eval.bool(condition.index).map_err(VmError::from)?
     {

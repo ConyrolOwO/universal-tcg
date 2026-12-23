@@ -142,6 +142,10 @@ pub trait SpellState {
         0
     }
 
+    fn repeat_energy_rebates(&self, _world: &WorldState, _actor: SeatId) -> u32 {
+        0
+    }
+
     fn instructed_spell(
         &self,
         _actor: SeatId,
@@ -253,6 +257,7 @@ pub struct SpellChoice<'a> {
 pub enum SpellOrigin {
     Banish,
     Hand,
+    InstructedHand,
     Trash,
     InstructedTrash,
     InstructedBanish,
@@ -261,7 +266,10 @@ pub enum SpellOrigin {
 
 impl SpellOrigin {
     pub(crate) fn instructed(self) -> bool {
-        matches!(self, Self::InstructedTrash | Self::InstructedBanish)
+        matches!(
+            self,
+            Self::InstructedHand | Self::InstructedTrash | Self::InstructedBanish
+        )
     }
 
     fn locked_target_zone(self, spec: &PlaySpecRef<'_>) -> Option<ZoneId> {
@@ -1350,6 +1358,7 @@ impl<'p> Spells<'p> {
                     repeat,
                     minimum_tax
                         .saturating_mul(2 + u32::from(context.board.paid_base_repeats(source))),
+                    context.board.repeat_energy_rebates(world, actor),
                 )?;
                 if !fee.payable && chosen_discount && rule.stat_budget.is_none() {
                     let combined = fee.combined(&cost)?;
@@ -2529,6 +2538,7 @@ impl<'p> Spells<'p> {
         let (origin, origin_kind) = if let Some(permission) = permission {
             let expected = match (permission.staged, permission.origin) {
                 (true, _) => SeatZone::Chain,
+                (false, SpellOrigin::InstructedHand) => SeatZone::Hand,
                 (false, SpellOrigin::InstructedTrash) => SeatZone::Trash,
                 // Preview before the chosen card is banished and staged.
                 (false, SpellOrigin::InstructedBanish)
@@ -2577,7 +2587,9 @@ impl<'p> Spells<'p> {
             return Err(SpellError::Unsupported(card));
         }
         let spec = self.cached_play(card)?.ok_or(match origin {
-            SpellOrigin::Hand | SpellOrigin::Banish => SpellError::Unsupported(card),
+            SpellOrigin::Hand | SpellOrigin::InstructedHand | SpellOrigin::Banish => {
+                SpellError::Unsupported(card)
+            }
             SpellOrigin::Trash
             | SpellOrigin::InstructedTrash
             | SpellOrigin::InstructedBanish
@@ -2605,7 +2617,10 @@ impl<'p> Spells<'p> {
                     .transpose()?;
                 (None, route, exit)
             }
-            SpellOrigin::Hand | SpellOrigin::Banish | SpellOrigin::InstructedBanish => {
+            SpellOrigin::Hand
+            | SpellOrigin::InstructedHand
+            | SpellOrigin::Banish
+            | SpellOrigin::InstructedBanish => {
                 let route = spec.default.as_ref().ok_or(SpellError::Unsupported(card))?;
                 if route.condition.is_some()
                     || !matches!(
@@ -2658,7 +2673,10 @@ impl<'p> Spells<'p> {
                 && ((!granted_trash
                     && !matches!(
                         origin,
-                        SpellOrigin::Hand | SpellOrigin::Banish | SpellOrigin::InstructedBanish
+                        SpellOrigin::Hand
+                            | SpellOrigin::InstructedHand
+                            | SpellOrigin::Banish
+                            | SpellOrigin::InstructedBanish
                     ))
                     || !spec.targets.is_empty()
                     || !spec.alt_routes.is_empty()

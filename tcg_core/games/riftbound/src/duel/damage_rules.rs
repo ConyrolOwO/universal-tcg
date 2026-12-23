@@ -214,6 +214,7 @@ impl BattlefieldPolicy for LethalDamagePolicy<'_> {
 pub(super) struct DamageShield {
     target: EntityRef,
     pub(super) remaining: u32,
+    one_shot_full: bool,
     source: PreventionSource,
 }
 
@@ -243,7 +244,17 @@ impl DamageShield {
 }
 
 fn prevent(shields: &mut [DamageShield], target: EntityRef, mut amount: u32) -> u32 {
-    for shield in shields.iter_mut().filter(|shield| shield.target == target) {
+    if amount == 0 {
+        return 0;
+    }
+    for shield in shields
+        .iter_mut()
+        .filter(|shield| shield.target == target && shield.has_remaining())
+    {
+        if shield.one_shot_full {
+            shield.remaining = 0;
+            return 0;
+        }
         let prevented = shield.remaining.min(amount);
         shield.remaining -= prevented;
         amount -= prevented;
@@ -254,10 +265,16 @@ fn prevent(shields: &mut [DamageShield], target: EntityRef, mut amount: u32) -> 
     amount
 }
 
+fn has_one_shot_full_shield(shields: &[DamageShield], target: EntityRef) -> bool {
+    shields
+        .iter()
+        .any(|shield| shield.target == target && shield.one_shot_full && shield.has_remaining())
+}
+
 fn prevention(shields: &[DamageShield], target: EntityRef) -> u32 {
     shields
         .iter()
-        .filter(|shield| shield.target == target)
+        .filter(|shield| shield.target == target && !shield.one_shot_full)
         .fold(0u32, |total, shield| total.saturating_add(shield.remaining))
 }
 
@@ -355,9 +372,14 @@ impl BattlefieldPolicy for SpellDamagePolicy<'_, '_> {
                     if let Some(shield) = shields.iter_mut().find(|shield| {
                         shield.target == target && shield.source == chosen && shield.has_remaining()
                     }) {
-                        let prevented = shield.remaining.min(amount);
-                        shield.remaining -= prevented;
-                        amount -= prevented;
+                        if shield.one_shot_full {
+                            shield.remaining = 0;
+                            amount = 0;
+                        } else {
+                            let prevented = shield.remaining.min(amount);
+                            shield.remaining -= prevented;
+                            amount -= prevented;
+                        }
                     } else {
                         amount = 0;
                     }
@@ -414,7 +436,9 @@ impl<P: CombatPolicy> CombatPolicy for CombatDamagePolicy<'_, '_, P> {
         hit: &CombatHit,
         might: u32,
     ) -> Option<u32> {
-        if self.damage_rules.immune(board, hit.before.lki.entity) {
+        if self.damage_rules.immune(board, hit.before.lki.entity)
+            || has_one_shot_full_shield(self.original_shields, hit.before.lki.entity)
+        {
             return None;
         }
         let minimum = if self.controllers & seat_bit(hit.assigner) != 0 {
@@ -487,8 +511,15 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let [Immediate::Int(remaining)] = arguments else {
             return Err(VmError::Malformed("expected a damage prevention amount"));
         };
-        let remaining = u32::try_from(*remaining)
-            .map_err(|_| VmError::Malformed("invalid damage prevention amount"))?;
+        let (remaining, one_shot_full) = if *remaining == -1 {
+            (u32::MAX, true)
+        } else {
+            (
+                u32::try_from(*remaining)
+                    .map_err(|_| VmError::Malformed("invalid damage prevention amount"))?,
+                false,
+            )
+        };
         if let [selection] = spell.paid.targets.as_slice()
             && let [target] = selection.objects.as_slice()
             && self
@@ -499,6 +530,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             self.damage_effects.shields.push(DamageShield {
                 target: *target,
                 remaining,
+                one_shot_full,
                 source,
             });
             self.observe_causal_modify_targets(&[*target]);
@@ -506,7 +538,38 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         Ok(HostStep::Complete(()))
     }
 
-    pub fn prepare_combat_assignment(&self, rules: AssignmentRules) -> Result<Combat> {
+    pub fn combat_assignment_rules(&self) -> AssignmentRules {
+        let Some(showdown) = self.turn.priority().showdown() else {
+            return AssignmentRules::default();
+        };
+        let view = self.view();
+        let mut rules = AssignmentRules::default();
+        for unit in view.zone_members(showdown.battlefield).unwrap_or_default() {
+            if view.has_self_trait(unit, "ignore_tank") {
+                if view.controller(unit) == Some(showdown.attacker) {
+                    rules.ignore_attacker_targets_tank = true;
+                } else if view
+                    .controller(unit)
+                    .is_some_and(|c| c != showdown.attacker)
+                {
+                    rules.ignore_defender_targets_tank = true;
+                }
+            }
+        }
+        for object in self.friendly_permanents(showdown.attacker) {
+            if view.has_self_trait(object, "recall_all_on_attacking_tie") {
+                rules.recall_defenders_on_tie = true;
+                break;
+            }
+        }
+        rules
+    }
+
+    pub fn prepare_combat_assignment(&self, mut rules: AssignmentRules) -> Result<Combat> {
+        let board_rules = self.combat_assignment_rules();
+        rules.ignore_attacker_targets_tank |= board_rules.ignore_attacker_targets_tank;
+        rules.ignore_defender_targets_tank |= board_rules.ignore_defender_targets_tank;
+        rules.recall_defenders_on_tie |= board_rules.recall_defenders_on_tie;
         let priority = self.turn.priority();
         let showdown = priority
             .showdown()
@@ -534,6 +597,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             |unit| {
                 if self.rules.damage.immune(&self.view(), unit.unit) {
                     return None;
+                }
+                if has_one_shot_full_shield(&self.damage_effects.shields, unit.unit) {
+                    return Some(u32::MAX);
                 }
                 let enemy =
                     SeatId::new(unit.controller.index() ^ 1).expect("Riftbound is two-seat");

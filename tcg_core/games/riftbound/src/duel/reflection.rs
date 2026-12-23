@@ -178,6 +178,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     ) -> Result<()> {
         let slot = self
             .temporary_expiry_slot(definition)
+            .or_else(|| {
+                (0..self.pack.cards.len() as u32)
+                    .map(CardDefId)
+                    .find_map(|card| self.temporary_expiry_slot(card))
+            })
             .ok_or(VmError::Malformed(
                 "Temporary grant has no expiry declaration",
             ))?;
@@ -206,6 +211,20 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     })
                 })
         })
+    }
+
+    pub(super) fn duplicate_queued_copy(&mut self, original: EntityRef, copy_object: EntityRef) {
+        if let Some(mut pending_copy) = self
+            .unit_copies
+            .queued
+            .iter()
+            .find(|copy| copy.token == original)
+            .cloned()
+        {
+            pending_copy.token = copy_object;
+            pending_copy.expiry.token = copy_object;
+            self.unit_copies.queued.push(pending_copy);
+        }
     }
 
     pub(super) fn capture_copy_token(

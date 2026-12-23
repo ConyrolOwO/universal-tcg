@@ -658,6 +658,7 @@ impl<'p> Triggers<'p> {
             host,
             data: &[],
             subject_traits: None,
+            subject_buff: None,
         };
         self.capture_in_view(world, &view, event, active, extra, observes)
     }
@@ -670,7 +671,12 @@ impl<'p> Triggers<'p> {
         before: UnitBeforeCombatEvent,
         active: SeatId,
     ) -> Result<Vec<CapturedTrigger>, TriggerError> {
-        let view = SnapshotView::for_event(host, event, Some(before));
+        let view = SnapshotView::for_event(
+            host,
+            event,
+            Some(before),
+            crate::pack_symbol(self.pack, "counter", "buff"),
+        );
         let additional = if self.death_events.contains(&Some(event.kind)) {
             self.additional_deathknells(&view, before.lki.entity)?
         } else {
@@ -922,6 +928,7 @@ impl<'p> Triggers<'p> {
                     host,
                     data: &event.lki,
                     subject_traits: view.subject_traits,
+                    subject_buff: view.subject_buff,
                 };
                 let prior = snapshot
                     .derived
@@ -1169,15 +1176,18 @@ impl<'p> Triggers<'p> {
                     return Err(TriggerError::InvalidTargets);
                 };
                 if announcement.targets.len() != 1
-                    || chosen.len() > 1
+                    || chosen.len() > usize::from(selection.count[1])
                     || chosen
                         .iter()
                         .any(|target| !selection.candidates.contains(target))
                 {
                     return Err(TriggerError::InvalidTargets);
                 }
-                if chosen.is_empty() {
+                if chosen.is_empty() && selection.count[0] == 0 {
                     return Ok(None);
+                }
+                if chosen.len() < usize::from(selection.count[0]) {
+                    return Err(TriggerError::InvalidTargets);
                 }
                 if let [VmValue::Zone(zone)] = captured.captures.as_slice() {
                     move_destination = Some(*zone);
@@ -1246,6 +1256,7 @@ impl<'p> Triggers<'p> {
             host,
             data: captured.lki(),
             subject_traits: None,
+            subject_buff: None,
         };
         let context = EvalContext {
             targets: &announcement.targets,
@@ -1333,6 +1344,7 @@ impl<'p> Triggers<'p> {
             host,
             data: capture.lki(),
             subject_traits: None,
+            subject_buff: None,
         };
         let context = context(self.pack, spec, &view, capture.origin, &inputs);
         let mut candidates = Vec::new();
@@ -1414,6 +1426,7 @@ impl<'p> Triggers<'p> {
             host,
             data: capture.lki(),
             subject_traits: None,
+            subject_buff: None,
         };
         let context = EvalContext {
             targets: selected,
@@ -1461,6 +1474,7 @@ impl<'p> Triggers<'p> {
             host,
             data: capture.lki(),
             subject_traits: None,
+            subject_buff: None,
         };
         let context = EvalContext {
             targets: &prepared.targets,
@@ -1707,6 +1721,7 @@ pub(crate) struct SnapshotView<'a, H> {
     host: &'a H,
     data: &'a [LkiSnapshot],
     subject_traits: Option<(EntityRef, u128, bool)>,
+    subject_buff: Option<(EntityRef, u32, i32)>,
 }
 
 impl<'a, H> SnapshotView<'a, H> {
@@ -1714,11 +1729,15 @@ impl<'a, H> SnapshotView<'a, H> {
         host: &'a H,
         event: &'a Event<Committed<'_>>,
         casualty: Option<UnitBeforeCombatEvent>,
+        buff_counter: Option<u32>,
     ) -> Self {
         Self {
             host,
             data: &event.lki,
             subject_traits: casualty.map(|before| (before.lki.entity, before.traits, before.token)),
+            subject_buff: casualty
+                .zip(buff_counter)
+                .map(|(before, counter)| (before.lki.entity, counter, before.buffs)),
         }
     }
 
@@ -1851,6 +1870,12 @@ impl<H: ExprHost> ExprHost for SnapshotView<'_, H> {
     }
 
     fn counter(&self, entity: EntityRef, counter: u32) -> Option<i32> {
+        if let Some((subject, buff, amount)) = self.subject_buff
+            && subject == entity
+            && buff == counter
+        {
+            return Some(amount);
+        }
         match self.get(entity) {
             Some(snapshot) => self.host.counter_at_snapshot(snapshot, counter),
             None => self.host.counter(entity, counter),

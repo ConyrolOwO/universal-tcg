@@ -398,7 +398,16 @@ impl<'p> Spells<'p> {
             .repeat_costs
             .first()
             .map(|cost| {
-                let mut fee = self.repeat_fee(&funding, context.pools, eval, cost, 0)?;
+                let mut fee = self.repeat_fee(
+                    &funding,
+                    context.pools,
+                    eval,
+                    cost,
+                    0,
+                    context
+                        .board
+                        .repeat_energy_rebates(context.world, eval.actor),
+                )?;
                 let rebate = context
                     .board
                     .optional_cost_rebates(context.world, eval.actor);

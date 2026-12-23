@@ -148,6 +148,42 @@ impl BoardView<'_, '_> {
         })
     }
 
+    pub(crate) fn prevents_unit_awaken(&self, target: EntityRef) -> bool {
+        self.public_permanents().any(|source| {
+            self.controller(source).is_some_and(|controller| {
+                self.restricts_action_on(controller, source, target, "awaken_unit")
+            })
+        })
+    }
+
+    pub(crate) fn unused_unit_token_duplicators(&self, actor: SeatId) -> Vec<EntityRef> {
+        let catalog = &self.model.catalog;
+        let Some(id) = pack_symbol(catalog.pack, "trait", "duplicate_unit_token_once") else {
+            return Vec::new();
+        };
+        self.public_permanents()
+            .filter(|&source| {
+                self.controller(source) == Some(actor)
+                    && !self.services.facts.used_token_duplicators.contains(&source)
+                    && self
+                        .entity_zone(source)
+                        .and_then(|zone| self.zone_kind(zone))
+                        == catalog.battlefield_kind
+                    && self
+                        .card_definition(source)
+                        .and_then(|card| catalog.entry_rules.get(&card))
+                        .is_some_and(|rules| {
+                            rules.iter().any(|rule| {
+                                rule.modifiers_for_actor(self, source, source, actor)
+                                    .is_ok_and(|changes| {
+                                        changes.contains(&VmModifier::AddTrait(id))
+                                    })
+                            })
+                        })
+            })
+            .collect()
+    }
+
     pub(super) fn apply_unit_stats(
         &self,
         target: EntityRef,

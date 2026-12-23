@@ -311,7 +311,9 @@ impl PriorityAction {
                 }) | match option.origin {
                     SpellOrigin::Hand | SpellOrigin::Banish => 0,
                     SpellOrigin::Trash => SPELL_FLOW,
-                    SpellOrigin::InstructedTrash | SpellOrigin::InstructedBanish => 0,
+                    SpellOrigin::InstructedHand
+                    | SpellOrigin::InstructedTrash
+                    | SpellOrigin::InstructedBanish => 0,
                     SpellOrigin::Concealed { .. } => SPELL_CONCEALED,
                 },
                 aux: match option.origin {

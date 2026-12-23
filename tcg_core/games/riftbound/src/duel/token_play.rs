@@ -18,6 +18,7 @@ use crate::{
 mod tests;
 
 const TOKEN_DESTINATION_ACTION: u16 = 261;
+pub(super) const TOKEN_DUPLICATE: u16 = 1 << 13;
 pub(super) const TOKEN_REPLACEMENT: u16 = 1 << 14;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -336,6 +337,7 @@ impl TokenDestinationBallot {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 struct PendingToken {
     replacement: Option<CardDefId>,
+    duplicator: Option<EntityRef>,
     actor: SeatId,
     definition: CardDefId,
     object: EntityRef,
@@ -485,12 +487,20 @@ impl TokenPlays {
         }
         // The same locations and acceleration elections remain available.
         // The replacement affects just this child, before chain admission.
+        let base_len = actions.len();
         if token.replacement.is_some() {
-            destinations.extend_from_within(..);
-            let start = actions.len();
-            actions.extend_from_within(..);
-            for action in &mut actions[start..] {
+            destinations.extend_from_within(..base_len);
+            actions.extend_from_within(..base_len);
+            for action in &mut actions[base_len..base_len * 2] {
                 action.flags |= TOKEN_REPLACEMENT;
+            }
+        }
+        if token.duplicator.is_some() {
+            let current_len = actions.len();
+            destinations.extend_from_within(..current_len);
+            actions.extend_from_within(..current_len);
+            for action in &mut actions[current_len..] {
+                action.flags |= TOKEN_DUPLICATE;
             }
         }
         Ok(Some(TokenDestinationBallot {
@@ -549,7 +559,7 @@ impl TokenPlays {
         let payment = context
             .accelerations
             .iter()
-            .find(|(mode, _)| *mode as u16 == flags & !TOKEN_REPLACEMENT)
+            .find(|(mode, _)| *mode as u16 == flags & !(TOKEN_REPLACEMENT | TOKEN_DUPLICATE))
             .map(|(_, cost)| cost.clone());
         self.bind_destination(Some(destination));
         self.pending.front_mut().ok_or(stale)?.requested_ready |= payment.is_some();
@@ -565,6 +575,7 @@ impl TokenPlays {
             next.destination.is_none()
                 || !context.accelerations.is_empty()
                 || next.replacement.is_some()
+                || next.duplicator.is_some()
         }) else {
             return Ok(None);
         };
@@ -672,6 +683,7 @@ impl TokenPlays {
                 .expect("new token exists in its Chain");
             new.push(PendingToken {
                 replacement: None,
+                duplicator: None,
                 actor,
                 definition: batch.definition,
                 object,
@@ -829,14 +841,24 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let replacement = (token.kind == DeploymentKind::Unit)
             .then(|| self.view().unit_token_replacement(token.actor))
             .flatten();
-        if token.destination.is_some() && accelerations.is_empty() && replacement.is_none() {
+        let duplicator = (token.kind == DeploymentKind::Unit)
+            .then(|| {
+                self.view()
+                    .unused_unit_token_duplicators(token.actor)
+                    .into_iter()
+                    .next()
+            })
+            .flatten();
+        if token.destination.is_some()
+            && accelerations.is_empty()
+            && replacement.is_none()
+            && duplicator.is_none()
+        {
             return Ok(false);
         }
-        self.token_plays
-            .pending
-            .front_mut()
-            .expect("pending child")
-            .replacement = replacement;
+        let front = self.token_plays.pending.front_mut().expect("pending child");
+        front.replacement = replacement;
+        front.duplicator = duplicator;
         let token = self.token_plays.pending.front().expect("pending child");
         let request = self.next_priority_request()?;
         let view = self.board.view(
@@ -915,8 +937,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             response,
             |_, site| permitted.contains(&site),
         )?;
-        let replace = ballot.actions[usize::from(response.option)].flags & TOKEN_REPLACEMENT != 0;
-        let result = self.finalize_token_choice(id, token, payment, replace);
+        let flags = ballot.actions[usize::from(response.option)].flags;
+        let replace = flags & TOKEN_REPLACEMENT != 0;
+        let duplicate = flags & TOKEN_DUPLICATE != 0;
+        let result = self.finalize_token_choice(id, token, payment, replace, duplicate);
         if result.is_ok() {
             self.invalidate_priority_ballot();
         } else {
@@ -948,6 +972,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         token: PendingToken,
         payment: Option<CostBundle>,
         replace: bool,
+        duplicate: bool,
     ) -> Result<Window> {
         let replacement = if replace {
             let definition = token
@@ -964,6 +989,15 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 },
             )?;
             Some((definition, keywords))
+        } else {
+            None
+        };
+        let duplicator = if duplicate {
+            Some(
+                token
+                    .duplicator
+                    .ok_or(TokenPlayError::StaleDestinationChoice)?,
+            )
         } else {
             None
         };
@@ -993,6 +1027,87 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 .set_keywords(child.object.entity, keywords)?;
             child.definition = definition;
             child.requested_ready = accelerated;
+        }
+        if let Some(zilean) = duplicator {
+            let (copy_def, copy_keywords, copy_ready) =
+                if let Some((definition, keywords)) = replacement {
+                    (definition, keywords, false)
+                } else {
+                    let (_, keywords) = template(
+                        self.pack,
+                        TokenBatch {
+                            definition: token.definition,
+                            actor: token.actor,
+                            requires_unit: true,
+                            count: 1,
+                            ready: token.requested_ready,
+                        },
+                    )?;
+                    (token.definition, keywords, token.requested_ready)
+                };
+            let chain = self
+                .entry
+                .zones
+                .owned(token.actor, SeatZone::Chain)
+                .ok_or(TokenPlayError::InvalidProducer)?;
+            let slot = u16::try_from(
+                self.entry
+                    .world
+                    .members(chain)
+                    .ok_or(WorldError::NoZone(chain))?
+                    .len(),
+            )
+            .map_err(|_| TokenPlayError::ChainCapacity)?;
+            let physical = self.entry.world.add_entity(
+                EntityState {
+                    definition: copy_def,
+                    owner: token.actor,
+                    controller: token.actor,
+                    orientation: EXHAUSTED,
+                    keywords: copy_keywords,
+                    ..EntityState::default()
+                },
+                Location { zone: chain, slot },
+            )?;
+            let copy_object = self
+                .entry
+                .world
+                .bind_entity(physical)
+                .expect("new duplicated token exists in its Chain");
+            let copy_token = PendingToken {
+                replacement: None,
+                duplicator: None,
+                actor: token.actor,
+                definition: copy_def,
+                object: copy_object,
+                destination: token.destination,
+                placement_count: 1,
+                producer: token.producer,
+                requested_ready: copy_ready,
+                kind: token.kind,
+            };
+            #[cfg(test)]
+            birth_trace::record(&[copy_token]);
+            self.token_plays.pending.insert(1, copy_token);
+            self.facts.used_token_duplicators.insert(zilean);
+            if !replace {
+                self.duplicate_queued_copy(token.object, copy_object);
+            }
+            for capture in &mut self.pending_triggers {
+                if !capture.is_reflexive()
+                    || capture.origin.chain_item != Some(token.producer.get())
+                {
+                    continue;
+                }
+                for value in &mut capture.captures {
+                    if let tcg_ir::vm::VmValue::EntitySet(objects) = value
+                        && objects.contains(&token.object)
+                        && !objects.contains(&copy_object)
+                    {
+                        objects.push(copy_object);
+                    }
+                }
+            }
         }
         self.promote_token_after_cleanup(id)?
             .ok_or_else(|| TokenPlayError::DestinationChoice.into())

@@ -38,6 +38,7 @@ const EXHAUST_UNIT: u16 = 0x37;
 const SELF_DISEMPOWER: u16 = 0x38;
 const SELF_DESTROY: u16 = 0x3a;
 const EXHAUST_DONOR: u16 = 0x3b;
+const SELF_REMOVE_BUFF: u16 = 0x3f;
 static EMPTY_BINDINGS: Bindings = Bindings::new();
 static EMPTY_TARGETS: TargetBindings = TargetBindings::new();
 
@@ -352,9 +353,15 @@ enum BodyProfile {
     DrawAfterExhaust,
     DiscardThenDraw,
     OrientTarget,
+    OrientSelf,
     OrientGroup,
     PlayModifier,
     UnitDiscount,
+    RegisterTurnReplacement,
+    OpponentGuessDraw,
+    RelocateSelfToField,
+    DamageTarget,
+    GrantSelfKeywords,
 }
 
 impl BodyProfile {
@@ -376,6 +383,9 @@ impl BodyProfile {
                 | Self::OrientTarget
                 | Self::OrientGroup
                 | Self::NamedTag
+                | Self::RegisterTurnReplacement
+                | Self::RelocateSelfToField
+                | Self::DamageTarget
         )
     }
 
@@ -405,6 +415,7 @@ impl BodyProfile {
                 | Self::OrientTarget
                 | Self::OrientGroup
                 | Self::NamedTag
+                | Self::DamageTarget
         )
     }
 }
@@ -608,6 +619,12 @@ fn body_profile(pack: &ArchivedGamePack, spec: &ActivationSpecRef<'_>) -> Option
                 {
                     return Some(BodyProfile::RelocateFromLegend);
                 }
+                if matches!(
+                    spec.targets[0].bind.value,
+                    "enemy_battlefield" | "open_battlefield"
+                ) {
+                    return Some(BodyProfile::RelocateSelfToField);
+                }
             }
             if op == Opcode::ForEach
                 && exhaust_donor_filter(spec).is_some()
@@ -673,9 +690,16 @@ fn body_profile(pack: &ArchivedGamePack, spec: &ActivationSpecRef<'_>) -> Option
             if operation == symbol_tag("add_modifier") && spec.id.value == "rules-named-tag" {
                 return Some(BodyProfile::NamedTag);
             }
+            if operation == symbol_tag("register_turn_replacement") {
+                return Some(BodyProfile::RegisterTurnReplacement);
+            }
+            if operation == symbol_tag("deal_damage") {
+                return Some(BodyProfile::DamageTarget);
+            }
             return (operation == symbol_tag("set_orientation"))
                 .then_some(BodyProfile::OrientTarget);
         }
+        Opcode::ChooseMode => return Some(BodyProfile::OpponentGuessDraw),
         Opcode::EmitIntent => {}
         _ => return None,
     }
@@ -688,7 +712,13 @@ fn body_profile(pack: &ArchivedGamePack, spec: &ActivationSpecRef<'_>) -> Option
             Some(BodyProfile::Equip)
         }
         tag if tag == symbol_tag("return_to_owner") => Some(BodyProfile::ReturnObject),
+        tag if tag == symbol_tag("grant_keywords") && spec.targets.is_empty() => {
+            Some(BodyProfile::GrantSelfKeywords)
+        }
         tag if tag == symbol_tag("grant_keywords") => Some(BodyProfile::GrantKeywords),
+        tag if tag == symbol_tag("set_orientation") && spec.targets.is_empty() => {
+            Some(BodyProfile::OrientSelf)
+        }
         tag if (tag == symbol_tag("set_group_orientation") || tag == symbol_tag("add_group_modifier"))
             && spec.cost.stages.iter().flat_map(|stage| &stage.payments).any(|fee| matches!(fee,
                 PaymentRef::Object { action: ObjectCostActionRef::RemoveCounter { counter, .. }, .. } if counter.name == "empowered"
@@ -817,15 +847,34 @@ fn signature(spec: &ActivationSpecRef<'_>, body: BodyProfile) -> bool {
                 .count()
                 == 1)
         && !spec.objects_before_targets
-        && spec.usage_limit.is_none_or(|limit| {
-            (body.has_exhaust_donor()
-                || matches!(
-                    body,
-                    BodyProfile::StrengthenSelf | BodyProfile::ExchangePositions
-                ))
-                && limit.scope == UsageScope::PerIncarnation
-                && limit.reset == UsageReset::PerTurn
-        })
+        && {
+            let spends_self_buff = spec
+                .cost
+                .stages
+                .iter()
+                .flat_map(|stage| &stage.payments)
+                .any(|payment| {
+                    matches!(
+                        payment,
+                        PaymentRef::Object {
+                            action: ObjectCostActionRef::RemoveCounter { counter, .. },
+                            count: [1, 1],
+                            bind: None,
+                            ..
+                        } if counter.name == "buff"
+                    )
+                });
+            spec.usage_limit.is_none_or(|limit| {
+                (body.has_exhaust_donor()
+                    || spends_self_buff
+                    || matches!(
+                        body,
+                        BodyProfile::StrengthenSelf | BodyProfile::ExchangePositions
+                    ))
+                    && limit.scope == UsageScope::PerIncarnation
+                    && limit.reset == UsageReset::PerTurn
+            })
+        }
         && (!body.has_exhaust_donor() || exhaust_donor_filter(spec).is_some())
         && if body == BodyProfile::OrientGroup {
             matches!(spec.targets.as_slice(), [target]
@@ -841,7 +890,18 @@ fn signature(spec: &ActivationSpecRef<'_>, body: BodyProfile) -> bool {
         }
         && spec.condition.is_some()
         && matches!(spec.timing, TimingRef::Named(timing) if timing.name ==
-            if body == BodyProfile::ReactiveDraw { "reaction" } else if body.is_legend_action() || matches!(body,BodyProfile::BanishReplaySelf | BodyProfile::RelocateSelf | BodyProfile::RelocateToDonor | BodyProfile::ExchangePositions) || (body == BodyProfile::RestrictTarget && !matches!(spec.active_zones.as_slice(), [zone] if zone.name == "legend")) { "action" } else { "own_main_priority" })
+        if body == BodyProfile::ReactiveDraw {
+            "reaction"
+        } else if body.is_legend_action()
+            || matches!(body, BodyProfile::BanishReplaySelf | BodyProfile::RelocateSelf | BodyProfile::RelocateToDonor | BodyProfile::ExchangePositions)
+            || (body == BodyProfile::RestrictTarget
+                && !matches!(spec.active_zones.as_slice(), [zone] if zone.name == "legend")
+                && !spec.cost.stages.iter().flat_map(|s| &s.payments).any(|p| matches!(p, PaymentRef::Object { action: ObjectCostActionRef::RemoveCounter { counter, .. }, .. } if counter.name == "buff")))
+        {
+            "action"
+        } else {
+            "own_main_priority"
+        })
         && spec
             .active_zones
             .iter()
@@ -866,7 +926,7 @@ fn signature(spec: &ActivationSpecRef<'_>, body: BodyProfile) -> bool {
                 } if body == BodyProfile::Equip && minimum == maximum && *minimum > 0)
                 || matches!(payment, PaymentRef::Object {
                     action: ObjectCostActionRef::Discard, count: [1, 1], bind: None, ..
-                } if matches!(body, BodyProfile::BanishReplaySelf | BodyProfile::EmpowerSelf | BodyProfile::PlayUnitTokens))
+                } if matches!(body, BodyProfile::BanishReplaySelf | BodyProfile::EmpowerSelf | BodyProfile::PlayUnitTokens | BodyProfile::RegisterTurnReplacement))
                 || matches!(payment, PaymentRef::Object {
                     action: ObjectCostActionRef::Exhaust, count: [0, 1], bind: Some(_), ..
                 } if body == BodyProfile::Equip)
@@ -876,6 +936,10 @@ fn signature(spec: &ActivationSpecRef<'_>, body: BodyProfile) -> bool {
                     action: ObjectCostActionRef::RemoveCounter { counter, .. },
                     count: [1, 1], bind: None, ..
                 } if matches!(body, BodyProfile::GrantKeywords | BodyProfile::DiscardThenDraw | BodyProfile::DisempowerTarget | BodyProfile::UnitDiscount | BodyProfile::TransferAndRecall) && counter.name == "empowered")
+                || matches!(payment, PaymentRef::Object {
+                    action: ObjectCostActionRef::RemoveCounter { counter, .. },
+                    count: [1, 1], bind: None, ..
+                } if matches!(body, BodyProfile::DamageTarget | BodyProfile::RestrictTarget | BodyProfile::OrientSelf | BodyProfile::GrantSelfKeywords) && counter.name == "buff")
         }))
 }
 
@@ -1045,8 +1109,12 @@ impl<'p> GearActivations<'p> {
                                 | BodyProfile::BattlefieldGear
                                 | BodyProfile::PlayUnitTokens
                                 | BodyProfile::OrientTarget
+                                | BodyProfile::OrientSelf
                                 | BodyProfile::OrientGroup
                                 | BodyProfile::ReturnObject
+                                | BodyProfile::RelocateSelfToField
+                                | BodyProfile::DamageTarget
+                                | BodyProfile::GrantSelfKeywords
                         )
                         && !body.is_legend_action())
                 {
@@ -1527,6 +1595,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let mut power = None;
         let mut exhaust = None;
         let mut disempower = None;
+        let mut remove_buff = None;
         let mut exhaust_unit = None;
         let mut card_cost = None;
         let mut experience = None;
@@ -1622,7 +1691,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     candidates,
                     count: [1, 1],
                     bind: None,
-                } if disempower.is_none() => {
+                } if disempower.is_none() && remove_buff.is_none() => {
                     if board.counter(source, counter.id).unwrap_or_default() <= 0
                         || eval.int(amount.index).map_err(VmError::from)? != 1
                         || !eval
@@ -1631,7 +1700,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     {
                         return Ok(None);
                     }
-                    disempower = Some(candidates.index);
+                    if counter.name == "buff" {
+                        remove_buff = Some(candidates.index);
+                    } else {
+                        disempower = Some(candidates.index);
+                    }
                 }
                 PaymentRef::Object {
                     action: ObjectCostActionRef::Exhaust,
@@ -1741,6 +1814,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                                 BodyProfile::BanishReplaySelf
                                     | BodyProfile::EmpowerSelf
                                     | BodyProfile::PlayUnitTokens
+                                    | BodyProfile::RegisterTurnReplacement
                             ) =>
                         {
                             (
@@ -1928,7 +2002,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         } else {
             return Ok(None);
         };
-        for (action, filter) in [(SELF_DISEMPOWER, disempower), (SELF_EXHAUST, exhaust)] {
+        for (action, filter) in [
+            (SELF_DISEMPOWER, disempower),
+            (SELF_REMOVE_BUFF, remove_buff),
+            (SELF_EXHAUST, exhaust),
+        ] {
             let Some(filter) = filter else {
                 continue;
             };
@@ -2042,6 +2120,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 | BodyProfile::BanishReplaySelf
                 | BodyProfile::EmpowerSelf
                 | BodyProfile::PlayUnitTokens
+                | BodyProfile::RegisterTurnReplacement
         ) {
             return Ok(None);
         }
@@ -2802,6 +2881,18 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 0,
             );
         }
+        let spent_self_buff = request.costs.stages[0].iter().any(|payment| {
+            matches!(
+                payment,
+                Payment::Objects {
+                    action: SELF_REMOVE_BUFF,
+                    ..
+                }
+            )
+        });
+        if spent_self_buff {
+            self.spend_unit_buff(choice.source)?;
+        }
         let item = ActivatedGear {
             paid,
             definition,
@@ -2848,6 +2939,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         }
         if disempowered {
             self.refresh_witness_layers()?;
+        }
+        if spent_self_buff {
+            self.settle_buff_payment(id, choice.actor)?;
         }
         let act_cause = self.make_entity_cause(choice.actor, choice.source, Some(id.get()));
         self.with_active_cause(Some(act_cause), |this| -> Result<()> {
@@ -3106,7 +3200,10 @@ impl PlayPolicy for ActivationPayment<'_> {
                     || self.equip_payer == Some(target)
                     || self.granted_targets.contains(&target)
                     || self.donor == Some((filter, target))
-                    || target == source && state.orientation == READY
+                    || target == source
+                        && (state.orientation == READY
+                            || self.empowerment.is_some()
+                            || self.target != Some(source))
                     || self.card_cost.is_some_and(|card_cost| {
                         card_cost.filter == filter
                             && card_cost.candidates.contains(&target)
@@ -3150,6 +3247,9 @@ impl PlayPolicy for ActivationPayment<'_> {
                         .flatten()
                         .map(|_| ())
                         .ok_or(PlayError::IllegalTarget(self.source));
+                }
+                SELF_REMOVE_BUFF if choices == [self.source] => {
+                    return Ok(());
                 }
                 SELF_EXHAUST if choices == [self.source] => {
                     return context.set_orientation(self.source, EXHAUSTED);
