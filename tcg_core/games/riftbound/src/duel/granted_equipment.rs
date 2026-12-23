@@ -5,13 +5,12 @@ use tcg_core::{
     play::{CostBundle, Payment, PlayRequest, TargetSelection, TargetSpec},
 };
 use tcg_ir::{
-    ArchivedCellValue,
     activation_spec::{ActivationSpecRef, read_activation_spec},
     eval::EvalContext,
     play_spec::{ObjectCostActionRef, PaymentRef, TimingRef},
     vm::{Bindings, TargetBindings},
 };
-use tcg_pack::{ArchivedSlotKind, ArchivedSlotStatus, Opcode, symbol_tag};
+use tcg_pack::{ArchivedSlotKind, ArchivedSlotStatus};
 
 use super::*;
 use crate::{
@@ -51,16 +50,7 @@ fn attachment_cost(spec: &ActivationSpecRef<'_>) -> Option<u32> {
 }
 
 fn is_single_attachment(spec: &ActivationSpecRef<'_>) -> bool {
-    let [body] = spec.body.as_slice() else {
-        return false;
-    };
-    let program = spec.program();
-    program.opcode(*body).is_ok_and(|opcode| opcode == Opcode::EmitIntent)
-        && program.instruction_fields(*body).ok().into_iter().flatten().any(|field| {
-            field.key.to_native() == symbol_tag("intent")
-                && matches!(&field.value, ArchivedCellValue::Node(index) if program.node(index.to_native())
-                    .is_ok_and(|intent| intent.tag.to_native() == symbol_tag("attach")))
-        })
+    matches!(spec.body.as_slice(), [body] if spec.program().emits_intent_tag(*body, "attach"))
 }
 
 impl<'p> GrantedEquipment<'p> {

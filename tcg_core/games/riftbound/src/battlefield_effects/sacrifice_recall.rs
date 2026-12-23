@@ -3,12 +3,10 @@
 use super::*;
 use tcg_core::CardDefId;
 use tcg_ir::{
-    ArchivedCellValue,
     eval::EvalContext,
     replacement_spec::{IntentSubject, read_replacement_spec},
     vm::Origin,
 };
-use tcg_pack::{game_pack::Opcode, symbol_tag};
 
 pub(super) const RULE: &str = "rules-once-sacrifice-recall";
 
@@ -49,38 +47,10 @@ impl BattlefieldEffects<'_> {
             return Ok(());
         }
         let program = rule.program();
-        let expected = [
-            Opcode::ReplaceOriginal,
-            Opcode::SelectCards,
-            Opcode::EmitIntent,
-            Opcode::EmitIntent,
-            Opcode::EmitIntent,
-            Opcode::Branch,
-        ];
-        if !rule.optional
-            || rule.body.len() != expected.len()
-            || rule
-                .body
-                .iter()
-                .zip(expected)
-                .any(|(&index, op)| program.opcode(index).ok() != Some(op))
-        {
+        if !rule.optional || rule.body.len() != 6 || !rule.replaces_original() {
             return Err(invalid());
         }
-        let filter = program
-            .instruction_fields(rule.body[1])
-            .map_err(|_| invalid())?
-            .iter()
-            .find_map(|cell| {
-                if cell.key.to_native() == symbol_tag("filter")
-                    && let ArchivedCellValue::Node(node) = &cell.value
-                {
-                    Some(node.to_native())
-                } else {
-                    None
-                }
-            })
-            .ok_or_else(invalid)?;
+        let filter = rule.select_filter_at(1).map_err(|_| invalid())?;
         let context = EvalContext {
             program,
             pack: self.pack,

@@ -1,10 +1,8 @@
 use tcg_core::{CardDefId, EntityRef, SeatId};
+use tcg_ir::card_payload::CardPayload;
 use tcg_pack::{
     ArchivedGamePack,
-    game_pack::{
-        ArchivedBaseStatValue, ArchivedCardDef, ArchivedCellValue, ArchivedOperandCell,
-        ArchivedSpan, PayloadTag,
-    },
+    game_pack::{ArchivedBaseStatValue, ArchivedCardDef},
 };
 
 use super::{CombatError, CombatUnit};
@@ -159,81 +157,39 @@ struct Payload<'a> {
 
 impl<'a> Payload<'a> {
     fn keyword_amount(&self, name: &str) -> Option<u32> {
-        let root = self.card.payload_root.to_native();
-        let keywords = self.list(self.field(root, "keywords")?)?;
-        let keyword = keywords.iter().find_map(|entry| {
-            let keyword = self.node(&entry.value)?;
-            (self.text(self.field(keyword, "name")?)? == name).then_some(keyword)
-        })?;
-        let occurrences = self.list(self.field(keyword, "occurrences")?)?;
+        let payload = CardPayload::new(self.pack, self.card);
+        let keyword = payload
+            .field_opt(payload.root(), "keywords")?
+            .list_items()
+            .ok()?
+            .find_map(|entry| {
+                let node = entry.as_object()?;
+                (payload.field_opt(node, "name")?.as_str()? == name).then_some(node)
+            })?;
+        let occurrences: Vec<_> = payload
+            .field_opt(keyword, "occurrences")?
+            .list_items()
+            .ok()?
+            .collect();
         // A bare keyword following its numbered declaration can be a reference
         // to that value in rules text. Count declarations, not references.
         let numbered = occurrences.iter().any(|entry| {
-            matches!(
-                self.node(&entry.value)
-                    .and_then(|node| self.field(node, "parameters")),
-                Some(ArchivedCellValue::Node(_))
-            )
+            entry
+                .as_object()
+                .and_then(|node| payload.field_opt(node, "parameters"))
+                .and_then(|params| params.as_object())
+                .is_some()
         });
-        occurrences.iter().try_fold(0u32, |total, entry| {
-            let occurrence = self.node(&entry.value)?;
-            let parameters = self.field(occurrence, "parameters")?;
-            let amount = match parameters {
-                ArchivedCellValue::Null => u32::from(!numbered),
-                ArchivedCellValue::Node(_) => {
-                    let parameter = self.node(parameters)?;
-                    match self.field(parameter, "value")? {
-                        ArchivedCellValue::Unsigned(value) => {
-                            u32::try_from(value.to_native()).ok()?
-                        }
-                        ArchivedCellValue::Int(value) => u32::try_from(value.to_native()).ok()?,
-                        _ => return None,
-                    }
-                }
-                _ => return None,
+        occurrences.into_iter().try_fold(0u32, |total, entry| {
+            let occurrence = entry.as_object()?;
+            let parameters = payload.field_opt(occurrence, "parameters")?;
+            let amount = if parameters.is_null() {
+                u32::from(!numbered)
+            } else {
+                let parameter = parameters.as_object()?;
+                payload.field_opt(parameter, "value")?.as_u32()?
             };
             total.checked_add(amount)
         })
-    }
-
-    fn node(&self, value: &ArchivedCellValue) -> Option<u32> {
-        let ArchivedCellValue::Node(index) = value else {
-            return None;
-        };
-        Some(index.to_native())
-    }
-
-    fn text(&self, value: &ArchivedCellValue) -> Option<&'a str> {
-        let ArchivedCellValue::String(index) = value else {
-            return None;
-        };
-        self.pack
-            .strings
-            .get(index.to_native() as usize)
-            .map(|text| text.as_str())
-    }
-
-    fn field(&self, object: u32, name: &str) -> Option<&'a ArchivedCellValue> {
-        let node = self.card.payload.nodes.get(object as usize)?;
-        if node.tag.to_native() != PayloadTag::Object as u32 {
-            return None;
-        }
-        self.values(&node.fields)?.iter().find_map(|cell| {
-            let key = self.pack.strings.get(cell.key.to_native() as usize)?;
-            (key.as_str() == name).then_some(&cell.value)
-        })
-    }
-
-    fn list(&self, value: &ArchivedCellValue) -> Option<&'a [ArchivedOperandCell]> {
-        let ArchivedCellValue::List(span) = value else {
-            return None;
-        };
-        self.values(span)
-    }
-
-    fn values(&self, span: &ArchivedSpan) -> Option<&'a [ArchivedOperandCell]> {
-        let start = span.start.to_native();
-        let end = start.checked_add(span.len.to_native())?;
-        self.card.payload.operands.get(start as usize..end as usize)
     }
 }

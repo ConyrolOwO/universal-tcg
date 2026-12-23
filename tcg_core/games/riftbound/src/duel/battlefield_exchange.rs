@@ -469,7 +469,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
 
     fn exchange_site(&self, origin: Origin, op: u16) -> std::result::Result<ZoneId, VmError> {
         if self.rules.battlefield_exchange_op != Some(op) {
-            return Err(VmError::HostUnsupported(tcg_pack::Opcode::DialectOp));
+            return Err(VmError::unsupported_dialect());
         }
         let Window::Resolving(id) = self.turn.priority().window() else {
             return Err(VmError::InvalidChoice);

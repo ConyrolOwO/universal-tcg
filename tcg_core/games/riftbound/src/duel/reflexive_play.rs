@@ -167,9 +167,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             ));
         };
         let TriggerSchedule::ReflexiveAfterSourceExit { zone_kind, .. } = request.schedule else {
-            return Err(VmError::HostUnsupported(
-                tcg_pack::game_pack::Opcode::EmitReflexiveTrigger,
-            ));
+            return Err(VmError::unsupported_reflexive_trigger());
         };
         let trash_kind = pack_symbol(self.pack, "zone", "trash");
         // The originating spell VM emits only subroutines of its own archived definition.

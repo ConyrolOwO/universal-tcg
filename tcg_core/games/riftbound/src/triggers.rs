@@ -568,29 +568,13 @@ impl<'p> Triggers<'p> {
     /// printed before bonuses; the VM recomputes the total after responses.
     pub(crate) fn local_split_bonus(&self, capture: &CapturedTrigger) -> Option<u32> {
         let program = self.declaration(capture).ok()?.program();
-        let slot = program.slot();
-        if !(0..slot.instructions.len.to_native())
-            .any(|index| program.opcode(index) == Ok(tcg_pack::Opcode::AllocateBudget))
-        {
+        if !program.contains_allocate_budget() {
             return None;
         }
         let bonus = crate::pack_symbol(self.pack, "counter", "local_damage_bonus")?;
-        let tag = symbol_tag("counter");
-        (0..slot.nodes.len.to_native()).find_map(|index| {
-            if program.node(index).ok()?.tag.to_native() != tag {
-                return None;
-            }
-            let field = program
-                .node_fields(index)
-                .ok()?
-                .iter()
-                .find(|f| f.key.to_native() == tag)?;
-            let tcg_ir::ArchivedCellValue::Symbol(symbol) = &field.value else {
-                return None;
-            };
-            let counter = self.pack.schema.symbols.get(symbol.to_native() as usize)?;
-            (counter.id.to_native() == bonus).then_some(bonus)
-        })
+        program
+            .references_counter_symbol(self.pack, bonus)
+            .then_some(bonus)
     }
 
     fn announcement_count(

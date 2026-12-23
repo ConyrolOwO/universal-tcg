@@ -469,23 +469,33 @@ impl<'p> ShowdownMemberRules<'p> {
 fn witness_static(
     pack: &ArchivedGamePack,
 ) -> Result<Option<StaticSpecRef<'_>>, ShowdownMemberError> {
-    let Some((index, card)) = pack.cards.iter().enumerate().find(|(_, card)| {
-        pack.strings[card.card_id.to_native() as usize].as_str() == "riftbound:mournful-witness"
-    }) else {
-        return Ok(None);
-    };
-    let card_id = CardDefId(index as u32);
-    let start = card.slots.start.to_native();
-    for slot in start..start + card.slots.len.to_native() {
-        let declaration = &pack.bytecode.slots[slot as usize];
-        if matches!(declaration.kind, ArchivedSlotKind::StaticAbility)
-            && matches!(declaration.status, ArchivedSlotStatus::Executable)
-        {
-            let spec =
-                read_static_spec(pack, card_id, slot).map_err(ShowdownMemberError::Static)?;
-            if spec.id.value == "rules-empowered-might" {
-                return Ok(Some(spec));
+    for (index, card) in pack.cards.iter().enumerate() {
+        let card_id = CardDefId(index as u32);
+        let start = card.slots.start.to_native();
+        let end = start + card.slots.len.to_native();
+        let mut empowered_might = None;
+        let mut listens_combat_end = false;
+        for slot in start..end {
+            let declaration = &pack.bytecode.slots[slot as usize];
+            if !matches!(declaration.status, ArchivedSlotStatus::Executable) {
+                continue;
             }
+            if matches!(declaration.kind, ArchivedSlotKind::StaticAbility) {
+                let spec =
+                    read_static_spec(pack, card_id, slot).map_err(ShowdownMemberError::Static)?;
+                if spec.id.value == "rules-empowered-might" {
+                    empowered_might = Some(spec);
+                }
+            } else if matches!(declaration.kind, ArchivedSlotKind::Effect)
+                && let Ok(Some(trigger)) =
+                    tcg_ir::trigger_spec::read_trigger_spec(pack, card_id, slot)
+                && trigger.event.event.name == "combat_member_end"
+            {
+                listens_combat_end = true;
+            }
+        }
+        if listens_combat_end && let Some(spec) = empowered_might {
+            return Ok(Some(spec));
         }
     }
     Ok(None)

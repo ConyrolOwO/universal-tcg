@@ -5,10 +5,10 @@ use std::fmt;
 use tcg_core::{CardDefId, EntityRef, WorldState, ZoneId};
 use tcg_ir::{
     ArchivedGamePack,
+    card_payload::CardPayload,
     eval::ExprHost,
     vm::{Origin, VmIntent},
 };
-use tcg_pack::game_pack::{ArchivedCardDef, ArchivedCellValue, ArchivedSpan, PayloadTag};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum UnitScoringKind {
@@ -107,39 +107,50 @@ impl HuntRules {
         {
             return Ok(0);
         }
-        let payload = PrintedPayload { pack, card };
-        let keywords = payload.field(card.payload_root.to_native(), "keywords")?;
-        for keyword in payload.list(keywords)? {
-            let keyword = payload.object(keyword)?;
-            if string(pack, payload.field(keyword, "name")?) != Some("Hunt") {
+        let payload = CardPayload::new(pack, card);
+        let invalid = || HuntError::InvalidPrintedKeyword;
+        let keywords = payload
+            .field_opt(payload.root(), "keywords")
+            .ok_or_else(invalid)?
+            .list_items()
+            .map_err(|_| invalid())?;
+        for keyword in keywords {
+            let keyword = keyword.as_object().ok_or_else(invalid)?;
+            if payload.field_opt(keyword, "name").and_then(|v| v.as_str()) != Some("Hunt") {
                 continue;
             }
-            let occurrences = payload.list(payload.field(keyword, "occurrences")?)?;
+            let occurrences = payload
+                .field_opt(keyword, "occurrences")
+                .ok_or_else(invalid)?
+                .list_items()
+                .map_err(|_| invalid())?;
             let mut total = 0u16;
             for occurrence in occurrences {
-                let occurrence = payload.object(occurrence)?;
-                let amount = match payload.field(occurrence, "parameters")? {
-                    ArchivedCellValue::Null => 1,
-                    parameters => {
-                        let parameters = payload.object(parameters)?;
-                        if string(pack, payload.field(parameters, "kind")?) != Some("amount") {
-                            return Err(HuntError::InvalidPrintedKeyword);
-                        }
-                        let ArchivedCellValue::Int(value) = payload.field(parameters, "value")?
-                        else {
-                            return Err(HuntError::InvalidPrintedKeyword);
-                        };
-                        u16::try_from(value.to_native())
-                            .map_err(|_| HuntError::InvalidPrintedKeyword)?
+                let occurrence = occurrence.as_object().ok_or_else(invalid)?;
+                let parameters = payload
+                    .field_opt(occurrence, "parameters")
+                    .ok_or_else(invalid)?;
+                let amount = if parameters.is_null() {
+                    1
+                } else {
+                    let parameters = parameters.as_object().ok_or_else(invalid)?;
+                    if payload
+                        .field_opt(parameters, "kind")
+                        .and_then(|v| v.as_str())
+                        != Some("amount")
+                    {
+                        return Err(invalid());
                     }
+                    payload
+                        .field_opt(parameters, "value")
+                        .and_then(|v| v.as_u16())
+                        .ok_or_else(invalid)?
                 };
-                total = total
-                    .checked_add(amount)
-                    .ok_or(HuntError::InvalidPrintedKeyword)?;
+                total = total.checked_add(amount).ok_or_else(invalid)?;
             }
             return Ok(total);
         }
-        Err(HuntError::InvalidPrintedKeyword)
+        Err(invalid())
     }
 
     /// Sample the final keyword amount once, after applying removals and all
@@ -189,69 +200,4 @@ impl HuntRules {
 
 fn symbol(pack: &ArchivedGamePack, namespace: &str, name: &'static str) -> Result<u32, HuntError> {
     super::pack_symbol(pack, namespace, name).ok_or(HuntError::MissingSymbol(name))
-}
-
-fn string<'a>(pack: &'a ArchivedGamePack, value: &ArchivedCellValue) -> Option<&'a str> {
-    let ArchivedCellValue::String(index) = value else {
-        return None;
-    };
-    pack.strings
-        .get(index.to_native() as usize)
-        .map(|text| text.as_str())
-}
-
-struct PrintedPayload<'a> {
-    pack: &'a ArchivedGamePack,
-    card: &'a ArchivedCardDef,
-}
-
-impl<'a> PrintedPayload<'a> {
-    fn object(&self, value: &ArchivedCellValue) -> Result<u32, HuntError> {
-        let ArchivedCellValue::Node(index) = value else {
-            return Err(HuntError::InvalidPrintedKeyword);
-        };
-        Ok(index.to_native())
-    }
-
-    fn field(&self, object: u32, name: &str) -> Result<&'a ArchivedCellValue, HuntError> {
-        let node = self
-            .card
-            .payload
-            .nodes
-            .get(object as usize)
-            .filter(|node| node.tag.to_native() == PayloadTag::Object as u32)
-            .ok_or(HuntError::InvalidPrintedKeyword)?;
-        self.values(&node.fields)?
-            .iter()
-            .find_map(|cell| {
-                self.pack
-                    .strings
-                    .get(cell.key.to_native() as usize)
-                    .filter(|key| key.as_str() == name)
-                    .map(|_| &cell.value)
-            })
-            .ok_or(HuntError::InvalidPrintedKeyword)
-    }
-
-    fn list(
-        &self,
-        value: &ArchivedCellValue,
-    ) -> Result<impl Iterator<Item = &'a ArchivedCellValue>, HuntError> {
-        let ArchivedCellValue::List(span) = value else {
-            return Err(HuntError::InvalidPrintedKeyword);
-        };
-        Ok(self.values(span)?.iter().map(|cell| &cell.value))
-    }
-
-    fn values(&self, span: &ArchivedSpan) -> Result<&'a [tcg_ir::ArchivedOperandCell], HuntError> {
-        let start = span.start.to_native();
-        let end = start
-            .checked_add(span.len.to_native())
-            .ok_or(HuntError::InvalidPrintedKeyword)?;
-        self.card
-            .payload
-            .operands
-            .get(start as usize..end as usize)
-            .ok_or(HuntError::InvalidPrintedKeyword)
-    }
 }

@@ -2,7 +2,7 @@
 
 use tcg_core::ZoneId;
 use tcg_ir::{
-    ArchivedCellValue, RuleProgram,
+    RuleProgram,
     eval::{EvalContext, ExprHost},
 };
 use tcg_pack::symbol_tag;
@@ -19,55 +19,26 @@ pub(super) fn requires_owned_zone(
         required_actor_zone(program, filter)
             .is_some_and(|zone| eval.zone(zone).ok() == Some(destination))
     };
-    if tag(program, filter) != Some(symbol_tag("all")) {
+    if program.node_tag(filter) != Some(symbol_tag("all")) {
         return exact(filter);
     }
-    let Some(ArchivedCellValue::List(filters)) = field(program, filter, "filters") else {
-        return false;
-    };
-    program.operands_in(filters).is_ok_and(|children| {
-        children.iter().any(|child| {
-            let ArchivedCellValue::Node(filter) = &child.value else {
-                return false;
-            };
-            exact(filter.to_native())
-        })
-    })
+    program
+        .node_field_list_nodes(filter, "filters")
+        .is_some_and(|mut children| children.any(|child| child.is_some_and(exact)))
 }
 
 fn required_actor_zone(program: RuleProgram<'_>, filter: u32) -> Option<u32> {
-    if tag(program, filter)? != symbol_tag("in_zone") {
+    if program.node_tag(filter)? != symbol_tag("in_zone") {
         return None;
     }
-    let ArchivedCellValue::Node(zone) = field(program, filter, "zone")? else {
-        return None;
-    };
-    let zone = zone.to_native();
-    if tag(program, zone)? != symbol_tag("owned") {
+    let zone = program.node_field_node(filter, "zone")?;
+    if program.node_tag(zone)? != symbol_tag("owned") {
         return None;
     }
-    let ArchivedCellValue::Node(owner) = field(program, zone, "owner")? else {
-        return None;
-    };
-    let owner = owner.to_native();
-    if tag(program, owner)? == symbol_tag("opponent") {
-        let ArchivedCellValue::Node(player) = field(program, owner, "player")? else {
-            return None;
-        };
-        return (tag(program, player.to_native())? == symbol_tag("actor")).then_some(zone);
+    let owner = program.node_field_node(zone, "owner")?;
+    if program.node_tag(owner)? == symbol_tag("opponent") {
+        let player = program.node_field_node(owner, "player")?;
+        return (program.node_tag(player)? == symbol_tag("actor")).then_some(zone);
     }
-    (tag(program, owner)? == symbol_tag("actor")).then_some(zone)
-}
-
-fn tag(program: RuleProgram<'_>, index: u32) -> Option<u32> {
-    Some(program.node(index).ok()?.tag.to_native())
-}
-
-fn field<'p>(program: RuleProgram<'p>, index: u32, key: &str) -> Option<&'p ArchivedCellValue> {
-    let key = symbol_tag(key);
-    program
-        .node_fields(index)
-        .ok()?
-        .iter()
-        .find_map(|field| (field.key.to_native() == key).then_some(&field.value))
+    (program.node_tag(owner)? == symbol_tag("actor")).then_some(zone)
 }

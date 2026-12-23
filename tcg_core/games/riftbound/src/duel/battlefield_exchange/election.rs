@@ -8,13 +8,11 @@ use tcg_core::{
     },
 };
 use tcg_ir::{
-    ArchivedCellValue,
     eval::EvalContext,
     play_spec::{ObjectCostActionRef, PaymentRef},
     trigger_spec::TriggerSpecRef,
     vm::{Bindings, TargetBindings, VmValue},
 };
-use tcg_pack::{Opcode, symbol_tag};
 
 use crate::{setup::READY, turn::EXHAUSTED};
 
@@ -77,17 +75,7 @@ impl ExchangeElection {
 }
 
 pub(in crate::duel) fn is_exchange_trigger(op: u16, spec: &TriggerSpecRef<'_>) -> Result<bool> {
-    let [index] = spec.body.as_slice() else {
-        return Ok(false);
-    };
-    let program = spec.program();
-    if program.opcode(*index)? != Opcode::DialectOp {
-        return Ok(false);
-    }
-    Ok(program.instruction_fields(*index)?.iter().any(|field| {
-        field.key.to_native() == symbol_tag("op_id")
-            && matches!(&field.value, ArchivedCellValue::Unsigned(id) if id.to_native() == u64::from(op))
-    }))
+    Ok(spec.program().single_dialect_op(&spec.body) == Some(u32::from(op)))
 }
 
 impl<R: RngSource + Clone> Duel<'_, R> {

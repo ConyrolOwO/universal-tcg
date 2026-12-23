@@ -21,16 +21,14 @@ use tcg_core::{
     play::{ResourceId, ResourcePools},
 };
 use tcg_ir::{
+    card_payload::CardPayload,
     eval::ExprHost,
     static_spec::{StaticSpecRef, StaticTargetZone, read_static_spec},
     vm::{Orientation, VmError, VmModifier},
 };
 use tcg_pack::{
     ArchivedGamePack, ArchivedSlotKind, ArchivedSlotStatus,
-    game_pack::{
-        ArchivedBaseStatValue, ArchivedCardDef, ArchivedCellValue, ArchivedOperandCell,
-        ArchivedSpan, PayloadTag,
-    },
+    game_pack::{ArchivedBaseStatValue, ArchivedCardDef},
 };
 
 use crate::{
@@ -2585,40 +2583,21 @@ pub(crate) fn printed_list<'p>(
     card: &'p ArchivedCardDef,
     field: &str,
 ) -> Option<Vec<&'p str>> {
-    let cells = |span: &ArchivedSpan| -> Option<&'p [ArchivedOperandCell]> {
-        let start = span.start.to_native();
-        let end = start.checked_add(span.len.to_native())?;
-        card.payload.operands.get(start as usize..end as usize)
-    };
-    let member = |node: u32, name: &str| -> Option<Option<&'p ArchivedCellValue>> {
-        let root = card.payload.nodes.get(node as usize)?;
-        if root.tag.to_native() != PayloadTag::Object as u32 {
-            return None;
-        }
-        Some(cells(&root.fields)?.iter().find_map(|cell| {
-            let key = pack.strings.get(cell.key.to_native() as usize)?;
-            (key.as_str() == name).then_some(&cell.value)
-        }))
-    };
-    let Some(values) = member(card.payload_root.to_native(), field)? else {
+    let payload = CardPayload::new(pack, card);
+    let Some(values) = payload.field(payload.root(), field).ok()? else {
         return Some(Vec::new());
     };
-    match values {
-        ArchivedCellValue::List(span) => cells(span)?
-            .iter()
-            .map(|cell| {
-                let value = match (&cell.value, field) {
-                    (ArchivedCellValue::Node(node), "tags") => member(node.to_native(), "name")??,
-                    (value, _) => value,
-                };
-                let ArchivedCellValue::String(text) = value else {
-                    return None;
-                };
-                pack.strings
-                    .get(text.to_native() as usize)
-                    .map(|text| text.as_str())
-            })
-            .collect(),
-        _ => None,
-    }
+    values
+        .list_items()
+        .ok()?
+        .map(|item| {
+            let text_val = if field == "tags" {
+                let node = item.as_object()?;
+                payload.field(node, "name").ok()??
+            } else {
+                item
+            };
+            text_val.as_str()
+        })
+        .collect()
 }

@@ -3241,10 +3241,7 @@ impl<B: SpellState> PlayPolicy for SpellPolicy<'_, '_, B> {
 }
 
 pub(crate) fn uses_allocation(pack: &ArchivedGamePack, slot: u32) -> bool {
-    RuleProgram::new(pack, slot).is_ok_and(|program| {
-        (0..program.slot().instructions.len.to_native())
-            .any(|index| program.opcode(index) == Ok(tcg_pack::Opcode::AllocateBudget))
-    })
+    RuleProgram::new(pack, slot).is_ok_and(|program| program.contains_allocate_budget())
 }
 
 fn announced_bindings(spec: &PlaySpecRef<'_>, choices: &[TargetSelection]) -> TargetBindings {

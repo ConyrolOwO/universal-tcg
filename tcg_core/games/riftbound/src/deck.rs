@@ -9,10 +9,8 @@ use tcg_core::{
         LegalityPolicy, ResolvedDeck, ResolvedDeckEntry,
     },
 };
-use tcg_pack::{
-    ArchivedCardDef, ArchivedCellValue, ArchivedExprNode, ArchivedExprNodePool, ArchivedGamePack,
-    ArchivedSpan, DeckSpec, PackView, PayloadTag,
-};
+use tcg_ir::card_payload::{CardPayload, PayloadValue};
+use tcg_pack::{ArchivedCardDef, ArchivedExprNode, ArchivedGamePack, DeckSpec, PackView};
 
 const CONSTRUCTED: &str = "constructed_duel_identity";
 const LEGEND: &str = "legend";
@@ -69,18 +67,15 @@ pub(crate) fn validate_constructed_with(
     deck: &DeckSpec,
 ) -> Result<ResolvedDeck, Vec<DeckViolation>> {
     let mut identity_checked = false;
-    let result = validator.validate_with(deck, |context| match context.constraint {
-        ArchivedConstraint::Format {
-            name: CONSTRUCTED,
-            value: ArchivedCellValue::Bool(true),
-        } => {
+    let result = validator.validate_with(deck, |context| {
+        if context.constraint.is_enabled_format(CONSTRUCTED) {
             identity_checked = true;
             decision(check_identity(&context))
-        }
-        ArchivedConstraint::Card { card, root } => {
+        } else if let ArchivedConstraint::Card { card, root } = context.constraint {
             decision(check_extra_permission(&context, card, root))
+        } else {
+            ConstraintDecision::Unsupported
         }
-        _ => ConstraintDecision::Unsupported,
     })?;
     if !identity_checked {
         return Err(vec![DeckViolation::InvalidPackData {
@@ -155,89 +150,60 @@ fn has_kind(pack: &ArchivedGamePack, card: &ArchivedCardDef, kinds: &[&str]) -> 
 
 #[derive(Clone, Copy)]
 struct Payload<'a> {
-    pack: &'a ArchivedGamePack,
-    pool: &'a ArchivedExprNodePool,
+    inner: CardPayload<'a>,
 }
 
 impl<'a> Payload<'a> {
     fn new(pack: &'a ArchivedGamePack, card: &'a ArchivedCardDef) -> Self {
         Self {
-            pack,
-            pool: &card.payload,
+            inner: CardPayload::new(pack, card),
         }
     }
 
-    fn fields(self, span: &ArchivedSpan) -> Result<&'a [tcg_pack::ArchivedOperandCell], Violation> {
-        let start = span.start.to_native() as usize;
-        let end = start
-            .checked_add(span.len.to_native() as usize)
-            .ok_or_else(invalid_payload)?;
-        self.pool
-            .operands
-            .get(start..end)
-            .ok_or_else(invalid_payload)
-    }
-
-    fn field(self, node: u32, name: &str) -> Result<Option<&'a ArchivedCellValue>, Violation> {
-        let root = self
-            .pool
-            .nodes
-            .get(node as usize)
-            .ok_or_else(invalid_payload)?;
-        self.object_field(root, name)
+    fn field(self, node: u32, name: &str) -> Result<Option<PayloadValue<'a>>, Violation> {
+        self.inner.field(node, name).map_err(|_| invalid_payload())
     }
 
     fn object_field(
         self,
-        root: &ArchivedExprNode,
+        root: &'a ArchivedExprNode,
         name: &str,
-    ) -> Result<Option<&'a ArchivedCellValue>, Violation> {
-        if root.tag.to_native() != PayloadTag::Object as u32 {
-            return Err(invalid_payload());
-        }
-        for field in self.fields(&root.fields)? {
-            if text(self.pack, field.key.to_native())? == name {
-                return Ok(Some(&field.value));
-            }
-        }
-        Ok(None)
+    ) -> Result<Option<PayloadValue<'a>>, Violation> {
+        self.inner
+            .node_field(root, name)
+            .map_err(|_| invalid_payload())
     }
 
-    fn string(self, value: &ArchivedCellValue) -> Result<&'a str, Violation> {
-        let ArchivedCellValue::String(id) = value else {
-            return Err(invalid_payload());
-        };
-        text(self.pack, id.to_native())
+    fn string(self, value: PayloadValue<'a>) -> Result<&'a str, Violation> {
+        value.as_str().ok_or_else(invalid_payload)
     }
 
-    fn list(
-        self,
-        value: Option<&ArchivedCellValue>,
-    ) -> Result<&'a [tcg_pack::ArchivedOperandCell], Violation> {
+    fn list(self, value: Option<PayloadValue<'a>>) -> Result<Vec<PayloadValue<'a>>, Violation> {
         match value {
-            None | Some(ArchivedCellValue::Null) => Ok(&[]),
-            Some(ArchivedCellValue::List(span)) => self.fields(span),
-            _ => Err(invalid_payload()),
+            None => Ok(Vec::new()),
+            Some(value) if value.is_null() => Ok(Vec::new()),
+            Some(value) => value
+                .list_items()
+                .map(Iterator::collect)
+                .map_err(|_| invalid_payload()),
         }
     }
 
     fn strings(self, node: u32, name: &str) -> Result<Vec<&'a str>, Violation> {
         self.list(self.field(node, name)?)?
-            .iter()
-            .map(|cell| self.string(&cell.value))
+            .into_iter()
+            .map(|value| self.string(value))
             .collect()
     }
 
     fn tags(self, node: u32) -> Result<Vec<(&'a str, Option<&'a str>)>, Violation> {
         let mut tags = Vec::new();
-        for cell in self.list(self.field(node, "tags")?)? {
-            let ArchivedCellValue::Node(node) = cell.value else {
-                return Err(invalid_payload());
-            };
-            let node = node.to_native();
+        for item in self.list(self.field(node, "tags")?)? {
+            let node = item.as_object().ok_or_else(invalid_payload)?;
             let name = self.field(node, "name")?.ok_or_else(invalid_payload)?;
             let category = match self.field(node, "category")? {
-                None | Some(ArchivedCellValue::Null) => None,
+                None => None,
+                Some(value) if value.is_null() => None,
                 Some(value) => Some(self.string(value)?),
             };
             tags.push((self.string(name)?, category));
@@ -246,13 +212,16 @@ impl<'a> Payload<'a> {
     }
 
     fn extra_legend_policy(self, root: u32) -> Result<Option<u32>, Violation> {
-        let Some(ArchivedCellValue::Node(deckbuilding)) = self.field(root, "deckbuilding")? else {
+        let Some(deckbuilding) = self
+            .field(root, "deckbuilding")?
+            .and_then(PayloadValue::as_object)
+        else {
             return Ok(None);
         };
-        match self.field(deckbuilding.to_native(), "extra_legends")? {
-            None | Some(ArchivedCellValue::Null) => Ok(None),
-            Some(ArchivedCellValue::Node(node)) => Ok(Some(node.to_native())),
-            _ => Err(invalid_payload()),
+        match self.field(deckbuilding, "extra_legends")? {
+            None => Ok(None),
+            Some(value) if value.is_null() => Ok(None),
+            Some(value) => Ok(Some(value.as_object().ok_or_else(invalid_payload)?)),
         }
     }
 }
@@ -410,7 +379,7 @@ fn check_extra_permission(
     let payload = Payload::new(context.pack, definition);
     let mut source_selected = false;
     for section in payload.list(payload.object_field(allowance, "enabled_if_card_in")?)? {
-        let sections = match payload.string(&section.value)? {
+        let sections = match payload.string(section)? {
             "main_deck" => &([CHAMPION, MAIN])[..],
             "sideboard" => &([SIDE])[..],
             _ => return Err(invalid_payload()),
@@ -427,14 +396,11 @@ fn check_extra_permission(
             "the extra Legend allowance must come from a main or side card",
         ));
     }
-    let count = |name| match payload.object_field(allowance, name)? {
-        Some(ArchivedCellValue::Int(value)) => {
-            u16::try_from(value.to_native()).map_err(|_| invalid_payload())
-        }
-        Some(ArchivedCellValue::Unsigned(value)) => {
-            u16::try_from(value.to_native()).map_err(|_| invalid_payload())
-        }
-        _ => Err(invalid_payload()),
+    let count = |name| {
+        payload
+            .object_field(allowance, name)?
+            .and_then(PayloadValue::as_u16)
+            .ok_or_else(invalid_payload)
     };
     let (minimum, maximum) = (count("min_count")?, count("max_count")?);
     let selected = entries(context.deck, EXTRA_LEGEND);
@@ -446,10 +412,10 @@ fn check_extra_permission(
         ));
     }
     let enabled = |name| {
-        Ok(matches!(
-            payload.object_field(allowance, name)?,
-            Some(ArchivedCellValue::Bool(true))
-        ))
+        Ok(payload
+            .object_field(allowance, name)?
+            .and_then(PayloadValue::as_bool)
+            == Some(true))
     };
     let unique_by_name = enabled("unique_by_name")?;
     let mut names = BTreeSet::new();

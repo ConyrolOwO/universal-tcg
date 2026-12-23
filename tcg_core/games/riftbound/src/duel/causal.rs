@@ -14,7 +14,7 @@ use tcg_ir::{
     static_spec::StaticSpecRef,
     vm::{DeclarationRef, Origin, VmModifier},
 };
-use tcg_pack::{ArchivedGamePack, game_pack::ArchivedCellValue, symbol_tag};
+use tcg_pack::{ArchivedGamePack, symbol_tag};
 
 use super::Duel;
 use crate::triggers::{CapturedTrigger, Committed};
@@ -247,24 +247,14 @@ fn restriction_is_target_protection(pack: &ArchivedGamePack, decl: DeclarationRe
     let Ok(program) = RuleProgram::new(pack, decl.slot) else {
         return false;
     };
-    let Ok(node) = program.node(decl.node) else {
-        return false;
-    };
-    if node.tag.to_native() != symbol_tag("target") {
-        let Ok(fields) = program.operands_in(&node.fields) else {
-            return false;
-        };
-        for cell in fields {
-            if cell.key.to_native() == symbol_tag("restriction")
-                && let ArchivedCellValue::Node(inner) = cell.value
-                && let Ok(inner_node) = program.node(inner.to_native())
-            {
-                return inner_node.tag.to_native() == symbol_tag("target");
-            }
-        }
-        return false;
+    let target = symbol_tag("target");
+    if program.node_tag(decl.node) == Some(target) {
+        return true;
     }
-    true
+    program
+        .node_field_node(decl.node, "restriction")
+        .and_then(|inner| program.node_tag(inner))
+        == Some(target)
 }
 
 fn is_positive_vm_modifier(pack: &ArchivedGamePack, modifier: &VmModifier) -> bool {

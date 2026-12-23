@@ -2,11 +2,10 @@ use std::collections::BTreeMap;
 
 use tcg_core::{CardDefId, play::ResourcePools};
 use tcg_ir::{
-    ArchivedCellValue,
     replacement_spec::{IntentSubject, ReplacementSpecRef, TurnReplacement, read_replacement_spec},
     vm::Origin,
 };
-use tcg_pack::{ArchivedSlotKind, ArchivedSlotStatus, game_pack::Opcode, symbol_tag};
+use tcg_pack::{ArchivedSlotKind, ArchivedSlotStatus};
 
 use super::*;
 use crate::{
@@ -15,9 +14,8 @@ use crate::{
     turn::EXHAUSTED,
 };
 
-const HOURGLASS: &str = "riftbound:zhonya-s-hourglass";
 const ATTACHED_RECALL: &str = "rules-attached-recall";
-const SMITE: &str = "riftbound:smite";
+const REDIRECT_DESTRUCTION: &str = "redirect-destruction";
 pub(super) const LOCAL_RECALL: &str = "local-heal-exhaust-recall";
 pub(super) const PAID_RECALL: &str = "paid-heal-exhaust-recall";
 const REGISTERED_RECALL: &str = "turn-heal-exhaust-recall";
@@ -679,17 +677,8 @@ impl BattlefieldEffects<'_> {
                 let invalid = || BattlefieldEffectError::InvalidReplacement("local recall");
                 let rule = read_replacement_spec(self.pack, card, slot).map_err(|_| invalid())?;
                 if kind == ReplacementKind::LocalRecall {
-                    check_rule(
-                        &rule,
-                        LOCAL_RECALL,
-                        LOCAL_RECALL,
-                        false,
-                        REGISTERED_RECALL_BODY,
-                    )?;
-                } else if !rule.optional
-                    || rule.body.len() != 5
-                    || rule.program().opcode(rule.body[0]).ok() != Some(Opcode::ReplaceOriginal)
-                {
+                    check_rule(&rule, LOCAL_RECALL, LOCAL_RECALL, false, 4)?;
+                } else if !rule.optional || rule.body.len() != 5 || !rule.replaces_original() {
                     return Err(invalid());
                 }
                 let origin = Origin {
@@ -888,26 +877,23 @@ impl BattlefieldEffects<'_> {
                     BattlefieldEffectError::InvalidReplacement("registered death replacement")
                 })?;
             let kind = if rule.id.value == REGISTERED_RECALL {
-                check_rule(
-                    &rule,
-                    REGISTERED_RECALL,
-                    REGISTERED_RECALL,
-                    true,
-                    REGISTERED_RECALL_BODY,
-                )?;
+                check_rule(&rule, REGISTERED_RECALL, REGISTERED_RECALL, true, 4)?;
                 ReplacementKind::RegisteredRecall
             } else if rule.id.value == REGISTERED_PAID_RECALL {
                 if !rule.requires_registration
                     || !rule.optional
                     || rule.filter.intent.name != "destroy"
                     || rule.body.len() != 5
-                    || rule.program().opcode(rule.body[0]).ok() != Some(Opcode::ReplaceOriginal)
+                    || !rule.replaces_original()
                 {
                     return Err(invalid);
                 }
                 ReplacementKind::PaidRecall
-            } else if self.card_is(registration.card, SMITE) {
-                check_rule(&rule, SMITE, "redirect-destruction", true, SMITE_BODY)?;
+            } else if rule.id.value == REDIRECT_DESTRUCTION {
+                check_rule(&rule, REDIRECT_DESTRUCTION, REDIRECT_DESTRUCTION, true, 2)?;
+                if !rule.emits_intent_at(1, "move_to_owner") {
+                    return Err(invalid);
+                }
                 ReplacementKind::Banish
             } else {
                 continue;
@@ -945,35 +931,40 @@ impl BattlefieldEffects<'_> {
         Ok(choices)
     }
 
-    fn card_is(&self, card: CardDefId, key: &str) -> bool {
-        self.pack.cards.get(card.0 as usize).is_some_and(|card| {
-            self.pack.strings[card.card_id.to_native() as usize].as_str() == key
-        })
-    }
-
     pub(crate) fn has_gear_recall(&self, card: CardDefId) -> bool {
         self.gear_recall_slot(card).is_some()
     }
 
     fn gear_recall_slot(&self, card: CardDefId) -> Option<(u32, ReplacementKind)> {
-        let slots = &self.pack.cards.get(card.0 as usize)?.slots;
-        let start = slots.start.to_native();
-        (start..start + slots.len.to_native()).find_map(|index| {
+        let def = self.pack.cards.get(card.0 as usize)?;
+        if !crate::has_type(def, self.gear) {
+            return None;
+        }
+        let start = def.slots.start.to_native();
+        (start..start + def.slots.len.to_native()).find_map(|index| {
             let slot = &self.pack.bytecode.slots[index as usize];
             if !matches!(slot.kind, ArchivedSlotKind::Replacement)
                 || !matches!(slot.status, ArchivedSlotStatus::Executable)
             {
                 return None;
             }
-            if self.card_is(card, HOURGLASS) {
-                return Some((index, ReplacementKind::Hourglass));
+            let rule = read_replacement_spec(self.pack, card, index).ok()?;
+            if rule.requires_registration
+                || rule.optional
+                || rule.filter.intent.name != "destroy"
+                || rule
+                    .bind_subject
+                    .is_none_or(|bind| bind.value != "protected_unit")
+                || !rule.replaces_original()
+                || !rule.destroys_self()
+            {
+                return None;
             }
-            let binding = slot
-                .binding
-                .as_ref()
-                .and_then(|id| self.pack.strings.get(id.to_native() as usize))?;
-            (binding.as_str() == ATTACHED_RECALL)
-                .then_some((index, ReplacementKind::AttachedRecall))
+            match rule.id.value {
+                ATTACHED_RECALL => Some((index, ReplacementKind::AttachedRecall)),
+                "rules" => Some((index, ReplacementKind::Hourglass)),
+                _ => None,
+            }
         })
     }
 
@@ -991,7 +982,7 @@ impl BattlefieldEffects<'_> {
         };
         let rule = read_replacement_spec(self.pack, card, slot)
             .map_err(|_| BattlefieldEffectError::InvalidReplacement("gear recall"))?;
-        check_rule(&rule, "gear recall", id, false, HOURGLASS_BODY)?;
+        check_rule(&rule, "gear recall", id, false, 5)?;
         Ok(Some((kind, rule)))
     }
 
@@ -1291,21 +1282,6 @@ impl BattlefieldEffects<'_> {
     }
 }
 
-const SMITE_BODY: &[Opcode] = &[Opcode::ReplaceOriginal, Opcode::EmitIntent];
-const REGISTERED_RECALL_BODY: &[Opcode] = &[
-    Opcode::ReplaceOriginal,
-    Opcode::EmitIntent,
-    Opcode::EmitIntent,
-    Opcode::Branch,
-];
-const HOURGLASS_BODY: &[Opcode] = &[
-    Opcode::ReplaceOriginal,
-    Opcode::EmitIntent,
-    Opcode::EmitIntent,
-    Opcode::EmitIntent,
-    Opcode::Branch,
-];
-
 fn legend_recall_price() -> BoxCost {
     recall_price(1)
 }
@@ -1325,27 +1301,10 @@ fn check_paid_recall(
     rule: &ReplacementSpecRef<'_>,
 ) -> Result<(), BattlefieldEffectError> {
     let invalid = || BattlefieldEffectError::InvalidReplacement(LEGEND_RECALL);
-    let [replace, operation] = *rule.body.as_slice() else {
-        return Err(invalid());
-    };
-    let program = rule.program();
-    let fields = program
-        .instruction_fields(operation)
-        .map_err(|_| invalid())?;
-    let op = fields.iter().find_map(|field| {
-        if field.key.to_native() == symbol_tag("op_id")
-            && let ArchivedCellValue::Unsigned(value) = &field.value
-        {
-            u32::try_from(value.to_native()).ok()
-        } else {
-            None
-        }
-    });
+    let op = rule.single_dialect_op();
     if !rule.optional
         || rule.requires_registration
         || rule.filter.intent.name != "destroy"
-        || program.opcode(replace).ok() != Some(Opcode::ReplaceOriginal)
-        || program.opcode(operation).ok() != Some(Opcode::DialectOp)
         || op.is_none()
         || op != pack_symbol(pack, "dialect_op", LEGEND_RECALL_OPERATION)
     {
@@ -1356,10 +1315,10 @@ fn check_paid_recall(
 
 fn check_rule(
     rule: &ReplacementSpecRef<'_>,
-    card: &'static str,
+    label: &'static str,
     id: &str,
     registered: bool,
-    body: &[Opcode],
+    expected_len: usize,
 ) -> Result<(), BattlefieldEffectError> {
     if rule.id.value != id
         || rule.filter.intent.name != "destroy"
@@ -1368,15 +1327,10 @@ fn check_rule(
         || rule
             .bind_subject
             .is_none_or(|bind| bind.value != "protected_unit")
-        || rule.body.len() != body.len()
-        || rule.body.iter().zip(body).any(|(&index, &opcode)| {
-            !rule
-                .program()
-                .instruction(index)
-                .is_ok_and(|word| word.opcode.to_native() == opcode as u16)
-        })
+        || !rule.replaces_original()
+        || rule.body.len() != expected_len
     {
-        return Err(BattlefieldEffectError::InvalidReplacement(card));
+        return Err(BattlefieldEffectError::InvalidReplacement(label));
     }
     Ok(())
 }

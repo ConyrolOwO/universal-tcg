@@ -4,7 +4,6 @@
 use super::*;
 use std::cmp::Reverse;
 use tcg_ir::{activation_spec::read_activation_spec, play_spec::PaymentRef};
-use tcg_pack::symbol_tag;
 
 const N: usize = RuneDomain::ALL.len();
 
@@ -75,16 +74,9 @@ impl Hints {
                         continue;
                     };
                     let constant = |index| {
-                        let program = spec.program();
-                        if program.node(index).ok()?.tag.to_native() != symbol_tag("constant") {
-                            return None;
-                        }
-                        let field = program
-                            .node_fields(index)
-                            .ok()?
-                            .iter()
-                            .find(|c| c.key.to_native() == symbol_tag("value"))?;
-                        printed_amount(&field.value)
+                        spec.program()
+                            .expr_constant_i32(index)
+                            .and_then(|v| u32::try_from(v).ok())
                     };
                     for stage in &spec.cost.stages {
                         let energy = stage

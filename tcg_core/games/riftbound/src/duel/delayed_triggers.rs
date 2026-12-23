@@ -215,33 +215,5 @@ impl<R: RngSource + Clone> Duel<'_, R> {
 }
 
 pub(super) fn delayed_selection_bind(pack: &ArchivedGamePack, slot: u32) -> Option<u32> {
-    use tcg_ir::ArchivedCellValue;
-    use tcg_pack::{Opcode, symbol_tag};
-    let program = RuleProgram::new(pack, slot).ok()?;
-    let fields = program.operands_in(&program.root()?.fields).ok()?;
-    let ArchivedCellValue::List(body) = &fields
-        .iter()
-        .find(|field| field.key.to_native() == symbol_tag("body"))?
-        .value
-    else {
-        return None;
-    };
-    let ArchivedCellValue::Instruction(first) = &program.operands_in(body).ok()?.first()?.value
-    else {
-        return None;
-    };
-    let first = first.to_native();
-    if program.opcode(first).ok()? != Opcode::SelectCards {
-        return None;
-    }
-    let ArchivedCellValue::String(bind) = &program
-        .instruction_fields(first)
-        .ok()?
-        .iter()
-        .find(|field| field.key.to_native() == symbol_tag("bind"))?
-        .value
-    else {
-        return None;
-    };
-    Some(bind.to_native())
+    RuleProgram::new(pack, slot).ok()?.root_first_select_bind()
 }

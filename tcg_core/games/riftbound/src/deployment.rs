@@ -49,17 +49,11 @@ pub use object_cost::{
     PendingDeploymentDestroy, PreparedDeploymentObject,
 };
 
-const CLOCKWORK_KEEPER: &str = "riftbound:clockwork-keeper";
 const OPTIONAL_CALM: &str = "optional_calm";
 const OPTIONAL_ENERGY: &str = "optional_energy";
 const PRINTED_ENTRY_COST: &str = "printed-entry-cost";
 const OPTIONAL_POWER: &str = "optional_power";
 const OPTIONAL_EXPERIENCE: &str = "optional_experience";
-// Address the V2 archive's projected gameplay identity.
-const CLOCKWORK_GAMEPLAY: [u8; 32] = [
-    0x92, 0xfd, 0xf0, 0xb4, 0xfd, 0x83, 0x2f, 0xac, 0x3c, 0x3e, 0x32, 0x4b, 0x15, 0x70, 0x83, 0x74,
-    0xcd, 0x5b, 0xf0, 0xfc, 0xf8, 0x2e, 0x79, 0x9a, 0x3f, 0xbc, 0xd6, 0x96, 0x10, 0xea, 0x88, 0xbc,
-];
 
 /// Live rules state used for the default route and continuous play modifiers.
 pub trait DeploymentState {
@@ -1866,11 +1860,6 @@ impl<'p> Deployments<'p> {
                 }
                 _ => return Err(DeploymentError::Unsupported(id)),
             }
-            let printed = self
-                .pack
-                .strings
-                .get(archived.card_id.to_native() as usize)
-                .map(|key| key.as_str());
             if (!instructed || elect_optional)
                 && spec.repeat_costs.iter().any(|fee| {
                     matches!(
@@ -1881,10 +1870,7 @@ impl<'p> Deployments<'p> {
                             [PaymentRef::Resource { resource, .. }] if resource.id == u32::from(context.runes.energy().0))))
                 })
             {
-                if kind != DeploymentKind::Unit
-                    || (printed == Some(CLOCKWORK_KEEPER)
-                        && archived.gameplay_sha256 != CLOCKWORK_GAMEPLAY)
-                {
+                if kind != DeploymentKind::Unit {
                     return Err(DeploymentError::Unsupported(id));
                 }
                 let remaining = context.board.clockwork_calm_price(world, choice);

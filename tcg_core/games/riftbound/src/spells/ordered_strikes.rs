@@ -1,10 +1,8 @@
 //! One signed role per target selection and a single payment when all roles are set.
 
 use tcg_core::play::{Payment, ResourceId};
-use tcg_ir::play_spec::declared_zone::DeclaredZoneChoice;
-use tcg_pack::game_pack::{
-    ArchivedCardDef, ArchivedCellValue, ArchivedOperandCell, ArchivedSpan, PayloadTag,
-};
+use tcg_ir::{card_payload::CardPayload, play_spec::declared_zone::DeclaredZoneChoice};
+use tcg_pack::game_pack::ArchivedCardDef;
 
 use super::*;
 use super::{
@@ -1873,86 +1871,31 @@ impl OrderedCost<'_, '_> {
 }
 
 pub(crate) fn printed_deflect(pack: &ArchivedGamePack, card: &ArchivedCardDef) -> Option<u16> {
-    PrintedDeflect { pack, card }.amount()
-}
-
-struct PrintedDeflect<'a> {
-    pack: &'a ArchivedGamePack,
-    card: &'a ArchivedCardDef,
-}
-
-impl<'a> PrintedDeflect<'a> {
-    fn amount(&self) -> Option<u16> {
-        let keywords = self.list(self.field(self.card.payload_root.to_native(), "keywords")?)?;
-        let entry = keywords.iter().find_map(|entry| {
-            let keyword = self.node(&entry.value)?;
-            (self.text(self.field(keyword, "name")?)? == "Deflect").then_some(keyword)
+    let payload = CardPayload::new(pack, card);
+    let entry = payload
+        .field_opt(payload.root(), "keywords")?
+        .list_items()
+        .ok()?
+        .find_map(|entry| {
+            let keyword = entry.as_object()?;
+            (payload.field_opt(keyword, "name")?.as_str()? == "Deflect").then_some(keyword)
         })?;
-        self.list(self.field(entry, "occurrences")?)?
-            .iter()
-            .try_fold(0u16, |total, entry| {
-                let occurrence = self.node(&entry.value)?;
-                let quantity = match self.field(occurrence, "parameters")? {
-                    ArchivedCellValue::Null => 1,
-                    parameters => {
-                        let arguments = self.node(parameters)?;
-                        if self.text(self.field(arguments, "kind")?)? != "amount" {
-                            return None;
-                        }
-                        match self.field(arguments, "value")? {
-                            ArchivedCellValue::Int(value) => {
-                                u16::try_from(value.to_native()).ok()?
-                            }
-                            ArchivedCellValue::Unsigned(value) => {
-                                u16::try_from(value.to_native()).ok()?
-                            }
-                            _ => return None,
-                        }
-                    }
-                };
-                total.checked_add(quantity)
-            })
-    }
-
-    fn node(&self, value: &ArchivedCellValue) -> Option<u32> {
-        match value {
-            ArchivedCellValue::Node(node) => Some(node.to_native()),
-            _ => None,
-        }
-    }
-
-    fn text(&self, value: &ArchivedCellValue) -> Option<&'a str> {
-        match value {
-            ArchivedCellValue::String(text) => self
-                .pack
-                .strings
-                .get(text.to_native() as usize)
-                .map(|text| text.as_str()),
-            _ => None,
-        }
-    }
-
-    fn field(&self, node: u32, name: &str) -> Option<&'a ArchivedCellValue> {
-        let node = self.card.payload.nodes.get(node as usize)?;
-        if node.tag.to_native() != PayloadTag::Object as u32 {
-            return None;
-        }
-        self.values(&node.fields)?.iter().find_map(|entry| {
-            let key = self.pack.strings.get(entry.key.to_native() as usize)?;
-            (key.as_str() == name).then_some(&entry.value)
+    payload
+        .field_opt(entry, "occurrences")?
+        .list_items()
+        .ok()?
+        .try_fold(0u16, |total, entry| {
+            let occurrence = entry.as_object()?;
+            let parameters = payload.field_opt(occurrence, "parameters")?;
+            let quantity = if parameters.is_null() {
+                1
+            } else {
+                let arguments = parameters.as_object()?;
+                if payload.field_opt(arguments, "kind")?.as_str()? != "amount" {
+                    return None;
+                }
+                payload.field_opt(arguments, "value")?.as_u16()?
+            };
+            total.checked_add(quantity)
         })
-    }
-
-    fn list(&self, value: &ArchivedCellValue) -> Option<&'a [ArchivedOperandCell]> {
-        match value {
-            ArchivedCellValue::List(span) => self.values(span),
-            _ => None,
-        }
-    }
-
-    fn values(&self, span: &ArchivedSpan) -> Option<&'a [ArchivedOperandCell]> {
-        let start = span.start.to_native();
-        let end = start.checked_add(span.len.to_native())?;
-        self.card.payload.operands.get(start as usize..end as usize)
-    }
 }

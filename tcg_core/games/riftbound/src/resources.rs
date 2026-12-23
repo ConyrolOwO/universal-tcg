@@ -13,10 +13,8 @@ use tcg_core::{
         pay_trigger_payment, play,
     },
 };
-use tcg_pack::{
-    ArchivedCardDef, ArchivedCellValue, ArchivedGamePack, ArchivedOperandCell, ArchivedSpan,
-    PackView, PayloadTag,
-};
+use tcg_ir::card_payload::{CardPayload, PayloadValue};
+use tcg_pack::{ArchivedCardDef, ArchivedGamePack, PackView};
 
 use crate::{
     has_type, pack_symbol,
@@ -708,15 +706,14 @@ impl RuneRules {
 pub fn printed_box(pack: &ArchivedGamePack, id: CardDefId) -> Result<BoxCost, ResourceError> {
     let invalid = || ResourceError::InvalidCard(id);
     let card = pack.cards.get(id.0 as usize).ok_or_else(invalid)?;
-    let box_node = match payload_field(pack, card, card.payload_root.to_native(), "cost")
-        .ok_or_else(invalid)?
-    {
-        ArchivedCellValue::Node(node) => node.to_native(),
-        _ => return Err(invalid()),
-    };
-    let energy = printed_amount(payload_field(pack, card, box_node, "energy").ok_or_else(invalid)?)
+    let payload = CardPayload::new(pack, card);
+    let box_node = payload
+        .field_opt(payload.root(), "cost")
+        .and_then(PayloadValue::as_object)
         .ok_or_else(invalid)?;
-    let amount = printed_amount(payload_field(pack, card, box_node, "power").ok_or_else(invalid)?)
+    let energy = printed_amount(payload.field_opt(box_node, "energy").ok_or_else(invalid)?)
+        .ok_or_else(invalid)?;
+    let amount = printed_amount(payload.field_opt(box_node, "power").ok_or_else(invalid)?)
         .ok_or_else(invalid)?;
     if amount == 0 {
         return Ok(BoxCost {
@@ -902,60 +899,24 @@ fn resource(pack: &ArchivedGamePack, name: &str) -> Result<ResourceId, ResourceE
         .ok_or_else(|| ResourceError::MissingSymbol(name.into()))
 }
 
-fn operands<'a>(
-    card: &'a ArchivedCardDef,
-    span: &ArchivedSpan,
-) -> Option<&'a [ArchivedOperandCell]> {
-    let start = span.start.to_native();
-    card.payload
-        .operands
-        .get(start as usize..start.checked_add(span.len.to_native())? as usize)
-}
-
-fn payload_field<'a>(
-    pack: &ArchivedGamePack,
-    card: &'a ArchivedCardDef,
-    node: u32,
-    key: &str,
-) -> Option<&'a ArchivedCellValue> {
-    let root = card.payload.nodes.get(node as usize)?;
-    if root.tag.to_native() != PayloadTag::Object as u32 {
-        return None;
-    }
-    let field = operands(card, &root.fields)?.iter().find(|field| {
-        pack.strings
-            .get(field.key.to_native() as usize)
-            .is_some_and(|text| text.as_str() == key)
-    })?;
-    Some(&field.value)
-}
-
 pub(crate) fn printed_domains<'a>(
     pack: &'a ArchivedGamePack,
-    card: &ArchivedCardDef,
+    card: &'a ArchivedCardDef,
 ) -> Option<Vec<&'a str>> {
-    let ArchivedCellValue::List(list) =
-        payload_field(pack, card, card.payload_root.to_native(), "domains")?
-    else {
-        return None;
-    };
-    operands(card, list)?
-        .iter()
-        .map(|item| {
-            let ArchivedCellValue::String(index) = item.value else {
-                return None;
-            };
-            Some(pack.strings.get(index.to_native() as usize)?.as_str())
-        })
+    let payload = CardPayload::new(pack, card);
+    payload
+        .field_opt(payload.root(), "domains")?
+        .list_items()
+        .ok()?
+        .map(PayloadValue::as_str)
         .collect()
 }
 
-fn printed_amount(value: &ArchivedCellValue) -> Option<u32> {
-    match value {
-        ArchivedCellValue::Null => Some(0),
-        ArchivedCellValue::Int(value) => value.to_native().try_into().ok(),
-        ArchivedCellValue::Unsigned(value) => value.to_native().try_into().ok(),
-        _ => None,
+fn printed_amount(value: PayloadValue<'_>) -> Option<u32> {
+    if value.is_null() {
+        Some(0)
+    } else {
+        value.as_u32()
     }
 }
 

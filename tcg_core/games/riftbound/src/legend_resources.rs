@@ -471,7 +471,6 @@ impl<'p> LegendResources<'p> {
         let unit_type = pack_symbol(pack, "card_type", "unit");
         let legend_type = pack_symbol(pack, "card_type", "legend");
         for (index, definition) in pack.cards.iter().enumerate() {
-            let key = pack.strings[definition.card_id.to_native() as usize].as_str();
             let legend = legend_type.is_some_and(|kind| crate::has_type(definition, kind));
             let gear = gear_type.is_some_and(|kind| crate::has_type(definition, kind));
             let unit = unit_type.is_some_and(|kind| crate::has_type(definition, kind));
@@ -516,7 +515,13 @@ impl<'p> LegendResources<'p> {
                     && !spec.allow_consumed_source
                     && matches!(payment, Some(PaymentRef::Credit { resource, .. })
                         if resource.name == SpendingScope::SpellEnergy.resource());
-                let unrestricted = board_credit(&spec, timing, unit || key == "riftbound:gold");
+                let is_token = crate::board_view::printed_list(pack, definition, "super_types")
+                    .is_some_and(|types| {
+                        types
+                            .iter()
+                            .any(|label| label.eq_ignore_ascii_case("token"))
+                    });
+                let unrestricted = board_credit(&spec, timing, unit || is_token);
                 let (scope, resource) =
                     if (legend && unrestricted.is_none()) || restricted_unit_credit {
                         let Some(PaymentRef::Credit { resource, .. }) = payment else {
