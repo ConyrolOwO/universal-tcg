@@ -24,7 +24,7 @@ pub(super) fn check(root: &Path) -> Result<()> {
     }
     // 时点不符、同意后空目标均不可代选。
     for (series, command, reason) in [
-        ("M12115", 26, "confirmOptional / TriggerTarget"),
+        ("M12115", 26, "confirmOptional / TriggerFee"),
         ("M00254", 65, "confirmOptional / TriggerFee"), // 早于后续的独立装备支付
         ("M00318", 30, "confirmOptional / TriggerTarget"),
         ("M02681", 63, "chooseTargets / TriggerTarget"),

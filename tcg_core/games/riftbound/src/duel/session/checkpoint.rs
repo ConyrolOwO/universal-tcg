@@ -524,6 +524,8 @@ pub enum ReplayProjection {
     /// Historical declaration ballots. The 993-card pack is also used by new games,
     /// so only a full journal and boundary match may select this projection.
     PriorWaveFour,
+    /// Authenticated pre-Wave-5 journals across frozen historical packs only.
+    PriorWaveFive,
 }
 
 impl ReplayProjection {
@@ -551,6 +553,28 @@ impl ReplayProjection {
                     .ok_or(CheckpointError::Format("shared opening rules"))?;
                 rules.prior_wave_four_replay = true;
                 rules.deployment.prior_wave_four_replay = true;
+                rules.prior_wave_five_replay = true;
+                rules.deployment.prior_wave_five_replay = true;
+                Ok(session)
+            }
+            Self::PriorWaveFive => {
+                use crate::duel::archived_packs::{
+                    BATCH10, MERGED_952, MERGED_993, MERGED_1055, TOURNAMENT, WAVE_ONE, WAVE_THREE,
+                    WAVE_TWO,
+                };
+                let mut session = match pack.header.content_sha256 {
+                    TOURNAMENT | BATCH10 | WAVE_ONE | WAVE_TWO => {
+                        origin.before_merge(pack, policy)?
+                    }
+                    MERGED_952 | WAVE_THREE | MERGED_993 | MERGED_1055 => {
+                        Self::Explicit.start(origin, pack, policy)?
+                    }
+                    _ => return Err(CheckpointError::IdentityMismatch),
+                };
+                let rules = Arc::get_mut(&mut session.duel.rules)
+                    .ok_or(CheckpointError::Format("shared opening rules"))?;
+                rules.prior_wave_five_replay = true;
+                rules.deployment.prior_wave_five_replay = true;
                 Ok(session)
             }
             Self::PriorMerge => origin.before_merge(pack, policy),
@@ -651,6 +675,11 @@ fn restore_checked<'p>(
                             .start(&origin, pack, policy)
                             .and_then(replay)
                     })
+                    .or_else(|_| {
+                        ReplayProjection::PriorWaveFive
+                            .start(&origin, pack, policy)
+                            .and_then(replay)
+                    })
                     .map_err(|_| error)
             })
         }
@@ -661,6 +690,11 @@ fn restore_checked<'p>(
             .and_then(replay)
             .or_else(|_| {
                 ReplayProjection::PriorWaveFour
+                    .start(&origin, pack, policy)
+                    .and_then(replay)
+            })
+            .or_else(|_| {
+                ReplayProjection::PriorWaveFive
                     .start(&origin, pack, policy)
                     .and_then(replay)
             })

@@ -30,6 +30,9 @@ pub(in crate::driver) fn classify(
         (SessionPhase::TriggerOrder, "confirmOrder") if c.seat == offer.actor => {
             beginning(cards, detail, offer, c, &ev, r)
         }
+        (SessionPhase::Priority(PriorityPrompt::TriggerFee { .. }), "passReactionFocus") => {
+            single_clockwork(cards, offer, &ev, r)
+        }
         (SessionPhase::Priority(PriorityPrompt::TriggerTarget(_)), "passReactionFocus")
             if offer.schema == (ChoiceSchema::Set { min: 0, max: 2 }) =>
         {
@@ -72,6 +75,60 @@ pub(in crate::driver) fn classify(
     }
 }
 
+fn single_clockwork(
+    cards: &CardMap,
+    offer: &Offer,
+    ev: &Evidence<'_>,
+    r: &Value,
+) -> Option<&'static str> {
+    let actor = r["initialSnapshot"]["playerOrder"]
+        .get(offer.actor as usize)?
+        .as_str()?;
+    let setup = &ev
+        .before
+        .iter()
+        .rev()
+        .find(|e| e["type"] == "setupSnapshotApplied")?["payload"]["snapshot"];
+    let legend = legend_card(setup, r, actor);
+    if cards.slug(cards.resolve(legend)?.0) != "riftbound:lady-of-clockwork" {
+        return None;
+    }
+    let id = legend["id"].as_str()?;
+    let start = ev
+        .before
+        .iter()
+        .rposition(|e| e["type"] == "startPhaseBegin")?;
+    let span = r["events"].as_array()?.get(start..)?;
+    let end = span.iter().position(|e| e["type"] == "startPhaseEnd")?;
+    let phase = &span[..end];
+    if start + end <= ev.before.len()
+        || phase[0]["payload"]["playerId"] != actor
+        || span[end]["payload"]["playerId"] != actor
+        || phase.iter().any(|e| e["type"] == "triggerOrderingOpened")
+    {
+        return None;
+    }
+    let mut it = phase.iter();
+    let item = &it.find(|e| added(e, id, actor))?["payload"];
+    it.find(|e| e["type"] == "resolutionItemConfirmed" && same(&e["payload"], item))?;
+    it.find(|e| e["type"] == "resolutionItemResolving" && same(&e["payload"], item))?;
+    let deferred = &it.find(|e| e["type"] == "abilityDeferred")?["payload"];
+    it.find(|e| e["type"] == "resolutionItemSettled" && same(&e["payload"], item))?;
+    (deferred["sourcePlayer"] == actor
+        && deferred["sourceCardId"] == id
+        && deferred["timing"] == "nextMainPhaseStart")
+        .then_some("RB-THEIRS-011")
+}
+
+fn legend_card<'a>(setup: &'a Value, r: &'a Value, actor: &str) -> &'a Value {
+    let initial = &r["initialSnapshot"]["players"][actor]["legendCard"];
+    if initial.is_object() {
+        initial
+    } else {
+        &setup["players"][actor]["legendCard"]
+    }
+}
+
 // 只有一座冰霜要塞时，漏掉暴走萝莉后源端没有排序命令。
 // 必须实际经过同一要塞的定案、响应、结算，且本次开始阶段已完整结束。
 fn skipped_cannon(
@@ -98,15 +155,15 @@ fn skipped_cannon(
     let actor = r["initialSnapshot"]["playerOrder"]
         .get(offer.actor as usize)?
         .as_str()?;
-    let legend = &r["initialSnapshot"]["players"][actor]["legendCard"];
-    if cards.slug(cards.resolve(legend)?.0) != "riftbound:loose-cannon" {
-        return None;
-    }
     let setup = &ev
         .before
         .iter()
         .rev()
         .find(|e| e["type"] == "setupSnapshotApplied")?["payload"]["snapshot"];
+    let legend = legend_card(setup, r, actor);
+    if cards.slug(cards.resolve(legend)?.0) != "riftbound:loose-cannon" {
+        return None;
+    }
     let start = ev
         .before
         .iter()
@@ -209,11 +266,16 @@ fn beginning(
     {
         return None;
     }
+    let setup = &ev
+        .before
+        .iter()
+        .rev()
+        .find(|e| e["type"] == "setupSnapshotApplied")?["payload"]["snapshot"];
     let opening = phase
         .iter()
         .find(|e| e["type"] == "triggerOrderingOpened")?;
     let group = opening["payload"]["triggers"].as_array()?;
-    let legend = &r["initialSnapshot"]["players"][actor]["legendCard"];
+    let legend = legend_card(setup, r, actor);
     let id = legend["id"].as_str()?;
     let slug = cards.slug(cards.resolve(legend)?.0);
     match slug {

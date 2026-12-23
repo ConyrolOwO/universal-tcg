@@ -1062,8 +1062,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 .all(|res| self.resources.amount(active, res) == Some(0))
         {
             let base = actions.len();
+            let mut has_rune = false;
             for rune in self.rules.runes.available_actions(self.world(), active) {
                 if rune.kind == RuneActionKind::Recycle {
+                    has_rune = true;
                     for i in 0..base {
                         if actions[i].flags == 0 {
                             actions.push(ActionSpec {
@@ -1072,6 +1074,21 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                             });
                         }
                     }
+                }
+            }
+            if !self.rules.prior_wave_five_replay {
+                for gear in self.instructed_power_activations(active, child.source)? {
+                    for i in 0..base {
+                        if actions[i].flags == 0 {
+                            actions.push(ActionSpec {
+                                target: Some(gear.source),
+                                ..actions[i]
+                            });
+                        }
+                    }
+                }
+                if !has_rune {
+                    actions.retain(|action| action.flags != 0 || action.target.is_some());
                 }
             }
             u16::try_from(actions.len()).map_err(|_| BallotError::TooManyChoices)?;
@@ -1372,28 +1389,66 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 .ballot = None;
             return Ok(InstructedUnitSubmission::ShowOff(request));
         }
-        let submission = if let Some(rune) = expected.target {
+        let submission = if let Some(payment_source) = expected.target {
             // Produce the selected power and finalize the ordinary play as
-            // one transaction. A rejected declaration cannot consume a rune.
+            // one transaction. A rejected declaration cannot consume a rune or gear.
             let mut next = self.clone();
-            next.rules.runes.pay_trigger_cost(
-                &mut next.entry.world,
-                &mut next.resources,
-                actor,
-                source,
-                &tcg_core::play::CostBundle {
-                    stages: vec![vec![
-                        RuneAction {
-                            source: rune,
-                            kind: RuneActionKind::Recycle,
-                        }
-                        .as_payment(),
-                    ]],
-                },
-            )?;
-            let result = next.commit_instructed_unit_destination(destination, acceleration)?;
-            *self = next;
-            result
+            if next.zones().owned(actor, SeatZone::Runes) == next.entity_zone(payment_source) {
+                next.rules.runes.pay_trigger_cost(
+                    &mut next.entry.world,
+                    &mut next.resources,
+                    actor,
+                    source,
+                    &tcg_core::play::CostBundle {
+                        stages: vec![vec![
+                            RuneAction {
+                                source: payment_source,
+                                kind: RuneActionKind::Recycle,
+                            }
+                            .as_payment(),
+                        ]],
+                    },
+                )?;
+                let result = next.commit_instructed_unit_destination(destination, acceleration)?;
+                *self = next;
+                result
+            } else {
+                if next.rules.prior_wave_five_replay {
+                    return Err(BallotError::InvalidOption.into());
+                }
+                let activation = next
+                    .instructed_power_activations(actor, source)?
+                    .into_iter()
+                    .find(|action| action.source == payment_source)
+                    .ok_or(BallotError::StaleRequest)?;
+                let start = next.pending_triggers.len();
+                let added = {
+                    let board = DeploymentBoard {
+                        board: &next.board,
+                        fields: &next.fields
+                            [..2 + usize::from(next.additional_battlefield.is_some())],
+                        services: BoardServices {
+                            history: next.turn.history(),
+                            resources: None,
+                            facts: &next.facts,
+                        },
+                    };
+                    next.rules.deployment.legend_resources().commit_activation(
+                        &mut next.entry.world,
+                        &mut next.resources,
+                        actor,
+                        activation,
+                        &board,
+                        next.turn.priority().showdown().is_some(),
+                    )?
+                };
+                next.capture_resource_activation(&added)?;
+                let deferred: Vec<_> = next.pending_triggers.drain(start..).collect();
+                let result = next.commit_instructed_unit_destination(destination, acceleration)?;
+                next.pending_triggers.extend(deferred);
+                *self = next;
+                result
+            }
         } else {
             self.commit_instructed_unit_destination(destination, acceleration)?
         };
@@ -1480,6 +1535,71 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         self.invalidate_priority_ballot();
         self.rebuild_observers(None)?;
         Ok(PrioritySubmission::Deployment(id))
+    }
+
+    fn instructed_power_activations(
+        &self,
+        actor: SeatId,
+        source: EntityRef,
+    ) -> Result<Vec<crate::legend_resources::LegendResourceAction>> {
+        use crate::legend_resources::{
+            ActivationCredit, LegendResourceAction, SpendContext, SpendPurpose,
+        };
+        let is_gear = self.has_card_type(
+            source,
+            self.rules.deployment.play_card_type(DeploymentKind::Gear),
+        ) == Some(true);
+        let purpose = if is_gear {
+            SpendPurpose::GearPlay
+        } else {
+            SpendPurpose::UnitPlay
+        };
+        let spending = SpendContext::from_priority(purpose, self.turn.priority());
+        let board = DeploymentBoard {
+            board: &self.board,
+            fields: &self.fields[..2 + usize::from(self.additional_battlefield.is_some())],
+            services: BoardServices {
+                history: self.turn.history(),
+                resources: None,
+                facts: &self.facts,
+            },
+        };
+        let legends = self.rules.deployment.legend_resources();
+        let price = crate::resources::BoxCost {
+            energy: 0,
+            power: crate::resources::PowerRequirement::OneOf {
+                amount: 1,
+                domains: RuneDomain::ALL.to_vec(),
+            },
+        };
+        let mut unique: Vec<LegendResourceAction> = Vec::new();
+        for action in legends.payment_options(self.world(), actor, &board, Some(spending))? {
+            if action.banish.is_none()
+                && matches!(action.value(), ActivationCredit::Fixed(1))
+                && legends.useful(self.world(), action, false, true)
+                && !unique
+                    .iter()
+                    .any(|existing| existing.source == action.source)
+                && legends
+                    .preview_credits(self.world(), &self.resources, actor, &[action])?
+                    .is_some_and(|pools| {
+                        legends
+                            .quote_box_for(
+                                &self.rules.runes,
+                                self.world(),
+                                &pools,
+                                actor,
+                                &price,
+                                spending,
+                                Some(source),
+                            )
+                            .is_some()
+                    })
+            {
+                unique.push(action);
+            }
+        }
+        Ok(unique)
     }
 
     // The committed permanent replaces its parent in the cleanup window. Carry

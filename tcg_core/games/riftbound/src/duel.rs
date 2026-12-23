@@ -921,6 +921,7 @@ pub struct DuelRules<'p> {
     // Authenticated pre-952 replay only. Never enabled when constructing a new game.
     prior_merge_replay: bool,
     prior_wave_four_replay: bool,
+    prior_wave_five_replay: bool,
     pack_sha256: [u8; 32],
     zones: Zones,
     events: std::collections::BTreeMap<&'p str, EventKind>,
@@ -1065,6 +1066,7 @@ impl<'p> DuelRules<'p> {
             legacy_scoring: false,
             prior_merge_replay: false,
             prior_wave_four_replay: false,
+            prior_wave_five_replay: false,
             pack_sha256: pack.header.content_sha256,
             zones,
             events,
@@ -3613,6 +3615,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             }
         }
         self.sync_site_controllers();
+        if matches!(result, MoveCommit::Applied(_)) && !self.rules.prior_wave_five_replay {
+            self.refresh_witness_layers()?;
+        }
         Ok(result)
     }
 
@@ -4207,6 +4212,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 }
                 self.turn.priority_mut().finish_resolution(id)?;
                 self.register_entry_for_board_effects(entered);
+                if !self.rules.prior_wave_five_replay {
+                    self.refresh_witness_layers()?;
+                }
                 self.observe_showdown_move(entered.from, entered.destination)?;
                 if entered.kind == crate::deployment::DeploymentKind::Unit {
                     self.queue_move_contest(entered.actor, entered.destination);

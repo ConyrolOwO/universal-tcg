@@ -12,11 +12,21 @@ pub(in crate::driver) fn unavailable(
     r: &Value,
     t: &Value,
 ) -> Option<SessionInput> {
-    let source = match cmd.kind() {
-        "chooseTargets" => cmd.frame_card?,
-        "confirmOptional" => cmd.card?,
-        "confirmOrder" if matches!(cmd.order.as_slice(),[Some(a),Some(b)] if a==b) => cmd.order[0]?,
-        _ => return None,
+    let pass_companion = cmd.pass() && offer.options.len() == 2;
+    let source = if pass_companion {
+        offer.options.iter().find_map(|x| {
+            let id = x.subject?;
+            (!prompts::card_is(session, id, "riftbound:hallowed-tomb")).then_some(id)
+        })?
+    } else {
+        match cmd.kind() {
+            "chooseTargets" => cmd.frame_card?,
+            "confirmOptional" => cmd.card?,
+            "confirmOrder" if matches!(cmd.order.as_slice(),[Some(a),Some(b)] if a==b) => {
+                cmd.order[0]?
+            }
+            _ => return None,
+        }
     };
     let ordered = cmd.kind() == "confirmOrder";
     let a = offer.options.iter().find(|x| x.subject != Some(source))?;
@@ -36,8 +46,8 @@ pub(in crate::driver) fn unavailable(
         || !offer
             .options
             .iter()
-            .any(|x| x.subject == Some(source) && x.flags == a.flags)
-        || cmd.seat != offer.actor
+            .any(|x| x.subject == Some(source) && (pass_companion || x.flags == a.flags))
+        || (!pass_companion && cmd.seat != offer.actor)
         || !prompts::card_is(session, extra, "riftbound:hallowed-tomb")
     {
         return None;
@@ -96,6 +106,56 @@ pub(in crate::driver) fn unavailable(
         }
         placement::holds(&probe, &Offer::new(&probe, next).ok()?, &ev, source, r)?;
         return Some(choice);
+    }
+    if pass_companion {
+        let begin = ev
+            .before
+            .iter()
+            .rposition(|e| e["type"] == "startPhaseBegin")?;
+        let phase = &ev.before[begin..];
+        let mut opens = phase.iter().filter(|e| {
+            matches!(
+                e["type"].as_str(),
+                Some("resolutionChainOpened" | "resolutionItemAdded")
+            )
+        });
+        let open = &opens.next()?["payload"];
+        if opens.next().is_some()
+            || phase[0]["payload"]["playerId"] != actor
+            || phase.iter().any(|e| {
+                matches!(
+                    e["type"].as_str(),
+                    Some("triggerOrderingOpened" | "startPhaseEnd")
+                )
+            })
+            || !phase.iter().any(|e| {
+                e["type"] == "scoreGranted"
+                    && e["payload"]["playerId"] == actor
+                    && e["payload"]["reason"] == "holdout"
+                    && e["payload"]["battlefieldId"] == location
+            })
+            || open["itemKind"] != "skill"
+            || open["sourcePlayer"] != actor
+            || !phase.iter().any(|e| {
+                e["type"] == "resolutionItemConfirmed"
+                    && e["payload"]["chainId"] == open["chainId"]
+                    && e["payload"]["itemId"] == open["itemId"]
+            })
+        {
+            return None;
+        }
+        let after = probe.duel();
+        return matches!(
+            (after.pending_triggers(), after.turn().priority().chain()),
+            ([], [item])
+                if matches!(
+                    &item.payload,
+                    tcg_riftbound::duel::Item::Trigger { prepared, .. }
+                        if prepared.capture.donor.entity.0 == source
+                            && prepared.capture.chooser == q.actor
+                )
+        )
+        .then_some(choice);
     }
     let frame = prompts::Prompt::read(cmd, r, t)?.frame;
     let raw = match cmd.kind() {

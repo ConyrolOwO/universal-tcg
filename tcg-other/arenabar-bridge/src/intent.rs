@@ -31,6 +31,7 @@ pub struct Intent {
     pub recycle: Vec<Option<u16>>,
     pub accepted: Option<bool>,
     pub haste: bool,
+    pub hide_for_energy: bool,
     pub token_choice: Option<bool>,
     pub gains: Vec<Option<u16>>,
     pub assigned: [Vec<(Option<u16>, u16)>; 2],
@@ -63,6 +64,9 @@ impl Intent {
     }
     pub fn i(&self) -> usize {
         self.end_index
+    }
+    pub fn source_ordered_ids<'a>(&self, summary: &'a Value) -> Option<&'a Vec<Value>> {
+        summary["commands"].get(self.source.command_index)?["payload"]["orderedIds"].as_array()
     }
 }
 pub struct Trace {
@@ -413,6 +417,152 @@ pub fn fold(
             prev.end_index = idx;
             continue;
         }
+        // Universal placeStandby multi-command folding (RB-BRIDGE-076):
+        // 1) placeStandby + confirmPromptChoice(accepted=true) -> HideForEnergy (flags=1);
+        // 2) placeStandby + confirmPromptChoice(accepted=false) -> keep open for chooseTargets(runeCost);
+        // 3) placeStandby + chooseTargets(purpose="runeCost") -> Hide (flags=0) with verified rune payment.
+        if kind == "confirmPromptChoice"
+            && reclaimed.is_empty()
+            && let Some(prev) = steps.last_mut()
+            && prev.kind() == "placeStandby"
+            && prev.seat == who
+            && prev.i() + 1 == idx
+            && prev.card.is_some()
+            && prev.card == card
+            && prev.dest.is_some()
+            && let Some(prior) = events
+                .get(prev.source.source_event_seq_range[0]..=prev.source.source_event_seq_range[1])
+            && prior.iter().any(|e| {
+                e["type"] == "pausedFramePushed"
+                    && e["payload"]["frame"]["frameId"] == p["frameId"]
+                    && e["payload"]["frame"]["kind"] == "prompt"
+                    && e["payload"]["frame"]["promptKind"] == "promptChoice"
+            })
+            && span.iter().any(|e| {
+                e["type"] == "promptChoiceConfirmed"
+                    && e["payload"]["playerId"] == c["issuedBy"]
+                    && e["payload"]["cardInstanceId"] == p["cardInstanceId"]
+                    && e["payload"]["accepted"].as_bool() == accepted
+            })
+        {
+            if accepted == Some(true)
+                && span.iter().any(|e| {
+                    e["type"] == "costPaid"
+                        && e["payload"]["playerId"] == c["issuedBy"]
+                        && e["payload"]["cardInstanceId"] == p["cardInstanceId"]
+                })
+                && span.iter().any(|e| {
+                    e["type"] == "standbyPlaced"
+                        && e["payload"]["playerId"] == c["issuedBy"]
+                        && e["payload"]["cardInstanceId"] == p["cardInstanceId"]
+                        && e["payload"]["battlefieldId"]
+                            .as_str()
+                            .and_then(|bf| fields.get(bf).copied())
+                            == prev.dest
+                })
+            {
+                prev.hide_for_energy = true;
+                prev.tap += tap;
+                prev.recycle.extend(recycle);
+                prev.gains.extend(gains);
+                prev.source.source_event_seq_range[1] = source.source_event_seq_range[1];
+                prev.end_index = idx;
+                continue;
+            }
+            if accepted == Some(false)
+                && tap == 0
+                && recycle.is_empty()
+                && gains.is_empty()
+                && !span
+                    .iter()
+                    .any(|e| matches!(e["type"].as_str(), Some("costPaid" | "standbyPlaced")))
+                && span.iter().any(|e| {
+                    e["type"] == "pausedFramePushed"
+                        && e["payload"]["frame"]["kind"] == "targeting"
+                        && e["payload"]["frame"]["purpose"] == "runeCost"
+                })
+            {
+                prev.source.source_event_seq_range[1] = source.source_event_seq_range[1];
+                prev.end_index = idx;
+                continue;
+            }
+        }
+        if kind == "chooseTargets"
+            && reclaimed.is_empty()
+            && p["frameId"].is_string()
+            && let [Some(rune)] = targets[..]
+            && let Some(prev) = steps.last_mut()
+            && prev.kind() == "placeStandby"
+            && prev.seat == who
+            && prev.i() + 1 == idx
+            && prev.card.is_some()
+            && prev.dest.is_some()
+            && let Some(prior) = events
+                .get(prev.source.source_event_seq_range[0]..=prev.source.source_event_seq_range[1])
+            && prior.iter().any(|e| {
+                e["type"] == "standbyPlacementDeclared"
+                    && e["payload"]["playerId"] == c["issuedBy"]
+                    && entity(&e["payload"]["cardInstanceId"]) == prev.card
+            })
+            && prior.iter().any(|e| {
+                e["type"] == "pausedFramePushed"
+                    && e["payload"]["frame"]["frameId"] == p["frameId"]
+                    && e["payload"]["frame"]["kind"] == "targeting"
+                    && e["payload"]["frame"]["purpose"] == "runeCost"
+            })
+            && span.iter().any(|e| {
+                e["type"] == "targetsChosen"
+                    && e["payload"]["frameId"] == p["frameId"]
+                    && e["payload"]["by"] == c["issuedBy"]
+                    && e["payload"]["targetIds"] == p["targetIds"]
+            })
+            && span.iter().any(|e| {
+                e["type"] == "runeFlipToggled"
+                    && e["payload"]["playerId"] == c["issuedBy"]
+                    && e["payload"]["flipped"] == true
+                    && e["payload"]["coloredDelta"] == 1
+                    && entity(&e["payload"]["cardInstanceId"]) == Some(rune)
+            })
+            && span.iter().any(|e| {
+                e["type"] == "runeReclaimed"
+                    && e["payload"]["playerId"] == c["issuedBy"]
+                    && e["payload"]["cardInstanceIds"] == p["targetIds"]
+            })
+            && span.iter().any(|e| {
+                e["type"] == "costPaid"
+                    && e["payload"]["playerId"] == c["issuedBy"]
+                    && entity(&e["payload"]["cardInstanceId"]) == prev.card
+            })
+            && span.iter().any(|e| {
+                e["type"] == "standbyPlaced"
+                    && e["payload"]["playerId"] == c["issuedBy"]
+                    && entity(&e["payload"]["cardInstanceId"]) == prev.card
+                    && e["payload"]["battlefieldId"]
+                        .as_str()
+                        .and_then(|bf| fields.get(bf).copied())
+                        == prev.dest
+            })
+        {
+            let tapped_here = span
+                .iter()
+                .filter(|e| {
+                    e["type"] == "runeTapToggled"
+                        && e["payload"]["playerId"] == c["issuedBy"]
+                        && e["payload"]["tapped"] == true
+                        && e["payload"]["genericDelta"] == 1
+                        && entity(&e["payload"]["cardInstanceId"]) == Some(rune)
+                })
+                .count();
+            prev.hide_for_energy = false;
+            prev.tap += tap + tapped_here;
+            if !prev.recycle.contains(&Some(rune)) {
+                prev.recycle.push(Some(rune));
+            }
+            prev.gains.extend(gains);
+            prev.source.source_event_seq_range[1] = source.source_event_seq_range[1];
+            prev.end_index = idx;
+            continue;
+        }
         let token_choice = match p["selectedOptionId"].as_str() {
             Some("coin") => Some(true),
             Some("draw") => Some(false),
@@ -461,6 +611,9 @@ pub fn fold(
                             | "actionLoopObserved"
                             | "deferredAbilitiesCleared"
                             | "spellDuelSettled"
+                            | "battlefieldControlReleased"
+                            | "resolutionChainClosed"
+                            | "spellDuelFocusPassed"
                     )
                 )
             });
@@ -626,6 +779,7 @@ pub fn fold(
             damage,
             order,
             haste: false,
+            hide_for_energy: false,
             gains,
             assigned,
             reclaimed,
@@ -649,7 +803,8 @@ pub fn fold(
     for idx in 2..steps.len() {
         let (prefix, right) = steps.split_at_mut(idx);
         let current = &right[0];
-        if !matches!(current.kind(), "chooseTargets" | "confirmExtraCost")
+        if (!matches!(current.kind(), "chooseTargets" | "confirmExtraCost")
+            && !(current.kind() == "confirmOptional" && current.accepted == Some(true)))
             || (current.tap == 0 && current.recycle.is_empty() && current.gains.is_empty())
         {
             continue;
@@ -659,7 +814,11 @@ pub fn fold(
             .rev()
             .take_while(|x| x.seat == current.seat)
             .find(|x| x.kind() != "chooseTargets")
-            && matches!(prev.kind(), "playCard" | "activateAbility")
+            && (matches!(prev.kind(), "playCard" | "activateAbility")
+                && (current.kind() != "confirmOptional"
+                    || prev.kind() == "activateAbility"
+                        && prev.i() + 1 == current.source.command_index
+                        && prev.card == current.card))
             && prev.card.is_some()
             && events[current.source.source_event_seq_range[0]
                 ..=current.source.source_event_seq_range[1]]

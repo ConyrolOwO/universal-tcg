@@ -31,6 +31,7 @@ mod w3_cards;
 mod w3_states;
 mod w4_cards;
 mod w4_states;
+mod w5_states;
 mod wave3;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -392,6 +393,10 @@ pub fn inspect_replay(
                     verify_projection(pack, sha, replay, stop, Projection::PriorWaveFour)
                         .map(|v| (v, Projection::PriorWaveFour))
                 })
+                .or_else(|_| {
+                    verify_projection(pack, sha, replay, stop, Projection::PriorWaveFive)
+                        .map(|v| (v, Projection::PriorWaveFive))
+                })
                 .map_err(|_| err)
         })
 }
@@ -657,7 +662,11 @@ impl Cursor {
                                     _ => false,
                                 }
                             }
-                            "placeStandby" => same && c.kind == 0x207 && cmd.dest == Some(c.aux),
+                            "placeStandby" => {
+                                same && c.kind == 0x207
+                                    && cmd.dest == Some(c.aux)
+                                    && (c.flags == 1) == cmd.hide_for_energy
+                            }
                             "activateAbility" if cmd.flow_cast => {
                                 same && c.kind == 0x206
                                     && c.flags & tcg_riftbound::ballots::SPELL_FLOW != 0
@@ -1024,6 +1033,10 @@ pub fn run(
                 effect_choices::reversed_kills(&session, o, &steps[cursor.pos..], r, t).is_some()
             }) {
                 Some("RB-THEIRS-021")
+            } else if let (Some(req), Some(o)) = (q, offer.as_ref())
+                && w5_states::ready_conquer_omitted(&session, req, o, c, r, t)
+            {
+                Some("RB-THEIRS-022")
             } else if w4_states::empty_move(&session, c, r, t) {
                 Some("RB-THEIRS-012")
             } else if w3_states::retained_focus(c, r, t) {
@@ -1046,6 +1059,7 @@ pub fn run(
                     "RB-THEIRS-019" => "unit or gear play retained showdown focus",
                     "RB-THEIRS-020" => "death trigger delayed until sibling settled",
                     "RB-THEIRS-021" => "non-turn player killed first",
+                    "RB-THEIRS-022" => "ready conquer trigger omitted",
                     _ => "paid before selecting ability target",
                 }
                 .into();
@@ -1125,13 +1139,35 @@ pub fn run(
             }
             continue;
         }
+        if let Some(c) = cmd
+            && inspection.skip_confirm(c)
+        {
+            folded_commands.push(c.source.clone());
+            cursor.next();
+            continue;
+        }
+        if let Some(c) = cmd
+            && diff.is_none()
+            && w5_states::add_trigger_order(&session, q, offer.as_ref(), steps, cursor.pos, r, t)
+        {
+            folded_commands.push(c.source.clone());
+            cursor.next();
+            continue;
+        }
         // 仅折叠源端有明确拒绝凭据的无效果子窗口，或已经在内核基地落地的衍生物。
-        if main
-            && let Some(c) = cmd
+        if let Some(c) = cmd
             && ((c.declined_no_effect
                 && diff.is_none()
-                && offer.as_ref().is_some_and(|o| o.actor == c.seat))
-                || (c.base_spawn
+                && offer.as_ref().is_some_and(|o| {
+                    o.actor == c.seat
+                        && (o.main
+                            || matches!(
+                                o.phase,
+                                SessionPhase::Priority(PriorityPrompt::Choice { .. })
+                            ))
+                }))
+                || (main
+                    && c.base_spawn
                     && prev.pass()
                     && diff
                         .as_ref()
@@ -1217,10 +1253,28 @@ pub fn run(
                 continue;
             }
             if diff.is_none()
+                && let Some(next) = steps.get(cursor.pos + 1)
+                && (w5_states::active_ability_cancelled(o, c, next, r, t)
+                    || w5_states::cancelled_standby(o, c, next, r, t))
+                && state.diff(next.i(), &session).is_none()
+            {
+                folded_commands.push(c.source.clone());
+                folded_commands.push(next.source.clone());
+                cursor.next();
+                cursor.next();
+                continue;
+            }
+            if w5_states::show_off_spell_reveal(o, steps, cursor.pos, r, t) {
+                folded_commands.push(c.source.clone());
+                cursor.next();
+                continue;
+            }
+            if diff.is_none()
                 && (triggers::optional::folded(&session, o, c, steps.get(cursor.pos + 1), r, t)
                     || prompts::folded(&session, o, c, r, t)
                     || w3_cards::declined_before_vex(&session, &assets.cards, o, prev, c, r, t)
                     || w4_cards::folded(&session, o, prev, c, r, t)
+                    || w5_states::active_ability_confirmed(&session, o, prev, c, r, t)
                     || main && reveal::empty_choice(&session, prev, c, r, t).is_some()
                     || main && receipts::legend(&session, prev, c, r, t)
                     || main && stranger::settled(&session, prev, c, r, t)
@@ -1637,6 +1691,11 @@ pub fn run(
             cursor.next();
             Some(choice)
         } else if let Some(c) = cmd
+            && let Some(choice) = w5_states::empower_cost(&session, q, offer, prev, c, r, t)
+        {
+            cursor.next();
+            Some(choice)
+        } else if let Some(c) = cmd
             && triggers::handles(offer, c)
         {
             triggers::choose(&session, q, offer, c, &mut cursor, r, t)
@@ -1645,7 +1704,9 @@ pub fn run(
                 Some(c) => cursor.choose(
                     offer,
                     c,
-                    receipts::activation(&session, c, steps.get(from + 1)),
+                    receipts::activation(&session, c, steps.get(from + 1)).or_else(|| {
+                        w5_states::activation_slot(&session, q, offer, c, steps.get(from + 1), r, t)
+                    }),
                 ),
                 None if !main => offer.kind(0x204).or_else(|| offer.forced()),
                 _ => None,
@@ -1739,9 +1800,22 @@ pub fn run(
             diag.reason = format!("rejected {} / {}", source.kind(), phase_name(q.phase));
             return Err(e.into());
         }
-        progress = advance(&mut session).inspect_err(|_| {
-            diag.detail = evidence(&session, Some(offer), source, None);
-        })?;
+        progress = match advance(&mut session) {
+            Ok(p) => p,
+            Err(err) => {
+                if cursor.pos == missing_order
+                    && let Some(c) = steps.get(missing_order)
+                    && c.unproven_recycle
+                    && format!("{err:#}").contains("scripted random tape exhausted")
+                {
+                    diag.detail = evidence(&session, Some(offer), c, None);
+                    diag.reason = "unproven simultaneous recycle order".into();
+                    bail!("no independent physical bottom order");
+                }
+                diag.detail = evidence(&session, Some(offer), source, None);
+                return Err(err);
+            }
+        };
         // Combat records the answer first, then commits the replacements on advance.
         if !w4_cards::replacement_paid(&session, offer, source, &input) {
             diag.detail = evidence(&session, Some(offer), source, diff);
