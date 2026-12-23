@@ -145,6 +145,12 @@ mod ravenbloom_tests;
 mod rb_ours_wave3_cards_tests;
 #[path = "rb_ours_wave3_states.rs"]
 mod rb_ours_wave3_states;
+#[path = "rb_ours_wave4_cards_tests.rs"]
+mod rb_ours_wave4_cards_tests;
+#[path = "rb_ours_wave4_states_tests.rs"]
+mod rb_ours_wave4_states_tests;
+#[path = "rb_ours_wave4_tests.rs"]
+mod rb_ours_wave4_tests;
 #[path = "rule_receipt_tests.rs"]
 mod rule_receipt_tests;
 #[path = "spell_modal_tests.rs"]

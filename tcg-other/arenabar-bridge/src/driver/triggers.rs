@@ -2,9 +2,12 @@
 use super::*;
 use tcg_riftbound::setup::SeatZone;
 
+pub(super) mod deaths;
 pub(super) mod dragon;
 pub(super) mod optional;
+pub(super) mod pair;
 pub(super) mod placement;
+pub(super) mod tomb;
 pub(super) mod violations;
 
 pub(super) fn early_cost(c: &Intent, r: &Value, t: &Value) -> bool {

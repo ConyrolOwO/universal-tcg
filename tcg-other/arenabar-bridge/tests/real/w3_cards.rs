@@ -28,16 +28,25 @@ pub(super) fn check(root: &Path) -> Result<()> {
     }
     // 一次从待命区打出，一次从手牌打出。第二局同一命令还确认了其他触发。
     for (series, command) in [("M12853", 23), ("M08548", 105)] {
-        let rows = wave_case(root, series)?;
-        ensure!(
-            rows[0]["status"] == "converted_conceded_exact",
-            "{series} missing terminal"
-        );
-        let replay: Value = serde_json::from_slice(&fs::read(
-            root.join(series)
-                .join("games")
-                .join(format!("{series}_G01.kernel_replay.json")),
-        )?)?;
+        let replay: Value = if series == "M08548" {
+            missing_order(root, series, 64)?;
+            let Some(old) = archived_993(series)? else {
+                continue;
+            };
+            ensure!(old["concession"].is_object());
+            old
+        } else {
+            let rows = wave_case(root, series)?;
+            ensure!(
+                rows[0]["status"] == "converted_conceded_exact",
+                "{series} missing terminal"
+            );
+            serde_json::from_slice(&fs::read(
+                root.join(series)
+                    .join("games")
+                    .join(format!("{series}_G01.kernel_replay.json")),
+            )?)?
+        };
         ensure!(replay["decisions"].as_array().unwrap().iter().any(|d| {
             d["command_index"] == command
                 && d["action"][0] == "set"

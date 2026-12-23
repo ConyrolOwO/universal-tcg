@@ -35,6 +35,8 @@ pub struct Intent {
     pub gains: Vec<Option<u16>>,
     pub assigned: [Vec<(Option<u16>, u16)>; 2],
     pub reclaimed: Vec<u16>,
+    /// 同时回收仅有成员，没有独立牌库顺序凭证。不得按成员次序造随机磁带。
+    pub unproven_recycle: bool,
     pub target_zone: Option<u16>,
     pub flow_cast: bool,
     pub base_spawn: bool,
@@ -261,7 +263,6 @@ pub fn fold(
         let mut recycle = vec![];
         let mut gains = vec![];
         let mut assigned = [vec![], vec![]];
-        let mut reclaimed = vec![];
         for e in span {
             let data = &e["payload"];
             if e["type"] == "damageAssigned" {
@@ -273,18 +274,30 @@ pub fn fold(
                     ));
                 }
             }
-            if e["type"] == "cardsReclaimed"
-                && data["fromZone"] == "mainDeck"
-                && data["playerId"] == c["issuedBy"]
-                && list(&data["cardInstanceIds"]).len() > 1
-            {
-                reclaimed.extend(
-                    list(&data["cardInstanceIds"])
-                        .iter()
-                        .map(entity)
-                        .collect::<Option<Vec<_>>>()
-                        .context("unbound reclaimed instance")?,
-                );
+        }
+        // 一条命令中各批回收独立。单步只能容纳一批，多批保留第一批成员并拒绝。
+        let mut reclaimed = vec![];
+        let mut unproven_recycle = false;
+        if let Some(batch) = span.iter().find(|e| {
+            e["type"] == "cardsReclaimed"
+                && e["payload"]["fromZone"] == "mainDeck"
+                && list(&e["payload"]["cardInstanceIds"]).len() > 1
+        }) {
+            reclaimed = list(&batch["payload"]["cardInstanceIds"])
+                .iter()
+                .map(entity)
+                .collect::<Option<Vec<_>>>()
+                .context("unbound reclaimed instance")?;
+            if !p["orderedRemainingIds"].is_array() {
+                if let Some(order) = prediction::batch_order(c, span, &events[end..], |card| {
+                    cards
+                        .resolve(card)
+                        .is_some_and(|(id, _)| cards.slug(id) == "riftbound:dazzling-aurora")
+                }) {
+                    reclaimed = order.into_iter().map(|pos| reclaimed[pos]).collect();
+                } else {
+                    unproven_recycle = true;
+                }
             }
         }
         for e in span
@@ -376,6 +389,7 @@ pub fn fold(
         // 只有同一张牌、同一席位且已经发出 cardPlayed 才能折回部署。
         let haste = list(&p["acceptedKeys"]).iter().any(|k| k == "haste");
         if kind == "confirmExtraCost"
+            && reclaimed.is_empty()
             && (accepted == Some(false) || haste && list(&p["acceptedKeys"]).len() == 1)
             && let Some(prev) = steps.last_mut()
             && prev.kind() == "playCard"
@@ -456,6 +470,7 @@ pub fn fold(
             && targets.is_empty()
             && dest.is_none()
             && reclaimed.len() > 1
+            && !p["orderedRemainingIds"].is_array()
             && p["frameId"].is_string()
             && !span.iter().any(|e| e["type"] == "costPaid")
             && let Some(prev) = steps.last_mut()
@@ -500,6 +515,7 @@ pub fn fold(
         {
             prev.inspection = Some(prefix);
             prev.reclaimed = reclaimed;
+            prev.unproven_recycle |= unproven_recycle;
             prev.end_index = idx;
             prev.continuation = Some(source);
             continue;
@@ -541,6 +557,9 @@ pub fn fold(
             && pred.recycled.len() > 1
         {
             reclaimed = pred.bottom.clone().unwrap_or_default();
+        } else if p["orderedRemainingIds"].is_array() && !reclaimed.is_empty() {
+            // 预见缺少完整帧时也不能退回普通回收列表。
+            unproven_recycle = true;
         }
         steps.push(Intent {
             prediction,
@@ -562,7 +581,33 @@ pub fn fold(
                 .flatten(),
             revealed,
             frame_card: frame.and_then(|f| entity(&f["resume"]["sourceCardId"])),
-            frame_target: frame.and_then(|f| entity(&f["pendingCommandPayload"]["shieldTargetId"])),
+            frame_target: frame
+                .and_then(|f| entity(&f["pendingCommandPayload"]["shieldTargetId"]))
+                .or_else(|| {
+                    // Abrupt death replacement answers have no targetIds. Bind only
+                    // the single unit on the actual buff-spend or death receipt.
+                    if kind != "confirmPromptChoice" {
+                        return None;
+                    }
+                    let mut affected = span.iter().filter_map(|e| {
+                        let data = &e["payload"];
+                        match (accepted, e["type"].as_str()?) {
+                            (Some(true), "boonConsumed")
+                                if data["targetOwnerId"] == c["issuedBy"] =>
+                            {
+                                Some(&data["targetUnitId"])
+                            }
+                            (Some(false), "cardDestroyed")
+                                if data["controllerIdAtDestroy"] == c["issuedBy"] =>
+                            {
+                                Some(&data["cardInstanceId"])
+                            }
+                            _ => None,
+                        }
+                    });
+                    let one = affected.next()?;
+                    affected.next().is_none().then(|| entity(one))?
+                }),
             base_spawn,
             declined_no_effect,
             flow_cast,
@@ -584,6 +629,7 @@ pub fn fold(
             gains,
             assigned,
             reclaimed,
+            unproven_recycle,
             target_zone,
         });
     }

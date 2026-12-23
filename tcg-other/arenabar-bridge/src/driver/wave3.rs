@@ -197,7 +197,7 @@ pub(super) fn butcher(
     let [a, b, ..] = steps else { return None };
     if a.kind() != "activateAbility"
         || b.kind() != "chooseTargets"
-        || b.i() != a.i() + 1
+        || !w4_states::same_activation(a.i(), b.i(), t)
         || a.card != b.frame_card
         || a.seat != b.seat
         || !prompts::card_is(s, a.card?, "riftbound:butcher-of-the-sands")

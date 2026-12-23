@@ -65,7 +65,14 @@ pub(super) fn folded(
     // CR 468.2、468.5。亡语展示关闭后可能立即等待征服触发定案。
     // 这里仅核销已经完成的展示，所有待定触发仍由下一命令逐项处理。
     let placing = s.duel().turn().priority().window() == Window::PlacingTriggers;
-    if !(o.main || placing)
+    let focus = matches!(
+        s.duel().turn().priority().window(),
+        Window::ShowdownFocus(_) | Window::SpellPriority(_)
+    ) && matches!(
+        o.phase,
+        SessionPhase::Priority(PriorityPrompt::Choice { .. })
+    );
+    if !(o.main || placing || focus)
         || prev.kind() != "passReactionFocus"
         || c.kind() != "chooseTargets"
         || c.i() != prev.i() + 1

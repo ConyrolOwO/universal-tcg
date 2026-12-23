@@ -771,11 +771,17 @@ fn signature(spec: &ActivationSpecRef<'_>, body: BodyProfile) -> bool {
             && (!targeted
                 || matches!(spec.targets.as_slice(), [target] if target.count == [1, 1] && target.group_constraint.is_none()));
     }
+    // CR 355.10.c.1, 357.2, 827.1.c. Paying for Empower can destroy
+    // the source itself. The selected object is a cost, never a target.
+    let destroy_for_empower = body == BodyProfile::EmpowerSelf
+        && matches!(spec.cost.stages.as_slice(), [stage] if matches!(stage.payments.as_slice(),
+            [PaymentRef::Object { action: ObjectCostActionRef::Destroy, count: [1, 1], bind: None, .. }]));
     (spec.allow_consumed_source
-        == matches!(
-            body,
-            BodyProfile::ConsumeSource | BodyProfile::ReplayBoundCards
-        ))
+        == (destroy_for_empower
+            || matches!(
+                body,
+                BodyProfile::ConsumeSource | BodyProfile::ReplayBoundCards
+            )))
         && (body != BodyProfile::ReplayBoundCards
             || spec
                 .cost
@@ -851,7 +857,7 @@ fn signature(spec: &ActivationSpecRef<'_>, body: BodyProfile) -> bool {
                 })
                 || matches!(payment, PaymentRef::Object {
                     action: ObjectCostActionRef::Destroy, count: [1, 1], bind: None, ..
-                } if matches!(body, BodyProfile::ConsumeSource | BodyProfile::Equip))
+                } if destroy_for_empower || matches!(body, BodyProfile::ConsumeSource | BodyProfile::Equip))
                 || matches!(payment, PaymentRef::Object {
                     action: ObjectCostActionRef::Move { .. }, count: [1, 1], bind: None, ..
                 } if body == BodyProfile::ReplayBoundCards)
@@ -1258,6 +1264,12 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             });
             for profile in own.chain(grants).chain(temporary).chain(inherited) {
                 if catalog.legacy_projection && profile.body == BodyProfile::OrientGroup {
+                    continue;
+                }
+                if self.rules.prior_wave_four_replay
+                    && profile.body == BodyProfile::EmpowerSelf
+                    && profile.spec.allow_consumed_source
+                {
                     continue;
                 }
                 if let Some(plan) = self.gear_activation_plan(
@@ -1692,7 +1704,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     action: ObjectCostActionRef::Destroy,
                     candidates,
                     ..
-                } if profile.body == BodyProfile::Equip && card_cost.is_none() => {
+                } if matches!(profile.body, BodyProfile::Equip | BodyProfile::EmpowerSelf)
+                    && card_cost.is_none() =>
+                {
                     let filter = candidates.index;
                     let mut candidates = Vec::new();
                     for object in board.entities() {

@@ -52,6 +52,7 @@ pub use object_cost::{
 const CLOCKWORK_KEEPER: &str = "riftbound:clockwork-keeper";
 const OPTIONAL_CALM: &str = "optional_calm";
 const OPTIONAL_ENERGY: &str = "optional_energy";
+const PRINTED_ENTRY_COST: &str = "printed-entry-cost";
 const OPTIONAL_POWER: &str = "optional_power";
 const OPTIONAL_EXPERIENCE: &str = "optional_experience";
 // Address the V2 archive's projected gameplay identity.
@@ -504,6 +505,7 @@ struct DeploymentProfile<'p> {
 
 #[derive(Clone)]
 pub struct Deployments<'p> {
+    pub(crate) prior_wave_four_replay: bool,
     pack: &'p ArchivedGamePack,
     zones: Zones,
     legends: LegendResources<'p>,
@@ -565,6 +567,7 @@ impl<'p> Deployments<'p> {
             })
             .collect();
         Ok(Self {
+            prior_wave_four_replay: false,
             pack,
             zones,
             legends: LegendResources::from_archive(pack, zones)?,
@@ -1873,7 +1876,9 @@ impl<'p> Deployments<'p> {
                     matches!(
                         fee.id.value,
                         OPTIONAL_CALM | OPTIONAL_POWER | OPTIONAL_ENERGY | OPTIONAL_EXPERIENCE
-                    )
+                    ) || (!self.prior_wave_four_replay && fee.id.value == PRINTED_ENTRY_COST
+                        && matches!(fee.cost.stages.as_slice(), [stage] if matches!(stage.payments.as_slice(),
+                            [PaymentRef::Resource { resource, .. }] if resource.id == u32::from(context.runes.energy().0))))
                 })
             {
                 if kind != DeploymentKind::Unit
@@ -2782,7 +2787,11 @@ fn read_optional_unit_fee(
             remaining
         }
         OPTIONAL_POWER if domain.is_some() && signed > 0 => signed,
-        OPTIONAL_ENERGY if resource.id == u32::from(runes.energy().0) && signed > 0 => signed,
+        OPTIONAL_ENERGY | PRINTED_ENTRY_COST
+            if resource.id == u32::from(runes.energy().0) && signed > 0 =>
+        {
+            signed
+        }
         _ => return Err(DeploymentError::InvalidOptionalPayment),
     };
     Ok(OptionalUnitFee {

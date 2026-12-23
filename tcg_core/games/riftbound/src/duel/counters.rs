@@ -5,6 +5,14 @@ use tcg_ir::vm::{Duration, VmModifier};
 use super::*;
 
 impl<R: RngSource + Clone> Duel<'_, R> {
+    /// Read the buff on the current board unit, including units with granted types.
+    pub fn unit_buff(&self, object: EntityRef) -> Option<i32> {
+        if !self.is_unit(object) || !self.is_board_zone(self.entity_zone(object)?) {
+            return None;
+        }
+        self.counter(object, pack_symbol(self.pack, "counter", "buff")?)
+    }
+
     pub(super) fn grant_counter_bonus(
         &mut self,
         player: SeatId,

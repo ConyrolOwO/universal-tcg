@@ -23,6 +23,10 @@ pub(in crate::driver) fn classify(
         return None;
     }
     match (offer.phase, c.kind()) {
+        (SessionPhase::TriggerOrder, "passReactionFocus") if c.seat != offer.actor => {
+            skipped_cannon(cards, detail, offer, &ev, r)?;
+            Some("RB-THEIRS-010")
+        }
         (SessionPhase::TriggerOrder, "confirmOrder") if c.seat == offer.actor => {
             beginning(cards, detail, offer, c, &ev, r)
         }
@@ -66,6 +70,101 @@ pub(in crate::driver) fn classify(
         }
         _ => None,
     }
+}
+
+// 只有一座冰霜要塞时，漏掉暴走萝莉后源端没有排序命令。
+// 必须实际经过同一要塞的定案、响应、结算，且本次开始阶段已完整结束。
+fn skipped_cannon(
+    cards: &CardMap,
+    detail: &Value,
+    offer: &Offer,
+    ev: &Evidence<'_>,
+    r: &Value,
+) -> Option<()> {
+    let [a, b] = offer.options.as_slice() else {
+        return None;
+    };
+    if a.kind != 0x341 || b.kind != 0x341 || a.aux != b.aux {
+        return None;
+    }
+    let mut names = [
+        detail["card_ids"][a.subject?.to_string()].as_str()?,
+        detail["card_ids"][b.subject?.to_string()].as_str()?,
+    ];
+    names.sort_unstable();
+    if names != ["riftbound:frozen-fortress", "riftbound:loose-cannon"] {
+        return None;
+    }
+    let actor = r["initialSnapshot"]["playerOrder"]
+        .get(offer.actor as usize)?
+        .as_str()?;
+    let legend = &r["initialSnapshot"]["players"][actor]["legendCard"];
+    if cards.slug(cards.resolve(legend)?.0) != "riftbound:loose-cannon" {
+        return None;
+    }
+    let setup = &ev
+        .before
+        .iter()
+        .rev()
+        .find(|e| e["type"] == "setupSnapshotApplied")?["payload"]["snapshot"];
+    let start = ev
+        .before
+        .iter()
+        .rposition(|e| e["type"] == "startPhaseBegin")?;
+    let end = ev
+        .events
+        .iter()
+        .position(|e| e["type"] == "startPhaseEnd")?;
+    let prior = &ev.before[start..];
+    let phase = prior.iter().chain(ev.events[..end].iter());
+    let open = prior
+        .iter()
+        .find(|e| e["type"] == "resolutionChainOpened")?;
+    let item = &open["payload"];
+    let id = item["sourceAbilityRef"]["cardInstanceId"].as_str()?;
+    let field = setup["battlefields"]
+        .as_array()?
+        .iter()
+        .find(|v| v["card"]["id"] == id)?;
+    let settled = ev.event("resolutionItemSettled")?;
+    let passed = ev.event("reactionWindowFocusPassed")?;
+    (ev.events[end]["payload"]["playerId"] == actor
+        && prior[0]["payload"]["playerId"] == actor
+        && cards.slug(cards.resolve(&field["card"])?.0) == "riftbound:frozen-fortress"
+        && item["provenance"]["code"] == "trigger:onTurnStart"
+        && added(open, id, actor)
+        && prior
+            .iter()
+            .any(|e| e["type"] == "resolutionItemConfirmed" && same(&e["payload"], item))
+        && passed["passCount"] == 2
+        && passed["by"] == ev.command["issuedBy"]
+        && same(ev.event("resolutionItemResolving")?, item)
+        && same(settled, item)
+        && settled["sourceCardId"] == id
+        && settled["outcome"] == "resolved"
+        && settled["sourcePlayer"] == actor
+        && phase
+            .clone()
+            .filter(|e| {
+                matches!(
+                    e["type"].as_str(),
+                    Some("resolutionChainOpened" | "resolutionItemAdded")
+                )
+            })
+            .count()
+            == 1
+        && no_other_start(phase, legend["id"].as_str()?))
+    .then_some(())
+}
+
+fn no_other_start<'a>(mut events: impl Iterator<Item = &'a Value>, legend: &str) -> bool {
+    !events.any(|e| {
+        matches!(
+            e["type"].as_str(),
+            Some("startPhaseEnd" | "triggerOrderingOpened")
+        ) || e["payload"]["sourceCardId"] == legend
+            || e["payload"]["sourceAbilityRef"]["cardInstanceId"] == legend
+    })
 }
 
 fn same(p: &Value, item: &Value) -> bool {
@@ -321,6 +420,18 @@ fn double_decline(a: &Evidence<'_>, b: &Evidence<'_>) -> Option<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn unmatched_start_requires_no_legend_or_earlier_boundary() {
+        let mut events = [
+            json!({"type":"resolutionChainOpened","payload":{"sourceAbilityRef":{"cardInstanceId":"field"}}}),
+            json!({"type":"resolutionItemSettled","payload":{"sourceCardId":"field"}}),
+        ];
+        assert!(no_other_start(events.iter(), "legend"));
+        events[1]["payload"]["sourceCardId"] = json!("legend");
+        assert!(!no_other_start(events.iter(), "legend"));
+        events[1] = json!({"type":"startPhaseEnd"});
+        assert!(!no_other_start(events.iter(), "legend"));
+    }
     #[test]
     fn ending_needs_actual_ready_between_resolution_and_empty_effect() {
         let mut e = [

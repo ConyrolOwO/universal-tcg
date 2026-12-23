@@ -115,7 +115,7 @@ fn selected_object<'a>(prompt: &Prompt<'a>, actor: &str, card: &str) -> Option<&
         .then_some(id.as_str()?)
 }
 
-fn object_receipt(
+pub(super) fn object_receipt(
     step: &Intent,
     answer: &Prompt<'_>,
     actor: &str,

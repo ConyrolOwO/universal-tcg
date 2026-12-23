@@ -18,6 +18,23 @@ mod w3_states;
 mod w3_triggers;
 #[path = "real/wave3.rs"]
 mod wave3;
+#[path = "real/wave4.rs"]
+mod wave4;
+
+#[test]
+fn wave_four_real_regressions() -> Result<()> {
+    if env::var_os("ARENABAR_WAVE4").as_deref() != Some(std::ffi::OsStr::new("1")) {
+        return Ok(());
+    }
+    let parent = env::temp_dir().canonicalize()?;
+    let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    let root = parent.join(format!("arenabar-wave4-{}-{nonce}", process::id()));
+    fs::create_dir(&root)?;
+    let result = wave4::check(&root);
+    ensure!(root.canonicalize()? == root && root.parent() == Some(parent.as_path()));
+    fs::remove_dir_all(root)?;
+    result
+}
 
 #[test]
 fn wave_three_real_regressions() -> Result<()> {
@@ -273,7 +290,57 @@ fn wave_case(root: &Path, series: &str) -> Result<Vec<Value>> {
     Ok(records)
 }
 
+// CR 417.5。旧样本在原断言之前还有未记录随机结果的回收。
+// 精确核对新的首个阻断，不允许把缺证记成外部违规或生成成功文件。
+fn missing_order(root: &Path, series: &str, command: u64) -> Result<()> {
+    let rows = wave_case(root, series)?;
+    let row = &rows[0];
+    ensure!(
+        row["status"] == "failed_action_mismatch"
+            && row["reason"] == "unproven simultaneous recycle order"
+            && row["diagnostic"]["source_intent"]["end_index"] == command
+            && row["diagnostic"]["source_intent"]["unproven_recycle"] == true
+            && row["diagnostic"]["external_violation"].is_null()
+            && !root
+                .join(series)
+                .join("games")
+                .join(format!("{series}_G01.kernel_replay.json"))
+                .exists(),
+        "{series} expected missing order at {command}, got {} / {}",
+        row["reason"],
+        row["diagnostic"]["source_intent"]["end_index"]
+    );
+    Ok(())
+}
+
+fn archived_993(series: &str) -> Result<Option<Value>> {
+    let Some(dir) = env::var_os("ARENABAR_ARCHIVED_993") else {
+        return Ok(None);
+    };
+    let path = Path::new(&dir)
+        .join("games")
+        .join(format!("{series}_G01.kernel_replay.json"));
+    let verified: Value = serde_json::from_slice(&run(&["inspect"], Some(&path))?)?;
+    let replay: Value = serde_json::from_slice(&fs::read(path)?)?;
+    ensure!(
+        verified["step"].is_number()
+            && verified["step"] == replay["verification"]["verified_steps"]
+            && verified["checkpoint_sha256"].is_string()
+            && verified["checkpoint_sha256"] == replay["verification"]["checkpoint_sha256"]
+            && verified["scores"] == replay["verification"]["final_scores"]
+            && replay["outcome"] == "concession"
+    );
+    ensure!(
+        replay["verification"]["reached_terminal"] == true
+            && replay["verification"]["source_score_matches"] == true
+    );
+    Ok(Some(replay))
+}
+
 fn check_wave(root: &Path) -> Result<()> {
+    for (series, at) in [("M12700", 13), ("M02165", 13), ("M00183", 24)] {
+        missing_order(root, series, at)?;
+    }
     // RB-BRIDGE-001..018、RB-OURS-001..003。要求真的经过原命令，单纯多走几步不能通过。
     for (series, command) in [
         ("M00043", 10),
@@ -283,7 +350,6 @@ fn check_wave(root: &Path) -> Result<()> {
         ("M05331", 13),
         ("M00907", 13),
         ("M09964", 19),
-        ("M12700", 19),
         ("M03840", 13),
         ("M00732", 20),
         ("M00598", 36),
@@ -294,14 +360,12 @@ fn check_wave(root: &Path) -> Result<()> {
         ("M03330", 24),
         ("M00757", 36),
         ("M02188", 39),
-        ("M02165", 22),
         ("M15562", 18),
         ("M05632", 10),
         ("M09053", 10),
         ("M06043", 17),
         ("M06003", 18),
         ("M00993", 101),
-        ("M00183", 24),
         ("M01026", 19),
         ("M00739", 19),
         ("M10471", 19),

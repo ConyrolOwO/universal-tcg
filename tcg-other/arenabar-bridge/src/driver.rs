@@ -16,7 +16,9 @@ use tcg_riftbound::duel::{
 };
 use tcg_riftbound::priority::Window;
 
+mod aurora;
 mod cards;
+mod effect_choices;
 mod payments;
 mod prompts;
 mod receipts;
@@ -27,6 +29,8 @@ mod triggers;
 mod violations;
 mod w3_cards;
 mod w3_states;
+mod w4_cards;
+mod w4_states;
 mod wave3;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -383,6 +387,10 @@ pub fn inspect_replay(
                 .or_else(|_| {
                     verify_projection(pack, sha, replay, stop, Projection::PriorMerge)
                         .map(|v| (v, Projection::PriorMerge))
+                })
+                .or_else(|_| {
+                    verify_projection(pack, sha, replay, stop, Projection::PriorWaveFour)
+                        .map(|v| (v, Projection::PriorWaveFour))
                 })
                 .map_err(|_| err)
         })
@@ -878,8 +886,17 @@ pub fn run(
     let mut spawns = trace.spawned;
     let steps = &mut trace.steps;
     cards::bind_resources(&session, steps, r, t);
+    let protected = w4_states::shield_casts(&session, steps, r, t);
     // 仅为有完整副本序列的多牌回收追加磁带。消费时再次核对实际牌库尾部。
-    for step in steps.iter().filter(|c| c.reclaimed.len() > 1) {
+    let missing_order = steps
+        .iter()
+        .position(|c| c.unproven_recycle)
+        .unwrap_or(steps.len());
+    for (i, step) in steps[..missing_order]
+        .iter()
+        .enumerate()
+        .filter(|(_, c)| c.reclaimed.len() > 1)
+    {
         let base = if let Some(prediction) = &step.prediction {
             prediction.recycled.clone()
         } else if let Some(prefix) = &step.inspection {
@@ -889,6 +906,13 @@ pub fn run(
                 .filter(|&id| Some(id) != step.targets[0])
                 .collect()
         } else {
+            if i > 0
+                && let Some(prefix) = aurora::prefix(&session, &steps[i - 1], step, r, t)
+            {
+                plan.recycle_words
+                    .extend(shuffle_words(prefix.to_vec(), &step.reclaimed)?);
+                continue;
+            }
             let mut base = step.reclaimed.clone();
             base.sort_unstable();
             base
@@ -918,8 +942,11 @@ pub fn run(
     let mut progress = advance(&mut session)?;
     let mut concession = None;
     let mut combat = Damage::default();
+    let mut assigned_ack = None;
     let mut order = triggers::Order::default();
     let mut dragon = triggers::dragon::Plan::default();
+    let mut inspection = effect_choices::Pending::default();
+    let mut aurora_at = None;
     let mut extra_cost = None;
     loop {
         diag.verified = decisions.len();
@@ -991,7 +1018,15 @@ pub fn run(
         let cmd = steps.get(cursor.pos);
         let diff = state.diff(prev.i(), &session);
         if let Some(c) = cmd {
-            let code = if w3_states::retained_focus(c, r, t) {
+            let code = if triggers::deaths::delayed(&assets.cards, c, r, t) {
+                Some("RB-THEIRS-020")
+            } else if offer.as_ref().is_some_and(|o| {
+                effect_choices::reversed_kills(&session, o, &steps[cursor.pos..], r, t).is_some()
+            }) {
+                Some("RB-THEIRS-021")
+            } else if w4_states::empty_move(&session, c, r, t) {
+                Some("RB-THEIRS-012")
+            } else if w3_states::retained_focus(c, r, t) {
                 Some("RB-THEIRS-019")
             } else if w3_cards::self_swap(&session, c, r, t) {
                 Some("RB-THEIRS-017")
@@ -1006,13 +1041,25 @@ pub fn run(
                 diag.reason = match code {
                     "RB-THEIRS-005" => "instructed play omitted banishment",
                     "RB-THEIRS-007" => "deflect paid before echo",
+                    "RB-THEIRS-012" => "move accepted without enemy target",
                     "RB-THEIRS-017" => "invalid self swap",
                     "RB-THEIRS-019" => "unit or gear play retained showdown focus",
+                    "RB-THEIRS-020" => "death trigger delayed until sibling settled",
+                    "RB-THEIRS-021" => "non-turn player killed first",
                     _ => "paid before selecting ability target",
                 }
                 .into();
                 bail!("unsupported source timing");
             }
+        }
+        // CR 417.5。回收成员列表并不证明洗入后的实物次序。提前截断随机磁带，
+        // 绝不让缺证批次消费后面一次独立回收的随机数。也检查被折叠的指令。
+        if cursor.pos >= missing_order
+            && let Some(c) = steps.get(missing_order)
+        {
+            diag.detail = evidence(&session, offer.as_ref(), c, diff);
+            diag.reason = "unproven simultaneous recycle order".into();
+            bail!("no independent physical bottom order");
         }
         // 计分、单位数一致也可能掩盖未付的贴附或定案前已经发生的反应。
         if prev.pass() {
@@ -1036,6 +1083,17 @@ pub fn run(
                 bail!("invalid source resolution");
             }
         }
+        if assigned_ack == Some(cursor.pos) {
+            let step = cmd.context("missing damage receipt")?;
+            ensure!(
+                state.diff(step.i(), &session).is_none(),
+                "combat settlement diverged"
+            );
+            folded_commands.push(step.source.clone());
+            assigned_ack = None;
+            cursor.next();
+            continue;
+        }
         if extra_cost == Some(cursor.pos) {
             extra_cost = None;
             cursor.next();
@@ -1047,7 +1105,11 @@ pub fn run(
             }
             checked = cursor.pos;
         }
-        if payments::shield(steps, cursor.pos, r, t).is_some() {
+        if protected
+            .iter()
+            .any(|plan| plan.fee == cursor.pos && !plan.swap)
+            || payments::shield(steps, cursor.pos, r, t).is_some()
+        {
             folded_commands.push(steps[cursor.pos].source.clone());
             cursor.next();
             continue;
@@ -1129,6 +1191,21 @@ pub fn run(
                 diag.reason = "target omitted despite legal enemy".into();
                 bail!("illegal battlefield choice");
             }
+            if let Some(n) = w4_states::conservatory(&session, &steps[cursor.pos - 1..], r, t)
+                && state
+                    .diff(steps[cursor.pos + n - 1].i(), &session)
+                    .is_none()
+            {
+                folded_commands.extend(
+                    steps[cursor.pos..cursor.pos + n]
+                        .iter()
+                        .map(|step| step.source.clone()),
+                );
+                for _ in 0..n {
+                    cursor.next();
+                }
+                continue;
+            }
             if singles::folded(&session, o, prev, c, r, t)
                 && diff
                     .as_ref()
@@ -1143,6 +1220,7 @@ pub fn run(
                 && (triggers::optional::folded(&session, o, c, steps.get(cursor.pos + 1), r, t)
                     || prompts::folded(&session, o, c, r, t)
                     || w3_cards::declined_before_vex(&session, &assets.cards, o, prev, c, r, t)
+                    || w4_cards::folded(&session, o, prev, c, r, t)
                     || main && reveal::empty_choice(&session, prev, c, r, t).is_some()
                     || main && receipts::legend(&session, prev, c, r, t)
                     || main && stranger::settled(&session, prev, c, r, t)
@@ -1274,11 +1352,69 @@ pub fn run(
             None
         };
         let mut order_source = None;
-        let input = if let Some((choice, _)) = &decline {
+        let placing_aurora = aurora_at == Some(from);
+        let input = if placing_aurora {
+            aurora::destination(offer, &steps[from]).inspect(|_| cursor.next())
+        } else if let Some((choice, _)) = &decline {
             Some(choice.clone())
+        } else if let Some((index, inline)) = inspection.due(prev, cmd) {
+            inspection
+                .destination(&session, q, offer, index)
+                .inspect(|_| {
+                    if inline {
+                        order_source = Some(from - 1)
+                    } else {
+                        cursor.next()
+                    }
+                })
+        } else if let Some(choice) = effect_choices::declined(&session, offer, prev, r, t) {
+            order_source = Some(from - 1);
+            Some(choice)
+        } else if matches!(q.phase, SessionPhase::Effect)
+            && let Some(c) = cmd
+            && (c.kind() == "confirmPromptChoice"
+                || session
+                    .observe(q.actor)
+                    .and_then(|v| v.inspection_choice())
+                    .is_some_and(|k| {
+                        matches!(
+                            k,
+                            tcg_riftbound::duel::InspectionChoice::Banish
+                                | tcg_riftbound::duel::InspectionChoice::Play
+                        )
+                    })
+                || prev.kind() == "confirmPromptChoice"
+                    && prev.accepted == Some(true)
+                    && prev
+                        .card
+                        .is_some_and(|id| prompts::card_is(&session, id, "riftbound:rebuttal"))
+                    && c.kind() == "chooseTargets"
+                    && offer.schema == ChoiceSchema::Option
+                    && offer
+                        .options
+                        .iter()
+                        .all(|a| a.subject.is_none() && a.aux <= 1))
+        {
+            inspection
+                .choose(&session, q, offer, &steps[from - 1..], (r, t))
+                .inspect(|_| {
+                    if c.kind() != "chooseTargets"
+                        || prev.card.is_some_and(|id| {
+                            prompts::card_is(&session, id, "riftbound:nocturne-horrifying")
+                        })
+                    {
+                        cursor.next()
+                    }
+                })
         } else if matches!(q.phase, SessionPhase::Combat) {
             let c = if auto_combat { prev } else { cmd.unwrap() };
             let result = combat.choose(offer, c);
+            if auto_combat
+                && let (Some(answer), Some(next)) = (&result, cmd)
+                && w4_states::two_sided(&session, offer, answer, prev, next, r, t).is_some()
+            {
+                assigned_ack = Some(cursor.pos);
+            }
             if !auto_combat && result.is_some() && combat.done() {
                 cursor.next()
             }
@@ -1299,6 +1435,41 @@ pub fn run(
                 bail!("no independent physical bottom order");
             }
             cursor.predict(offer, c)
+        } else if let Some(plan) = protected.iter().find(|plan| {
+            plan.cast == from
+                && offer.actor == steps[from].seat
+                && matches!(
+                    offer.phase,
+                    SessionPhase::Priority(PriorityPrompt::Choice { .. })
+                )
+        }) {
+            plan.cast(offer, &mut cursor, steps, &mut order_source)
+        } else if let Some(plan) = protected.iter().find(|plan| {
+            plan.swap
+                && plan.cast + 1 == from
+                && matches!(
+                    offer.phase,
+                    SessionPhase::Priority(PriorityPrompt::SpellTarget { .. })
+                )
+        }) {
+            plan.pair(&session, offer, steps).inspect(|_| {
+                folded_commands.extend(
+                    steps[from + 1..=from + 2]
+                        .iter()
+                        .map(|step| step.source.clone()),
+                );
+                for _ in 0..3 {
+                    cursor.next();
+                }
+            })
+        } else if let Some((choice, offset, consumed)) =
+            w4_states::void_assault(&session, offer, steps, from, r, t)
+        {
+            order_source = Some(from + offset);
+            for _ in 0..consumed {
+                cursor.next();
+            }
+            Some(choice)
         } else if let Some(choice) = payments::enemy_base(&session, offer, steps, from, r, t) {
             cursor.next();
             Some(choice)
@@ -1321,6 +1492,18 @@ pub fn run(
                 }
                 activation
             }
+        } else if !order.pending()
+            && let Some(mapped) =
+                w4_cards::choose(&session, offer, &cursor, &steps[from - 1..], r, t)
+        {
+            mapped.map(|(choice, n)| {
+                if n == 2 {
+                    folded_commands.push(steps[from + 1].source.clone());
+                    cursor.next();
+                }
+                cursor.next();
+                choice
+            })
         } else if let Some((choice, n)) =
             w3_cards::choose(&session, offer, &steps[from - 1..], r, t)
         {
@@ -1407,6 +1590,14 @@ pub fn run(
             None
         } else if matches!(q.phase, SessionPhase::TriggerOrder)
             && !order.pending()
+            && diff.is_none()
+            && let Some(c) = cmd
+            && let Some(choice) =
+                triggers::tomb::unavailable(&session, &assets.cards, q, offer, c, r, t)
+        {
+            Some(choice)
+        } else if matches!(q.phase, SessionPhase::TriggerOrder)
+            && !order.pending()
             && let (Some(c), Some(next)) = (cmd, steps.get(from + 1))
             && let Some((choice, combined)) =
                 triggers::placement::modal(&session, offer, c, next, r, t)
@@ -1439,6 +1630,12 @@ pub fn run(
                     order_source = Some(i);
                     choice
                 })
+        } else if let Some(choice) = triggers::pair::payment(&session, q, offer, steps, from, r, t)
+        {
+            folded_commands.push(steps[from + 1].source.clone());
+            cursor.next();
+            cursor.next();
+            Some(choice)
         } else if let Some(c) = cmd
             && triggers::handles(offer, c)
         {
@@ -1525,16 +1722,33 @@ pub fn run(
                     .context("missing inspection continuation")?,
             );
         }
+        let aurora = source.pass()
+            && cursor.pos != from
+            && steps.get(cursor.pos).is_some_and(|c| {
+                aurora::prefix(&session, source, c, r, t).is_some()
+                    && aurora::top(&session, source, c)
+            });
+        if aurora && steps[cursor.pos].unproven_recycle {
+            diag.detail = evidence(&session, Some(offer), &steps[cursor.pos], diff);
+            diag.reason = "unproven simultaneous recycle order".into();
+            bail!("no independent physical bottom order");
+        }
         let words_before = session.duel().rng().remaining();
         if let Err(e) = checkpoint::submit_journaled(&mut session, q, &input, &mut journal) {
             diag.detail = evidence(&session, Some(offer), source, diff);
             diag.reason = format!("rejected {} / {}", source.kind(), phase_name(q.phase));
             return Err(e.into());
         }
-        decisions.push(d);
         progress = advance(&mut session).inspect_err(|_| {
             diag.detail = evidence(&session, Some(offer), source, None);
         })?;
+        // Combat records the answer first, then commits the replacements on advance.
+        if !w4_cards::replacement_paid(&session, offer, source, &input) {
+            diag.detail = evidence(&session, Some(offer), source, diff);
+            diag.reason = "death replacement payment mismatch".into();
+            bail!("death replacement receipt differs")
+        }
+        decisions.push(d);
         let used = words_before - session.duel().rng().remaining();
         // 无合法检视目标时，内核在最后一次让过时直接回收整批。
         let automatic_recycle = used > 0
@@ -1546,14 +1760,36 @@ pub fn run(
                     && c.reclaimed.len() == used + 1
                     && state.diff(c.i(), &session).is_none()
             });
-        let source = if automatic_recycle {
+        if placing_aurora {
+            if used != 0
+                || !aurora::arrived(&session, source)
+                || state.diff(source.i(), &session).is_some()
+            {
+                diag.detail = evidence(
+                    &session,
+                    Some(offer),
+                    source,
+                    state.diff(source.i(), &session),
+                );
+                diag.reason = "instructed reveal play mismatch".into();
+                bail!("instructed reveal play mismatch");
+            }
+            aurora_at = None;
+        }
+        let source = if aurora {
+            aurora_at = Some(cursor.pos);
+            &steps[cursor.pos]
+        } else if automatic_recycle {
             let at = cursor.pos;
             cursor.next();
             &steps[at]
         } else {
             source
         };
-        if used != 0 || source.reclaimed.len() > 1 && cursor.pos != from && !auto_combat {
+        if aurora
+            || used != 0
+            || source.reclaimed.len() > 1 && cursor.pos != from && !auto_combat && !placing_aurora
+        {
             diag.status = "failed_state_divergence";
             let duel = session.duel();
             let zone = duel
@@ -1599,6 +1835,8 @@ pub fn run(
     );
     terminal(progress, concession.as_ref(), trace.winner)?;
     ensure!(scores(&session) == trace.scores, "score mismatch");
+    ensure!(inspection.complete(), "unsettled inspection play");
+    ensure!(aurora_at.is_none(), "unresolved revealed unit");
     ensure!(session.duel().rng().remaining() == 0, "unused recycle tape");
     let final_bytes = checkpoint::save_with_policy(pack, &session, &origin, &journal, policy)?;
     let verification = Verification {

@@ -917,6 +917,7 @@ pub struct DuelRules<'p> {
     legacy_scoring: bool,
     // Authenticated pre-952 replay only. Never enabled when constructing a new game.
     prior_merge_replay: bool,
+    prior_wave_four_replay: bool,
     pack_sha256: [u8; 32],
     zones: Zones,
     events: std::collections::BTreeMap<&'p str, EventKind>,
@@ -1060,6 +1061,7 @@ impl<'p> DuelRules<'p> {
             explicit_deflect: false,
             legacy_scoring: false,
             prior_merge_replay: false,
+            prior_wave_four_replay: false,
             pack_sha256: pack.header.content_sha256,
             zones,
             events,
@@ -3810,6 +3812,11 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             && let Some(result) = victory
             && let Some(winner) = result.winner
         {
+            // CR 468 (42036). The winner's legends listen to the player event,
+            // independently of battlefield and surviving member abilities.
+            if !self.rules.prior_wave_four_replay {
+                self.capture_local_field("combat_win", winner, result.site)?;
+            }
             self.capture_local_field("local_battlefield_combat_win", winner, result.site)?;
             if let Some(kind) = self.event_kind("combat_member_win") {
                 for &member in &receipt.members {
