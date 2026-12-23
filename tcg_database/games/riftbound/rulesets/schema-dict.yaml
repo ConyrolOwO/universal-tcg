@@ -38,11 +38,11 @@ keywords:
   - Vision
   - Weaponmaster
   - OpenRoutes
-traits: [Mech, champion, Dragon, Poro, Bird, Cat, Dog, Recruit, Ivern, spell_damage_bonus, lethal_opposing_damage, optional_cost_rebate, empower_cost_rebate, additional_deathknell, Bomb, prevent_damage, chosen_might_penalty, play_to_open, additional_conquer, mirrored_scoring, copy_host_text, golden_income, increased_victory_score, additional_hold, hold_activates_conquer, replace_site_point_with_draw, play_to_lone_enemy, additional_exhausted_rune, assault_equals_shield, hide_for_energy, prevent_enemy_effect_damage, gear_ability_bonus, replace_unit_token, prevent_point_gain, unlimited_buffs, inherit_exhaust_abilities, skip_draw_phase, play_from_trash, banish_non_deck_trash]
+traits: [Mech, champion, Dragon, Poro, Bird, Cat, Dog, Recruit, Ivern, spell_damage_bonus, lethal_opposing_damage, optional_cost_rebate, empower_cost_rebate, additional_deathknell, Bomb, prevent_damage, chosen_might_penalty, play_to_open, additional_conquer, mirrored_scoring, copy_host_text, golden_income, increased_victory_score, additional_hold, hold_activates_conquer, replace_site_point_with_draw, play_to_lone_enemy, additional_exhausted_rune, assault_equals_shield, hide_for_energy, prevent_enemy_effect_damage, gear_ability_bonus, replace_unit_token, prevent_point_gain, unlimited_buffs, inherit_exhaust_abilities, skip_draw_phase, play_from_trash, banish_non_deck_trash, ignore_tank, recall_all_on_attacking_tie, single_phase_channel, repeat_energy_rebate, duplicate_unit_token_once]
 card_types: [battlefield, gear, legend, other, rune, spell, unit]
 timings: [action, own_main_priority, reaction, resource_ability]
 # Completion passes share the same play receipt and ordering ballot.
-events: [attack, battlefield_conquer, battlefield_defend, battlefield_hold, beginning_phase_start, combat_win, combat_member_win, conquer, defend, ending_step, hold, move, play_card, turn_ended, unit_dies, completed_play, completed_play_before_observers, orientation_changed, combat_member_end, completed_play_after_observers, local_battlefield_conquer, local_battlefield_hold, local_battlefield_combat_win, local_battlefield_ending_step, gear_dies, second_card_drawn, battlefield_score, board_departure, combat_role_alone, immediate_move, target_declared, battlefield_unit_departed, scheduled_ending_ability, combat_started_here, attacking_combat_conquer, showdown_began_here, unit_returned_to_hand, hide_at_battlefield, scheduled_ending_empower, immediate_completed_play, became_empowered, completed_activation, unit_copy_token_entered, might_threshold_up, immediate_deck_reveal, unit_damaged, unit_killed, combat_end, owned_card_banished, equipment_attached, unit_deaths, completed_play_with_return, rune_recycled, gear_activated, buff_spent, uncontrolled_conquer, hold_with_hidden, main_phase_start, immediate_main_phase_start, might_ten_threshold_up, exhaust_three_allies, might_reduced, unit_killed_by_spell, immediate_deck_inspection, before_deck_reveal, local_attack_group, attacker_conquer, card_discarded, inspected_card_drawn, linked_card_burned, unit_buffed, cards_discarded, cards_recycled, enemy_stunned, enemy_stun_group, battlefield_move_group, attack_controlled_site, source_spell_kill, cards_drawn]
+events: [attack, battlefield_conquer, battlefield_defend, battlefield_hold, beginning_phase_start, combat_win, combat_member_win, conquer, defend, ending_step, hold, move, play_card, turn_ended, unit_dies, completed_play, completed_play_before_observers, orientation_changed, combat_member_end, completed_play_after_observers, local_battlefield_conquer, local_battlefield_hold, local_battlefield_combat_win, local_battlefield_ending_step, gear_dies, second_card_drawn, battlefield_score, board_departure, combat_role_alone, immediate_move, target_declared, battlefield_unit_departed, scheduled_ending_ability, combat_started_here, attacking_combat_conquer, showdown_began_here, unit_returned_to_hand, hide_at_battlefield, scheduled_ending_empower, immediate_completed_play, became_empowered, completed_activation, unit_copy_token_entered, might_threshold_up, immediate_deck_reveal, unit_damaged, unit_killed, combat_end, owned_card_banished, equipment_attached, unit_deaths, completed_play_with_return, rune_recycled, gear_activated, buff_spent, uncontrolled_conquer, hold_with_hidden, main_phase_start, immediate_main_phase_start, might_ten_threshold_up, exhaust_three_allies, might_reduced, unit_killed_by_spell, immediate_deck_inspection, before_deck_reveal, local_attack_group, attacker_conquer, card_discarded, inspected_card_drawn, linked_card_burned, unit_buffed, cards_discarded, cards_recycled, enemy_stunned, enemy_stun_group, battlefield_move_group, attack_controlled_site, source_spell_kill, cards_drawn, spell_target_declared]
 intents: [destroy, stun, reduce_might, return_to_hand]
 actions: [move, assign_combat_damage, move_to_base, play_unit, enter_exhausted, score, capture_temporary, reveal_hidden, counter_spell, charge_deflect, counter_friendly, awaken_unit, move_by_opponent, enter_exhausted_at_battlefield, play_away_from_base, ready_by_effect, token_enter_exhausted]
 # Power entries are requirements in the named domain. The Riftbound payment
@@ -59,8 +59,8 @@ stats:
   empower_limit: {}
   unit_exhaust_cost: {}
 layers: [set_might, add_might, keywords, traits, restrictions, play_cost, self_stats, self_keywords, damage_policy, combat_stats, combat_restrictions, optional_cost_policy, activation_cost_policy, deathknell_policy, combat_spell_cost, play_keywords, spell_cost, unit_stats, unit_cost, showdown_cost, entry_rules, control, unit_keywords, conquer_policy, activation_policy, resource_policy, scoring_policy, destination_policy, linked_types, linked_might, move_cost, additional_move_cost, optional_play_cost, entry_choice, chosen_spell_cost]
-counters: [buff, damage, empowered, in_combat, defending_alone, attacking_excess, attached_this_turn, stunned, attacking, enemy_fury_threat, in_showdown, double_damage, played_face_down, equipped, moves_this_turn, shield_value, local_damage_bonus, object_disclosed, chosen_champion, disclosed_might]
-metrics: [turn_played_card_type_entries, turn_conquered_battlefields, turn_played_to_battlefield, turn_opposing_units_to_trash, turn_hold_points, turn_finalized_non_token_spells, turn_finalized_non_token_gears, turns_started, nearest_opponent_victory_gap, in_own_beginning, turn_played_equipment, turn_friendly_deaths, turn_enemy_spell_unit_targets, turn_friendly_unit_deaths_beginning, turn_unit_deaths, turn_power_spent, victory_gap, turn_finalized_non_token_units, points, turn_gained_experience, turn_enemy_unit_targets, turn_max_spell_energy]
+counters: [buff, damage, empowered, in_combat, defending_alone, attacking_excess, attached_this_turn, stunned, attacking, enemy_fury_threat, in_showdown, double_damage, played_face_down, equipped, moves_this_turn, shield_value, local_damage_bonus, object_disclosed, chosen_champion, disclosed_might, assault_value, deflect_value, hunt_value, spell_damage_count_this_turn]
+metrics: [turn_played_card_type_entries, turn_conquered_battlefields, turn_played_to_battlefield, turn_opposing_units_to_trash, turn_hold_points, turn_finalized_non_token_spells, turn_finalized_non_token_gears, turns_started, nearest_opponent_victory_gap, in_own_beginning, turn_played_equipment, turn_friendly_deaths, turn_enemy_spell_unit_targets, turn_friendly_unit_deaths_beginning, turn_unit_deaths, turn_power_spent, victory_gap, turn_finalized_non_token_units, points, turn_gained_experience, turn_enemy_unit_targets, turn_max_spell_energy, turn_friendly_unit_deaths, turn_cards_discarded]
 histories: [turn_finalized_physical_plays]
 play_facts: [another_card_played_this_turn, during_showdown, object_disclosed, played_outside_hand, paid_four_energy, no_experience_paid]
 relations: [attached, site, bound_card, declared_move_destination]
@@ -884,6 +884,90 @@ pack_projection:
         item_matches:
           pointer: /occurrences
           equals: [{slot: rules, argument: "", parameters: null}, {slot: rules, argument: "", parameters: null}]
+      - payload_pointer: /card_types
+        equals: [other]
+        card_ids: ['riftbound:empowered']
+        names: [Empowered]
+        item_matches:
+          pointer: /occurrences
+          equals: [{slot: rules, argument: "", parameters: null}]
+      - payload_pointer: /card_types
+        equals: [other]
+        card_ids: ['riftbound:xp-tracker']
+        names: [Level]
+        item_matches:
+          pointer: /occurrences
+          equals: [{slot: rules, argument: "", parameters: null}]
+      - payload_pointer: /card_types
+        equals: [unit]
+        card_ids: ['riftbound:ava-achiever']
+        names: [Hidden]
+        item_matches:
+          pointer: /occurrences
+          equals: [{slot: rules, argument: "", parameters: null}]
+      - payload_pointer: /card_types
+        equals: [unit]
+        card_ids: ['riftbound:dame-the-despoiler']
+        names: [Empowered]
+        item_matches:
+          pointer: /occurrences
+          equals: [{slot: rules, argument: "", parameters: null}]
+      - payload_pointer: /card_types
+        equals: [unit]
+        card_ids: ['riftbound:dramatic-visionary']
+        names: [Predict]
+        item_matches:
+          pointer: /occurrences
+          equals: [{slot: rules, argument: "2", parameters: {kind: amount, value: 2}}]
+      - payload_pointer: /card_types
+        equals: [unit]
+        card_ids: ['riftbound:dune-surfer']
+        names: [Tank]
+        item_matches:
+          pointer: /occurrences
+          equals: [{slot: rules, argument: "", parameters: null}]
+      - payload_pointer: /card_types
+        equals: [spell]
+        card_ids: ['riftbound:last-stand']
+        names: [Temporary]
+        item_matches:
+          pointer: /occurrences
+          equals: [{slot: rules, argument: "", parameters: null}]
+      - payload_pointer: /card_types
+        equals: [unit]
+        card_ids: ['riftbound:lucian-gunslinger']
+        names: [Assault]
+        item_matches:
+          pointer: /occurrences
+          equals: [{slot: rules, argument: "", parameters: null}, {slot: rules, argument: "", parameters: null}]
+      - payload_pointer: /card_types
+        equals: [battlefield]
+        card_ids: ['riftbound:marai-spire']
+        names: [Repeat]
+        item_matches:
+          pointer: /occurrences
+          equals: [{slot: rules, argument: "", parameters: null}]
+      - payload_pointer: /card_types
+        equals: [unit]
+        card_ids: ['riftbound:raging-soul']
+        names: [Assault, Ganking]
+        item_matches:
+          pointer: /occurrences
+          equals: [{slot: rules, argument: "", parameters: null}]
+      - payload_pointer: /card_types
+        equals: [unit]
+        card_ids: ['riftbound:udyr-wildman']
+        names: [Ganking]
+        item_matches:
+          pointer: /occurrences
+          equals: [{slot: rules, argument: "", parameters: null}]
+      - payload_pointer: /card_types
+        equals: [unit]
+        card_ids: ['riftbound:yeti-brawler']
+        names: [Reaction, Add]
+        item_matches:
+          pointer: /occurrences
+          equals: [{slot: rules, argument: "", parameters: null}]
   card_type_mask: {payload_pointer: /card_types}
   # Standard constructed: the chosen champion occupies one of the 40 main slots.
   deck_sections:

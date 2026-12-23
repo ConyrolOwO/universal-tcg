@@ -25,6 +25,8 @@ events:
     required_card_types: [gear]
   target_declared:
     event_class: play
+  spell_target_declared:
+    event_class: play
   hide_at_battlefield:
     event_class: play
     required_card_types: [battlefield]
@@ -237,16 +239,16 @@ intents:
     derived_events: [might_threshold_up, might_ten_threshold_up, might_reduced, buff_spent, orientation_changed]
   deal_damage:
     events: [unit_damaged]
-    derived_events: [unit_killed_by_spell, unit_dies, gear_dies, unit_deaths, board_departure, owned_card_banished, might_threshold_up, might_ten_threshold_up, might_reduced, buff_spent, orientation_changed, source_spell_kill]
+    derived_events: [unit_killed, unit_killed_by_spell, unit_dies, gear_dies, unit_deaths, board_departure, owned_card_banished, might_threshold_up, might_ten_threshold_up, might_reduced, buff_spent, orientation_changed, source_spell_kill]
   deal_group_damage:
     events: [unit_damaged]
-    derived_events: [unit_killed_by_spell, unit_dies, gear_dies, unit_deaths, board_departure, owned_card_banished, might_threshold_up, might_ten_threshold_up, might_reduced, buff_spent, orientation_changed, source_spell_kill]
+    derived_events: [unit_killed, unit_killed_by_spell, unit_dies, gear_dies, unit_deaths, board_departure, owned_card_banished, might_threshold_up, might_ten_threshold_up, might_reduced, buff_spent, orientation_changed, source_spell_kill]
   deal_allocated_damage:
     events: [unit_damaged]
-    derived_events: [unit_killed_by_spell, unit_dies, gear_dies, unit_deaths, board_departure, owned_card_banished, might_threshold_up, might_ten_threshold_up, might_reduced, buff_spent, orientation_changed, source_spell_kill]
+    derived_events: [unit_killed, unit_killed_by_spell, unit_dies, gear_dies, unit_deaths, board_departure, owned_card_banished, might_threshold_up, might_ten_threshold_up, might_reduced, buff_spent, orientation_changed, source_spell_kill]
   deal_damage_batch:
     events: [unit_damaged]
-    derived_events: [unit_killed_by_spell, unit_dies, gear_dies, unit_deaths, board_departure, owned_card_banished, might_threshold_up, might_ten_threshold_up, might_reduced, buff_spent, orientation_changed, source_spell_kill]
+    derived_events: [unit_killed, unit_killed_by_spell, unit_dies, gear_dies, unit_deaths, board_departure, owned_card_banished, might_threshold_up, might_ten_threshold_up, might_reduced, buff_spent, orientation_changed, source_spell_kill]
   return_to_owner:
     events: [board_departure, unit_returned_to_hand, owned_card_banished]
     derived_events: [unit_dies, gear_dies, unit_deaths, might_threshold_up, might_ten_threshold_up, might_reduced]
