@@ -51,6 +51,12 @@ enum Command {
         /// Offline replay only. Waive Banned cards, preserving every other deck rule.
         #[arg(long)]
         allow_banned: bool,
+        /// Also export state-diff-verified prefix replays for games that diverge mid-way.
+        #[arg(long)]
+        export_prefixes: bool,
+        /// Export deduplicated canonical BO1 human deck JSONs for all setup-passing games.
+        #[arg(long)]
+        export_decks_dir: Option<PathBuf>,
     },
     /// Verify one kernel replay, a games directory, or a native .rbck checkpoint.
     Inspect {
@@ -120,6 +126,8 @@ fn main() -> Result<()> {
             export_snapshots,
             export_ui_replay,
             allow_banned,
+            export_prefixes,
+            export_decks_dir,
         } => {
             let root = archive::output(&out_dir, &input.archive_dir)?;
             exporter::Batch {
@@ -128,6 +136,8 @@ fn main() -> Result<()> {
                 snapshots: export_snapshots,
                 ui: export_ui_replay,
                 allow_banned,
+                export_prefixes,
+                export_decks_dir,
             }
             .run(&input, &assets)?
         }

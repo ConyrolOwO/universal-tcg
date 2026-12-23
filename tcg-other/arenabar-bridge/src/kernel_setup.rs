@@ -522,9 +522,61 @@ impl Seat {
             },
         }
     }
+
+    /// 导出聚合副本数后的标准 BO1 构筑（用于自博弈卡组池，按卡号排序并去重备牌噪音）。
+    fn canonical_deck(&self) -> DeckSpec {
+        let mut sections = std::collections::BTreeMap::new();
+        for (section, values) in [
+            ("legend", std::slice::from_ref(&self.legend)),
+            (
+                "chosen_champion",
+                std::slice::from_ref(&self.chosen_champion),
+            ),
+            ("battlefields", self.battlefields.as_slice()),
+            ("main", self.main.as_slice()),
+            ("runes", self.runes.as_slice()),
+            ("extra_legends", self.extra_legends.as_slice()),
+        ] {
+            if !values.is_empty() {
+                let mut counts = std::collections::BTreeMap::<&str, u8>::new();
+                for id in values {
+                    *counts.entry(id.as_str()).or_default() += 1;
+                }
+                sections.insert(
+                    section.into(),
+                    counts
+                        .into_iter()
+                        .map(|(card_id, count)| DeckEntry {
+                            card_id: card_id.to_owned(),
+                            count,
+                            preferred_printing_id: None,
+                        })
+                        .collect(),
+                );
+            }
+        }
+        DeckSpec {
+            game_id: "riftbound".into(),
+            name: format!("arenabar:{}", self.legend),
+            target_format: Some("standard".into()),
+            sections,
+            metadata: DeckMeta {
+                origin_kind: "arenabar".into(),
+                ..Default::default()
+            },
+        }
+    }
 }
 
 impl Plan {
+    /// 返回双席去重规范化后的 BO1 构筑清单。
+    pub fn canonical_decks(&self) -> [DeckSpec; 2] {
+        [
+            self.seats[0].canonical_deck(),
+            self.seats[1].canonical_deck(),
+        ]
+    }
+
     pub fn origin(&self) -> Result<MatchOrigin> {
         let first = usize::from(self.first);
         ensure!(first < 2, "invalid first seat");

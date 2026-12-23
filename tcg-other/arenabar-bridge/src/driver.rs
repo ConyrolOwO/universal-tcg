@@ -145,6 +145,10 @@ pub struct Diagnostic {
     pub reason: String,
     pub detail: Value,
     pub verified: usize,
+    pub capture_prefix: bool,
+    pub capture_decks: bool,
+    pub prefix_replay: Option<Replay>,
+    pub opening_decks: Option<[tcg_pack::DeckSpec; 2]>,
 }
 #[derive(Serialize, Debug)]
 struct Candidate {
@@ -932,6 +936,9 @@ pub fn run(
             return Err(e);
         }
     };
+    if diag.capture_decks {
+        diag.opening_decks = Some(plan.canonical_decks());
+    }
     let mut trace = intent::fold(r, t, &session, &assets.cards)?;
     let physical = session
         .duel()
@@ -988,6 +995,7 @@ pub fn run(
         let cmd = steps[..2].iter().find(|c| c.seat == seat).unwrap();
         decisions.push(opening_decision(i + 1, &plan, &cmd.source));
     }
+    let mut last_synced = decisions.len();
     let mut frames = vec![];
     let mut cursor = Cursor {
         pos: 2,
@@ -1005,6 +1013,9 @@ pub fn run(
     let mut inspection = effect_choices::Pending::default();
     let mut aurora_at = None;
     let mut extra_cost = None;
+    let trace_winner = trace.winner;
+    let trace_scores = trace.scores;
+    let loop_result: Result<()> = (|| {
     loop {
         diag.verified = decisions.len();
         diag.status = "failed_action_mismatch";
@@ -1074,6 +1085,9 @@ pub fn run(
         let prev = &steps[cursor.pos - 1];
         let cmd = steps.get(cursor.pos);
         let diff = state.diff(prev.i(), &session);
+        if diff.is_none() {
+            last_synced = decisions.len();
+        }
         if let Some(c) = cmd {
             let code = if triggers::deaths::delayed(&assets.cards, c, r, t) {
                 Some("RB-THEIRS-020")
@@ -2037,11 +2051,58 @@ pub fn run(
         (row.outcome == "concession") == concession.is_some(),
         "outcome mismatch"
     );
-    terminal(progress, concession.as_ref(), trace.winner)?;
-    ensure!(scores(&session) == trace.scores, "score mismatch");
+    terminal(progress, concession.as_ref(), trace_winner)?;
+    ensure!(scores(&session) == trace_scores, "score mismatch");
     ensure!(inspection.complete(), "unsettled inspection play");
     ensure!(aurora_at.is_none(), "unresolved revealed unit");
     ensure!(session.duel().rng().remaining() == 0, "unused recycle tape");
+    Ok(())
+    })();
+    if let Err(err) = loop_result {
+        if diag.capture_prefix {
+            decisions.truncate(last_synced);
+            if decisions.len() >= 2 {
+                let verification = Verification {
+                    verified_steps: decisions.len(),
+                    bridge_terminal_decline_steps: decisions
+                        .iter()
+                        .filter(|d| d.bridge_action.is_some())
+                        .map(|d| d.step)
+                        .collect(),
+                    folded_commands,
+                    checkpoints: checks,
+                    reached_terminal: false,
+                    source_score_matches: false,
+                    final_scores: [0, 0],
+                    source_scores: trace_scores,
+                    checkpoint_sha256: String::new(),
+                    snapshot_index_sha256: None,
+                };
+                diag.prefix_replay = Some(Replay {
+                    schema_version: 2,
+                    source: "arenabar".into(),
+                    series: row.series.clone(),
+                    slot: row.slot.clone(),
+                    source_replay_sha256: row.replay_sha256.clone(),
+                    source_summary_sha256: row.summary_sha256.clone(),
+                    pack_sha256: assets.sha.clone(),
+                    format: "classic".into(),
+                    match_format: row.format.clone(),
+                    outcome: row.outcome.clone(),
+                    winner_seat: trace_winner,
+                    desensitized: true,
+                    banlist_waived,
+                    banned_cards_present: banned,
+                    opening: plan,
+                    decisions,
+                    terminal_reason: "prefix_truncated".into(),
+                    concession: None,
+                    verification,
+                });
+            }
+        }
+        return Err(err);
+    }
     let final_bytes = checkpoint::save_with_policy(pack, &session, &origin, &journal, policy)?;
     let verification = Verification {
         verified_steps: decisions.len(),
@@ -2055,7 +2116,7 @@ pub fn run(
         reached_terminal: true,
         source_score_matches: true,
         final_scores: scores(&session),
-        source_scores: trace.scores,
+        source_scores: trace_scores,
         checkpoint_sha256: digest(&final_bytes),
         snapshot_index_sha256: None,
     };
@@ -2079,7 +2140,7 @@ pub fn run(
             format: "classic".into(),
             match_format: row.format.clone(),
             outcome: row.outcome.clone(),
-            winner_seat: trace.winner,
+            winner_seat: trace_winner,
             desensitized: true,
             banlist_waived,
             banned_cards_present: banned,

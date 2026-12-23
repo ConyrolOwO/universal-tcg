@@ -24,6 +24,8 @@ pub struct Batch {
     pub snapshots: bool,
     pub ui: bool,
     pub allow_banned: bool,
+    pub export_prefixes: bool,
+    pub export_decks_dir: Option<PathBuf>,
 }
 
 fn atomic(path: &Path, bytes: &[u8]) -> Result<()> {
@@ -194,6 +196,7 @@ impl Batch {
         row: &Row,
         input: &Input,
         physical: &mut Vec<CardDefId>,
+        decks_out: &mut Option<[tcg_pack::DeckSpec; 2]>,
     ) -> Result<Value> {
         let key = row.key();
         let (r, t) = match row.read(&input.archive_dir) {
@@ -214,12 +217,19 @@ impl Batch {
         if self.resume
             && let Ok(game) = self.completed(row, assets)
         {
+            if self.export_decks_dir.is_some() {
+                *decks_out = Some(game.opening.canonical_decks());
+            }
             return Ok(
                 json!({"status":"skipped_resume","verified_steps":game.decisions.len(),
                 "banlist_waived":game.banlist_waived, "banned_cards_present":game.banned_cards_present}),
             );
         }
-        let mut diag = Diagnostic::default();
+        let mut diag = Diagnostic {
+            capture_prefix: self.export_prefixes,
+            capture_decks: self.export_decks_dir.is_some(),
+            ..Diagnostic::default()
+        };
         let (mut game, frames) = match driver::run(
             assets,
             row,
@@ -229,8 +239,21 @@ impl Batch {
             self.allow_banned,
             &mut diag,
         ) {
-            Ok(g) => g,
+            Ok(g) => {
+                *decks_out = diag.opening_decks.take();
+                g
+            }
             Err(e) => {
+                *decks_out = diag.opening_decks.take();
+                let mut prefix_steps = 0usize;
+                if let Some(prefix) = diag.prefix_replay.take() {
+                    prefix_steps = prefix.decisions.len();
+                    let pbytes = serde_json::to_vec(&prefix)?;
+                    atomic(
+                        &self.root.join(format!("prefixes/{key}.kernel_replay.json")),
+                        &pbytes,
+                    )?;
+                }
                 let error = e.to_string();
                 let reason = if diag.reason.is_empty() {
                     error.clone()
@@ -239,6 +262,7 @@ impl Batch {
                 };
                 return Ok(
                     json!({"status":diag.status,"reason":reason,"verified_steps":diag.verified,
+                    "prefix_steps":prefix_steps,
                     "error":if reason=="banned_card"{None}else{Some(error)},"diagnostic":diag.detail}),
                 );
             }
@@ -317,8 +341,11 @@ impl Batch {
             );
             atomic(&pin, &serde_json::to_vec(&source)?)?;
         }
-        for dir in ["games", "snapshots", "ui", "ui/decks"] {
-            if (dir == "snapshots" && !self.snapshots) || (dir.starts_with("ui") && !self.ui) {
+        for dir in ["games", "prefixes", "snapshots", "ui", "ui/decks"] {
+            if (dir == "prefixes" && !self.export_prefixes)
+                || (dir == "snapshots" && !self.snapshots)
+                || (dir.starts_with("ui") && !self.ui)
+            {
                 continue;
             }
             let child = self.root.join(dir);
@@ -326,6 +353,9 @@ impl Batch {
                 archive::output(&child, &input.archive_dir)? == child,
                 "unexpected output junction"
             );
+        }
+        if let Some(decks_dir) = &self.export_decks_dir {
+            archive::output(decks_dir, &input.archive_dir)?;
         }
         let mut rows = vec![];
         let mut selected = 0;
@@ -356,6 +386,9 @@ impl Batch {
         let mut standard_clean = 0usize;
         let mut with_banned_cards = 0usize;
         let mut verified_steps = 0usize;
+        let mut prefix_games = 0usize;
+        let mut prefix_steps_total = 0usize;
+        let mut seen_decks = std::collections::BTreeSet::<String>::new();
         let mut terminal_declines = 0;
         let mut reasons = BTreeMap::<String, usize>::new();
         let mut bans = BTreeMap::<String, usize>::new();
@@ -367,10 +400,12 @@ impl Batch {
                 .par_iter()
                 .map(|(row, skip)| {
                     let mut physical = Vec::new();
+                    let mut decks_out = None;
                     let mut entry = if let Some(s) = skip {
                         json!({"status":s})
                     } else {
-                        self.game(assets, row, input, &mut physical).with_context(|| row.key())?
+                        self.game(assets, row, input, &mut physical, &mut decks_out)
+                            .with_context(|| row.key())?
                     };
                     if entry["status"].as_str().is_some_and(|s|s.starts_with("failed_")) && self.root.join(format!("games/{}.kernel_replay.json",row.key())).exists(){
                         bail!("{} no longer verifies; previous result preserved, select a fresh --out-dir",row.key())
@@ -379,10 +414,30 @@ impl Batch {
                     entry["slot"] = json!(row.slot);
                     entry["source_replay_sha256"] = json!(row.replay_sha256);
                     entry["outcome"] = json!(row.outcome);
-                    Ok((entry, physical, skip.is_none()))
+                    Ok((entry, physical, decks_out, skip.is_none()))
                 })
                 .collect::<Result<Vec<_>>>()?;
-            for (entry, physical, included) in result {
+            for (entry, physical, decks_out, included) in result {
+                if let (Some(decks_dir), Some(pair)) = (&self.export_decks_dir, decks_out) {
+                    for deck in pair {
+                        let key_bytes = serde_json::to_vec(&deck.sections)?;
+                        let hash = digest(&key_bytes);
+                        let deck_id = format!("ab_{}", &hash[..12]);
+                        if seen_decks.insert(deck_id.clone()) {
+                            let target = decks_dir.join(format!("{deck_id}.json"));
+                            if !target.exists() {
+                                let payload = json!({"deck_id": deck_id, "deck": deck});
+                                atomic(&target, &serde_json::to_vec_pretty(&payload)?)?;
+                            }
+                        }
+                    }
+                }
+                if let Some(psteps) = entry["prefix_steps"].as_u64()
+                    && psteps > 0
+                {
+                    prefix_games += 1;
+                    prefix_steps_total += psteps as usize;
+                }
                 if included {
                     diagnostics.observe(&entry, &physical);
                     let present: std::collections::BTreeSet<_> = physical
@@ -461,6 +516,13 @@ impl Batch {
             "verified_steps":verified_steps,
             "bridge_terminal_declines":terminal_declines,"processed":processed,
             "counts":totals,"by_outcome":outcomes,"top_failures":reasons,"banned_games_by_card":bans});
+        if self.export_prefixes {
+            manifest["prefix_games"] = json!(prefix_games);
+            manifest["prefix_steps"] = json!(prefix_steps_total);
+        }
+        if self.export_decks_dir.is_some() {
+            manifest["exported_unique_decks"] = json!(seen_decks.len());
+        }
         atomic(
             &self.root.join("manifest.json"),
             &serde_json::to_vec_pretty(&manifest)?,
