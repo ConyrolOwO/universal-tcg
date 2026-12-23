@@ -2,7 +2,7 @@
 
 #![forbid(unsafe_code)]
 
-mod card_payload;
+pub mod card_payload;
 
 pub mod eval;
 pub mod play_spec;
@@ -182,6 +182,313 @@ impl<'a> RuleProgram<'a> {
             .copied()
             .find(|candidate| *candidate as u16 == opcode)
             .ok_or(ProgramError::UnknownOpcode { index, opcode })
+    }
+
+    /// 读取表达式节点标签哈希。
+    #[inline]
+    pub fn node_tag(&self, index: u32) -> Option<u32> {
+        Some(self.node(index).ok()?.tag.to_native())
+    }
+
+    fn node_field_cell(&self, node: u32, key: &str) -> Option<&'a ArchivedCellValue> {
+        let tag = tcg_pack::game_pack::symbol_tag(key);
+        self.node_fields(node)
+            .ok()?
+            .iter()
+            .find(|field| field.key.to_native() == tag)
+            .map(|field| &field.value)
+    }
+
+    fn instruction_field_cell(&self, index: u32, key: &str) -> Option<&'a ArchivedCellValue> {
+        let tag = tcg_pack::game_pack::symbol_tag(key);
+        self.instruction_fields(index)
+            .ok()?
+            .iter()
+            .find(|field| field.key.to_native() == tag)
+            .map(|field| &field.value)
+    }
+
+    /// 读取节点字段中的子节点索引。
+    #[inline]
+    pub fn node_field_node(&self, node: u32, key: &str) -> Option<u32> {
+        match self.node_field_cell(node, key)? {
+            ArchivedCellValue::Node(index) => Some(index.to_native()),
+            _ => None,
+        }
+    }
+
+    /// 读取节点字段中的符号表索引。
+    #[inline]
+    pub fn node_field_symbol(&self, node: u32, key: &str) -> Option<u32> {
+        match self.node_field_cell(node, key)? {
+            ArchivedCellValue::Symbol(index) => Some(index.to_native()),
+            _ => None,
+        }
+    }
+
+    /// 读取节点字段中的列表子节点索引迭代器（零分配）。
+    pub fn node_field_list_nodes(
+        &self,
+        node: u32,
+        key: &str,
+    ) -> Option<impl Iterator<Item = Option<u32>> + 'a> {
+        let ArchivedCellValue::List(span) = self.node_field_cell(node, key)? else {
+            return None;
+        };
+        let cells = self.operands_in(span).ok()?;
+        Some(cells.iter().map(|cell| match &cell.value {
+            ArchivedCellValue::Node(index) => Some(index.to_native()),
+            _ => None,
+        }))
+    }
+
+    /// 读取常量表达式节点（`constant`）的 `i32` 数值。
+    pub fn expr_constant_i32(&self, expr: u32) -> Option<i32> {
+        if self.node_tag(expr)? != tcg_pack::game_pack::symbol_tag("constant") {
+            return None;
+        }
+        match self.node_field_cell(expr, "value")? {
+            ArchivedCellValue::Int(value) => i32::try_from(value.to_native()).ok(),
+            ArchivedCellValue::Unsigned(value) => i32::try_from(value.to_native()).ok(),
+            _ => None,
+        }
+    }
+
+    /// 判断过滤器节点是否显式限定为来源自身（`entity(self)` 或 `all([..., entity(self), ...])`）。
+    pub fn is_self_filter(&self, filter: u32) -> Option<bool> {
+        use tcg_pack::game_pack::symbol_tag;
+        let is_entity_self = |node: u32| -> Option<bool> {
+            if self.node_tag(node)? != symbol_tag("entity") {
+                return Some(false);
+            }
+            let entity = self.node_field_node(node, "entity")?;
+            Some(self.node_tag(entity)? == symbol_tag("self"))
+        };
+        let tag = self.node_tag(filter)?;
+        if tag == symbol_tag("entity") {
+            return is_entity_self(filter);
+        }
+        if tag != symbol_tag("all") {
+            return Some(false);
+        }
+        let children = self.node_field_list_nodes(filter, "filters")?;
+        let mut matched = false;
+        for child in children {
+            if let Some(node) = child
+                && is_entity_self(node) == Some(true)
+            {
+                matched = true;
+            }
+        }
+        Some(matched)
+    }
+
+    /// 若指令为 `EmitIntent`，返回其 `intent` 节点索引。
+    #[inline]
+    pub fn intent_node(&self, instruction: u32) -> Option<u32> {
+        if self.opcode(instruction).ok()? != Opcode::EmitIntent {
+            return None;
+        }
+        match self.instruction_field_cell(instruction, "intent")? {
+            ArchivedCellValue::Node(index) => Some(index.to_native()),
+            _ => None,
+        }
+    }
+
+    /// 若指令为 `EmitIntent`，返回其 `intent` 节点标签哈希。
+    #[inline]
+    pub fn intent_tag(&self, instruction: u32) -> Option<u32> {
+        self.node_tag(self.intent_node(instruction)?)
+    }
+
+    /// 判断指定指令是否发射指定标签的 `EmitIntent`。
+    #[inline]
+    pub fn emits_intent_tag(&self, instruction: u32, tag: &str) -> bool {
+        self.intent_tag(instruction) == Some(tcg_pack::game_pack::symbol_tag(tag))
+    }
+
+    /// 判断指定指令是否为 `DialectOp`，并返回其操作号。
+    #[inline]
+    pub fn dialect_op_id(&self, instruction: u32) -> Option<u32> {
+        if self.opcode(instruction).ok()? != Opcode::DialectOp {
+            return None;
+        }
+        match self.instruction_field_cell(instruction, "op_id")? {
+            ArchivedCellValue::Unsigned(id) => u32::try_from(id.to_native()).ok(),
+            _ => None,
+        }
+    }
+
+    /// 若指令列表仅包含单条 `DialectOp`，返回其操作号。
+    #[inline]
+    pub fn single_dialect_op(&self, body: &[u32]) -> Option<u32> {
+        let [instruction] = *body else {
+            return None;
+        };
+        self.dialect_op_id(instruction)
+    }
+
+    /// 判断槽位字节码中是否包含 `AllocateBudget` 指令。
+    pub fn contains_allocate_budget(&self) -> bool {
+        (0..self.instructions.len() as u32)
+            .any(|index| self.opcode(index) == Ok(Opcode::AllocateBudget))
+    }
+
+    /// 判断槽位表达式池中是否存在指向指定计数器符号的 `counter` 节点。
+    pub fn references_counter_symbol(&self, pack: &ArchivedGamePack, counter_id: u32) -> bool {
+        let tag = tcg_pack::game_pack::symbol_tag("counter");
+        (0..self.nodes.len() as u32).any(|index| {
+            self.node_tag(index) == Some(tag)
+                && self
+                    .node_field_symbol(index, "counter")
+                    .and_then(|sym| pack.schema.symbols.get(sym as usize))
+                    .is_some_and(|entry| entry.id.to_native() == counter_id)
+        })
+    }
+
+    /// 若槽位根节点 `body` 的首条指令为 `SelectCards`，返回其 `bind` 字符串索引。
+    pub fn root_first_select_bind(&self) -> Option<u32> {
+        use tcg_pack::game_pack::symbol_tag;
+        let fields = self.operands_in(&self.root()?.fields).ok()?;
+        let ArchivedCellValue::List(body) = &fields
+            .iter()
+            .find(|field| field.key.to_native() == symbol_tag("body"))?
+            .value
+        else {
+            return None;
+        };
+        let ArchivedCellValue::Instruction(first) = &self.operands_in(body).ok()?.first()?.value
+        else {
+            return None;
+        };
+        let first = first.to_native();
+        if self.opcode(first).ok()? != Opcode::SelectCards {
+            return None;
+        }
+        match self.instruction_field_cell(first, "bind")? {
+            ArchivedCellValue::String(bind) => Some(bind.to_native()),
+            _ => None,
+        }
+    }
+
+    /// 判断指令是否为向自身施加指定常量数量计数器的 `add_counters` 意图。
+    pub fn emits_self_counter_constant(
+        &self,
+        pack: &ArchivedGamePack,
+        instruction: u32,
+        counter_name: &str,
+        expected: i32,
+    ) -> bool {
+        use tcg_pack::game_pack::symbol_tag;
+        let Some(intent) = self.intent_node(instruction) else {
+            return false;
+        };
+        if self.node_tag(intent) != Some(symbol_tag("add_counters")) {
+            return false;
+        }
+        let Some(targets) = self.node_field_node(intent, "targets") else {
+            return false;
+        };
+        if self.node_tag(targets) != Some(symbol_tag("matching")) {
+            return false;
+        }
+        let Some(filter) = self.node_field_node(targets, "filter") else {
+            return false;
+        };
+        if self.is_self_filter(filter) != Some(true) {
+            return false;
+        }
+        let Some(counter_sym) = self.node_field_symbol(intent, "counter") else {
+            return false;
+        };
+        let Some(entry) = pack.schema.symbols.get(counter_sym as usize) else {
+            return false;
+        };
+        let kind_ok = pack
+            .strings
+            .get(entry.kind.to_native() as usize)
+            .is_some_and(|s| s.as_str() == "counter");
+        let name_ok = pack
+            .strings
+            .get(entry.name.to_native() as usize)
+            .is_some_and(|s| s.as_str() == counter_name);
+        if !kind_ok || !name_ok {
+            return false;
+        }
+        let Some(amount) = self.node_field_node(intent, "amount") else {
+            return false;
+        };
+        self.expr_constant_i32(amount) == Some(expected)
+    }
+
+    /// 判断指令是否为销毁自身的 `destroy` 意图（支持 `entities([self])` 与 `matching(self)`）。
+    pub fn emits_self_destroy(&self, instruction: u32) -> bool {
+        use tcg_pack::game_pack::symbol_tag;
+        let Some(intent) = self.intent_node(instruction) else {
+            return false;
+        };
+        if self.node_tag(intent) != Some(symbol_tag("destroy")) {
+            return false;
+        }
+        let Some(cards) = self.node_field_node(intent, "cards") else {
+            return false;
+        };
+        let Some(tag) = self.node_tag(cards) else {
+            return false;
+        };
+        if tag == symbol_tag("entities") {
+            return self
+                .node_field_list_nodes(cards, "entities")
+                .is_some_and(|mut iter| {
+                    matches!(iter.next(), Some(Some(first)) if self.node_tag(first) == Some(symbol_tag("self")))
+                        && iter.next().is_none()
+                });
+        }
+        if tag == symbol_tag("matching") {
+            return self
+                .node_field_node(cards, "filter")
+                .and_then(|filter| self.is_self_filter(filter))
+                == Some(true);
+        }
+        false
+    }
+
+    /// 判断指令列表是否以 `[Bind, EmitIntent(return_to_owner), OfferPlay]` 或 `[EmitIntent(return_to_owner)]` 形式返回对象。
+    pub fn body_returns_to_owner(&self, body: &[u32]) -> bool {
+        match *body {
+            [single] => self.emits_intent_tag(single, "return_to_owner"),
+            [bind, bounce, offer] => {
+                self.opcode(bind) == Ok(Opcode::Bind)
+                    && self.emits_intent_tag(bounce, "return_to_owner")
+                    && self.opcode(offer) == Ok(Opcode::OfferPlay)
+            }
+            _ => false,
+        }
+    }
+
+    /// 若指令为 `ForEach` / `Branch`，读取其子指令列表首条指令的 `EmitIntent` 标签。
+    pub fn first_nested_intent_tag(&self, instruction: u32) -> Option<u32> {
+        let key = match self.opcode(instruction).ok()? {
+            Opcode::ForEach => "body",
+            Opcode::Branch => "then",
+            _ => return None,
+        };
+        let ArchivedCellValue::List(span) = self.instruction_field_cell(instruction, key)? else {
+            return None;
+        };
+        let first = match &self.operands_in(span).ok()?.first()?.value {
+            ArchivedCellValue::Instruction(i) => i.to_native(),
+            _ => return None,
+        };
+        self.intent_tag(first)
+    }
+
+    /// 判断指令列表是否为全由 `add_resource` 意图构成的纯产费激活体。
+    pub fn is_pure_add_resource_body(&self, body: &[u32]) -> bool {
+        !body.is_empty()
+            && body
+                .iter()
+                .all(|&instruction| self.emits_intent_tag(instruction, "add_resource"))
     }
 }
 

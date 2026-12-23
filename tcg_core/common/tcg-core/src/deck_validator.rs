@@ -99,6 +99,20 @@ pub enum ArchivedConstraint<'a> {
     },
 }
 
+impl ArchivedConstraint<'_> {
+    /// 判断当前约束是否为指定名称且取值为 `true` 的赛制开关。
+    #[inline]
+    pub fn is_enabled_format(&self, expected: &str) -> bool {
+        matches!(
+            self,
+            Self::Format {
+                name,
+                value: ArchivedCellValue::Bool(true),
+            } if *name == expected
+        )
+    }
+}
+
 pub struct ConstraintContext<'a> {
     pub pack: &'a ArchivedGamePack,
     pub deck: &'a ResolvedDeck,

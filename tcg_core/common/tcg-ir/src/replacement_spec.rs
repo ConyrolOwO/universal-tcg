@@ -51,6 +51,60 @@ impl<'a> ReplacementSpecRef<'a> {
         self.program
     }
 
+    /// 判断替代规则首条指令是否为 `ReplaceOriginal`。
+    #[inline]
+    pub fn replaces_original(&self) -> bool {
+        self.body.first().is_some_and(|&index| {
+            self.program.opcode(index) == Ok(tcg_pack::Opcode::ReplaceOriginal)
+        })
+    }
+
+    /// 若替代规则为 `[ReplaceOriginal, DialectOp(op_id)]` 形态，返回其方言操作号。
+    #[inline]
+    pub fn single_dialect_op(&self) -> Option<u32> {
+        let [replace, op] = *self.body.as_slice() else {
+            return None;
+        };
+        (self.program.opcode(replace) == Ok(tcg_pack::Opcode::ReplaceOriginal))
+            .then(|| self.program.dialect_op_id(op))
+            .flatten()
+    }
+
+    /// 判断替代规则体中是否存在销毁来源自身的 `destroy` 意图。
+    pub fn destroys_self(&self) -> bool {
+        self.body
+            .iter()
+            .any(|&instruction| self.program.emits_self_destroy(instruction))
+    }
+
+    /// 判断替代规则体中指定位置是否为发射指定标签的 `EmitIntent`。
+    #[inline]
+    pub fn emits_intent_at(&self, index: usize, tag: &str) -> bool {
+        self.body
+            .get(index)
+            .is_some_and(|&instruction| self.program.emits_intent_tag(instruction, tag))
+    }
+
+    /// 读取替代规则体中指定位置 `SelectCards` 指令的 `filter` 节点索引。
+    pub fn select_filter_at(&self, index: usize) -> Result<u32, PlaySpecError> {
+        let invalid = || PlaySpecError::InvalidField("replacement select filter");
+        let &instruction = self.body.get(index).ok_or_else(invalid)?;
+        if self.program.opcode(instruction)? != tcg_pack::Opcode::SelectCards {
+            return Err(invalid());
+        }
+        self.program
+            .instruction_fields(instruction)?
+            .iter()
+            .find_map(|cell| {
+                (cell.key.to_native() == tcg_pack::symbol_tag("filter")).then_some(&cell.value)
+            })
+            .and_then(|value| match value {
+                crate::ArchivedCellValue::Node(node) => Some(node.to_native()),
+                _ => None,
+            })
+            .ok_or_else(invalid)
+    }
+
     /// Decode a replacement's explicit payment before offering its optional
     /// branch. The host commits this fee atomically with the replacement.
     pub fn payment_at(&self, index: usize) -> Result<super::PaymentRef<'a>, PlaySpecError> {

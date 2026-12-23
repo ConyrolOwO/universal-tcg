@@ -424,6 +424,20 @@ pub enum VmError {
     FrameLimit,
 }
 
+impl VmError {
+    /// 宿主未实现方言算子时的标准错误构造。
+    #[inline]
+    pub const fn unsupported_dialect() -> Self {
+        Self::HostUnsupported(Opcode::DialectOp)
+    }
+
+    /// 宿主未实现反身触发调度时的标准错误构造。
+    #[inline]
+    pub const fn unsupported_reflexive_trigger() -> Self {
+        Self::HostUnsupported(Opcode::EmitReflexiveTrigger)
+    }
+}
+
 impl From<ProgramError> for VmError {
     fn from(error: ProgramError) -> Self {
         Self::Program(error)
