@@ -7,6 +7,7 @@ pub mod battlefield_effects;
 pub mod board_view;
 pub mod combat;
 pub mod combat_apply;
+pub(crate) mod compat;
 pub mod deck;
 pub mod deployment;
 pub mod duel;

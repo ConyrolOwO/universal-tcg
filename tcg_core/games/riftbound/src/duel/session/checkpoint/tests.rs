@@ -186,7 +186,7 @@ fn waiver_roundtrip_rejects_flag_changes_even_with_a_new_checksum() {
 #[test]
 #[ignore = "requires the frozen tournament validation pack"]
 fn prior_merge_projection_requires_a_pre_952_pack() {
-    use crate::duel::archived_packs::{BATCH10, TOURNAMENT, WAVE_ONE, WAVE_TWO};
+    use crate::compat::packs;
     let bytes = validation_pack();
     let mut pack = read_pack(&bytes).unwrap();
     let origin = MatchOrigin {
@@ -195,17 +195,25 @@ fn prior_merge_projection_requires_a_pre_952_pack() {
         random: CheckpointRandom::Seed(2),
         mulligans: [vec![2, 0], vec![1]],
     };
-    assert!(!origin.start(&pack).unwrap().duel().rules.prior_merge_replay);
+    assert!(
+        !origin
+            .start(&pack)
+            .unwrap()
+            .duel()
+            .rules
+            .compat
+            .prior_merge()
+    );
     let digest = pack.header.content_sha256;
     let replay = ReplayProjection::PriorMerge.start(&origin, &pack, LegalityPolicy::Standard);
-    if matches!(digest, TOURNAMENT | BATCH10 | WAVE_ONE | WAVE_TWO) {
+    if packs::is_pre_merge(digest) {
         let old = replay.unwrap();
         let rules = &old.duel().rules;
-        assert!(rules.prior_merge_replay);
-        assert_eq!(rules.legacy_scoring, digest != WAVE_TWO);
+        assert!(rules.compat.prior_merge());
+        assert_eq!(rules.compat.legacy_scoring(), digest != packs::WAVE_TWO);
         assert_eq!(
             rules.explicit_deflect,
-            matches!(digest, WAVE_ONE | WAVE_TWO)
+            matches!(digest, packs::WAVE_ONE | packs::WAVE_TWO)
         );
     } else {
         assert!(matches!(replay, Err(CheckpointError::IdentityMismatch)));

@@ -505,8 +505,7 @@ struct DeploymentProfile<'p> {
 
 #[derive(Clone)]
 pub struct Deployments<'p> {
-    pub(crate) prior_wave_four_replay: bool,
-    pub(crate) prior_wave_five_replay: bool,
+    pub(crate) compat: crate::compat::ReplayCompatEra,
     pack: &'p ArchivedGamePack,
     zones: Zones,
     legends: LegendResources<'p>,
@@ -568,8 +567,7 @@ impl<'p> Deployments<'p> {
             })
             .collect();
         Ok(Self {
-            prior_wave_four_replay: false,
-            prior_wave_five_replay: false,
+            compat: crate::compat::ReplayCompatEra::CURRENT,
             pack,
             zones,
             legends: LegendResources::from_archive(pack, zones)?,
@@ -1878,7 +1876,7 @@ impl<'p> Deployments<'p> {
                     matches!(
                         fee.id.value,
                         OPTIONAL_CALM | OPTIONAL_POWER | OPTIONAL_ENERGY | OPTIONAL_EXPERIENCE
-                    ) || (!self.prior_wave_four_replay && fee.id.value == PRINTED_ENTRY_COST
+                    ) || (!self.compat.prior_wave_four() && fee.id.value == PRINTED_ENTRY_COST
                         && matches!(fee.cost.stages.as_slice(), [stage] if matches!(stage.payments.as_slice(),
                             [PaymentRef::Resource { resource, .. }] if resource.id == u32::from(context.runes.energy().0))))
                 })
@@ -2009,7 +2007,7 @@ impl<'p> Deployments<'p> {
             None
         };
         let scope = deployment_scope(kind, priority);
-        let preview_instructed = !self.prior_wave_five_replay
+        let preview_instructed = !self.compat.prior_wave_five()
             && matches!(
                 quote,
                 ScopedQuote::Instructed {

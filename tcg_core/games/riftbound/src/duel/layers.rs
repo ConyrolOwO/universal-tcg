@@ -190,11 +190,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             return result;
         };
         let view = self.view();
-        use super::archived_packs::{BATCH10, MERGED_952, TOURNAMENT, WAVE_ONE, WAVE_TWO};
-        let include_static = !matches!(
-            self.rules.pack_sha256,
-            TOURNAMENT | BATCH10 | WAVE_ONE | WAVE_TWO | MERGED_952
-        );
+        let include_static = !crate::compat::packs::is_pre_wave_three(self.rules.pack_sha256);
         for site in self.battlefield_control() {
             for &id in self.world().members(site.site).into_iter().flatten() {
                 if let Some(unit) = self.world().bind_entity(id)
@@ -667,7 +663,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         // establishes unit presence there and contests an open/enemy battlefield.
         if becomes_unit
             && !was_unit
-            && !self.rules.prior_wave_five_replay
+            && !self.rules.compat.prior_wave_five()
             && let Some(site) = self.entity_zone(target)
             && self.zones().is_battlefield(self.world(), site)
             && let Some(controller) = self.controller(target)

@@ -565,12 +565,12 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         use tcg_ir::{static_spec::read_static_spec, vm::VmModifier};
         use tcg_pack::{ArchivedSlotKind, ArchivedSlotStatus};
 
-        if self.rules.prior_wave_five_replay && !self.battlefield_exchange.has_exchanged() {
+        if self.rules.compat.prior_wave_five() && !self.battlefield_exchange.has_exchanged() {
             return Ok(Vec::new());
         }
         let board = self.view();
         let mut rules = Vec::new();
-        let sources: Vec<(CardDefId, EntityRef, ZoneId)> = if self.rules.prior_wave_five_replay {
+        let sources: Vec<(CardDefId, EntityRef, ZoneId)> = if self.rules.compat.prior_wave_five() {
             self.entry
                 .battlefields
                 .into_iter()

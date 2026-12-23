@@ -7,7 +7,7 @@ use crate::triggers::zone_ballot::deflect::{DeflectFunds, ZoneDeflectError};
 use super::*;
 
 #[cfg(test)]
-#[path = "trigger_actions_tests.rs"]
+#[path = "tests/features/trigger_actions_tests.rs"]
 mod tests;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

@@ -14,7 +14,7 @@ use crate::{
 };
 
 #[cfg(test)]
-#[path = "token_play_tests.rs"]
+#[path = "tests/features/token_play_tests.rs"]
 mod tests;
 
 const TOKEN_DESTINATION_ACTION: u16 = 261;
@@ -1226,7 +1226,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             }
         }
         self.observe_showdown_move(entry.from, entry.destination)?;
-        if !self.rules.prior_wave_five_replay {
+        if !self.rules.compat.prior_wave_five() {
             self.refresh_witness_layers()?;
         }
         if entry.kind == DeploymentKind::Unit {

@@ -125,7 +125,6 @@ impl ActivatedGear {
 
 #[derive(Clone)]
 pub(super) struct GearActivations<'p> {
-    pub(super) legacy_projection: bool,
     profiles: Vec<Profile<'p>>,
     grants: Vec<usize>,
     pub(super) tags: Vec<&'p str>,
@@ -1258,7 +1257,6 @@ impl<'p> GearActivations<'p> {
             Vec::new()
         };
         Ok(Self {
-            legacy_projection: false,
             profiles,
             grants,
             tags,
@@ -1442,24 +1440,18 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     && profile.exhausts_source()
             });
             for profile in own.chain(grants).chain(temporary).chain(inherited) {
-                if catalog.legacy_projection && profile.body == BodyProfile::OrientGroup {
+                if self.rules.compat.legacy_projection() && profile.body == BodyProfile::OrientGroup
+                {
                     continue;
                 }
-                if self.rules.prior_wave_four_replay
+                if self.rules.compat.prior_wave_four()
                     && profile.body == BodyProfile::EmpowerSelf
                     && profile.spec.allow_consumed_source
                 {
                     continue;
                 }
-                if (self.rules.prior_wave_six_replay
-                    || matches!(
-                        self.rules.pack_sha256,
-                        super::archived_packs::TOURNAMENT
-                            | super::archived_packs::BATCH10
-                            | super::archived_packs::WAVE_ONE
-                            | super::archived_packs::WAVE_TWO
-                            | super::archived_packs::MERGED_952
-                    ))
+                if (self.rules.compat.prior_wave_six()
+                    || crate::compat::packs::is_pre_wave_three(self.rules.pack_sha256))
                     && matches!(profile.body, BodyProfile::Standard { .. })
                 {
                     continue;

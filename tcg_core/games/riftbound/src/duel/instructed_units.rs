@@ -1054,7 +1054,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         // paying one wildcard may choose which physical rune to recycle.
         // A funded pool would require a separate allocation decision.
         if matches!(child.rules.instruction.payment, InstructedPayment::AnyPower)
-            && !self.rules.prior_wave_four_replay
+            && !self.rules.compat.prior_wave_four()
             && RuneDomain::ALL
                 .into_iter()
                 .map(|d| self.rules.runes.power(d))
@@ -1076,7 +1076,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     }
                 }
             }
-            if !self.rules.prior_wave_five_replay {
+            if !self.rules.compat.prior_wave_five() {
                 for gear in self.instructed_power_activations(active, child.source)? {
                     for i in 0..base {
                         if actions[i].flags == 0 {
@@ -1413,7 +1413,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 *self = next;
                 result
             } else {
-                if next.rules.prior_wave_five_replay {
+                if next.rules.compat.prior_wave_five() {
                     return Err(BallotError::InvalidOption.into());
                 }
                 let activation = next

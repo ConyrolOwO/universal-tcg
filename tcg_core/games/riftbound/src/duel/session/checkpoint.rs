@@ -142,19 +142,27 @@ impl MatchOrigin {
         policy: LegalityPolicy,
         old_scoring: bool,
     ) -> Result<RiftboundSession<'p, CheckpointRng>> {
-        use crate::duel::archived_packs::{BATCH10, TOURNAMENT, WAVE_ONE};
-        let wave_one = pack.header.content_sha256 == WAVE_ONE;
-        if !(matches!(pack.header.content_sha256, TOURNAMENT | BATCH10) || wave_one && old_scoring)
+        use crate::compat::{ReplayCompatEra, packs};
+        let wave_one = pack.header.content_sha256 == packs::WAVE_ONE;
+        if !(matches!(
+            pack.header.content_sha256,
+            packs::TOURNAMENT | packs::BATCH10
+        ) || wave_one && old_scoring)
         {
             return Err(CheckpointError::IdentityMismatch);
         }
         let mut session = self.start_with_policy(pack, policy)?;
         let rules = Arc::get_mut(&mut session.duel.rules)
             .ok_or(CheckpointError::Format("shared opening rules"))?;
-        rules.gear_activations.legacy_projection = !wave_one;
         rules.explicit_deflect = wave_one;
-        rules.legacy_scoring = old_scoring;
-        rules.prior_wave_six_replay = true;
+        let mut era = ReplayCompatEra::PRIOR_WAVE_SIX;
+        if !wave_one {
+            era.insert(ReplayCompatEra::LEGACY_PROJECTION);
+        }
+        if old_scoring {
+            era.insert(ReplayCompatEra::LEGACY_SCORING);
+        }
+        rules.enable_compat(era);
         Ok(session)
     }
 
@@ -166,8 +174,8 @@ impl MatchOrigin {
         pack: &PackView<'p>,
         policy: LegalityPolicy,
     ) -> Result<RiftboundSession<'p, CheckpointRng>> {
-        use crate::duel::archived_packs::WAVE_TWO;
-        let mut session = if pack.header.content_sha256 == WAVE_TWO {
+        use crate::compat::{ReplayCompatEra, packs};
+        let mut session = if pack.header.content_sha256 == packs::WAVE_TWO {
             let mut session = self.start_with_policy(pack, policy)?;
             session.enable_explicit_deflect()?;
             session
@@ -176,8 +184,7 @@ impl MatchOrigin {
         };
         let rules = Arc::get_mut(&mut session.duel.rules)
             .ok_or(CheckpointError::Format("shared opening rules"))?;
-        rules.prior_merge_replay = true;
-        rules.prior_wave_six_replay = true;
+        rules.enable_compat(ReplayCompatEra::PRIOR_MERGE.union(ReplayCompatEra::PRIOR_WAVE_SIX));
         Ok(session)
     }
 
@@ -541,65 +548,61 @@ impl ReplayProjection {
     ) -> Result<RiftboundSession<'p, CheckpointRng>> {
         match self {
             Self::PriorWaveFour => {
-                use crate::duel::archived_packs::{
-                    BATCH10, MERGED_952, MERGED_993, TOURNAMENT, WAVE_ONE, WAVE_THREE, WAVE_TWO,
-                };
-                let mut session = match pack.header.content_sha256 {
-                    TOURNAMENT | BATCH10 | WAVE_ONE | WAVE_TWO => {
-                        origin.before_merge(pack, policy)?
-                    }
-                    MERGED_952 | WAVE_THREE | MERGED_993 => {
-                        Self::Explicit.start(origin, pack, policy)?
-                    }
-                    _ => return Err(CheckpointError::IdentityMismatch),
+                use crate::compat::{ReplayCompatEra, packs};
+                let digest = pack.header.content_sha256;
+                let mut session = if packs::is_pre_merge(digest) {
+                    origin.before_merge(pack, policy)?
+                } else if matches!(
+                    digest,
+                    packs::MERGED_952 | packs::WAVE_THREE | packs::MERGED_993
+                ) {
+                    Self::Explicit.start(origin, pack, policy)?
+                } else {
+                    return Err(CheckpointError::IdentityMismatch);
                 };
                 let rules = Arc::get_mut(&mut session.duel.rules)
                     .ok_or(CheckpointError::Format("shared opening rules"))?;
-                rules.prior_wave_four_replay = true;
-                rules.deployment.prior_wave_four_replay = true;
-                rules.prior_wave_five_replay = true;
-                rules.deployment.prior_wave_five_replay = true;
-                rules.prior_wave_six_replay = true;
+                rules.enable_compat(ReplayCompatEra::PRIOR_WAVE_FOUR_STACK);
                 Ok(session)
             }
             Self::PriorWaveFive => {
-                use crate::duel::archived_packs::{
-                    BATCH10, MERGED_952, MERGED_993, MERGED_1055, TOURNAMENT, WAVE_ONE, WAVE_THREE,
-                    WAVE_TWO,
-                };
-                let mut session = match pack.header.content_sha256 {
-                    TOURNAMENT | BATCH10 | WAVE_ONE | WAVE_TWO => {
-                        origin.before_merge(pack, policy)?
-                    }
-                    MERGED_952 | WAVE_THREE | MERGED_993 | MERGED_1055 => {
-                        Self::Explicit.start(origin, pack, policy)?
-                    }
-                    _ => return Err(CheckpointError::IdentityMismatch),
+                use crate::compat::{ReplayCompatEra, packs};
+                let digest = pack.header.content_sha256;
+                let mut session = if packs::is_pre_merge(digest) {
+                    origin.before_merge(pack, policy)?
+                } else if matches!(
+                    digest,
+                    packs::MERGED_952 | packs::WAVE_THREE | packs::MERGED_993 | packs::MERGED_1055
+                ) {
+                    Self::Explicit.start(origin, pack, policy)?
+                } else {
+                    return Err(CheckpointError::IdentityMismatch);
                 };
                 let rules = Arc::get_mut(&mut session.duel.rules)
                     .ok_or(CheckpointError::Format("shared opening rules"))?;
-                rules.prior_wave_five_replay = true;
-                rules.deployment.prior_wave_five_replay = true;
-                rules.prior_wave_six_replay = true;
+                rules.enable_compat(ReplayCompatEra::PRIOR_WAVE_FIVE_STACK);
                 Ok(session)
             }
             Self::PriorWaveSix => {
-                use crate::duel::archived_packs::{
-                    BATCH10, MERGED_952, MERGED_993, MERGED_1055, MERGED_1106, TOURNAMENT,
-                    WAVE_ONE, WAVE_THREE, WAVE_TWO,
-                };
-                let mut session = match pack.header.content_sha256 {
-                    TOURNAMENT | BATCH10 | WAVE_ONE | WAVE_TWO => {
-                        origin.before_merge(pack, policy)?
-                    }
-                    MERGED_952 | WAVE_THREE | MERGED_993 | MERGED_1055 | MERGED_1106 => {
-                        Self::Explicit.start(origin, pack, policy)?
-                    }
-                    _ => return Err(CheckpointError::IdentityMismatch),
+                use crate::compat::{ReplayCompatEra, packs};
+                let digest = pack.header.content_sha256;
+                let mut session = if packs::is_pre_merge(digest) {
+                    origin.before_merge(pack, policy)?
+                } else if matches!(
+                    digest,
+                    packs::MERGED_952
+                        | packs::WAVE_THREE
+                        | packs::MERGED_993
+                        | packs::MERGED_1055
+                        | packs::MERGED_1106
+                ) {
+                    Self::Explicit.start(origin, pack, policy)?
+                } else {
+                    return Err(CheckpointError::IdentityMismatch);
                 };
                 let rules = Arc::get_mut(&mut session.duel.rules)
                     .ok_or(CheckpointError::Format("shared opening rules"))?;
-                rules.prior_wave_six_replay = true;
+                rules.enable_compat(ReplayCompatEra::PRIOR_WAVE_SIX);
                 Ok(session)
             }
             Self::PriorMerge => origin.before_merge(pack, policy),

@@ -133,7 +133,7 @@ fn plans<R: RngSource + Clone>(duel: &Duel<'_, R>) -> Result<Vec<Plan>> {
                 .legend_resources()
                 .action_resource(duel.world(), add);
             let provides_power = resource == Some(rules.wild())
-                || (!duel.rules.prior_wave_six_replay
+                || (!duel.rules.compat.prior_wave_six()
                     && RuneDomain::ALL
                         .into_iter()
                         .any(|domain| resource == Some(rules.power(domain))));
