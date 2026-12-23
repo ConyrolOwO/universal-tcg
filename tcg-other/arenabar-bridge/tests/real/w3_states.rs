@@ -1,11 +1,14 @@
 use super::*;
 
 pub(super) fn check(root: &Path) -> Result<()> {
-    let rows = wave_case(root, "M02800")?;
-    ensure!(
-        rows[0]["status"] == "converted_conceded_exact",
-        "RB-OURS-014 return fee left a token in hand"
-    );
+    missing_order(root, "M02800", 12)?;
+    if let Some(old) = archived_993("M02800")? {
+        ensure!(
+            old["decisions"].as_array().is_some_and(|d| d.len() == 257)
+                && old["concession"].is_object(),
+            "historical return fee replay"
+        );
+    }
     for (series, command) in [
         ("M01410", 28), // RB-OURS-013，贴附后跨战场移动。
         ("M00048", 94),

@@ -1,11 +1,11 @@
 use super::*;
 
 pub(super) fn check(root: &Path) -> Result<()> {
+    missing_order(root, "M00043", 50)?;
     for (series, command) in [
         ("M00714", 99),
         ("M09850", 23),
         ("M00407", 37),
-        ("M00043", 138),
         ("M00107", 45),
         ("M10362", 28),
         ("M00453", 53),
