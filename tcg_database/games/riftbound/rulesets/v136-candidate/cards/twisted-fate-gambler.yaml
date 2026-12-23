@@ -1,0 +1,142 @@
+card: riftbound:twisted-fate-gambler
+effects:
+  - kind: triggered
+    id: rules-attack-gamble
+    active_zones: [battlefield]
+    event:
+      event: attack
+      subject: {kind: entity, entity: {kind: self}}
+    body:
+      - op: bind
+        bind: top_rune
+        value:
+          kind: entity_set
+          value:
+            kind: zone_prefix
+            zone: {kind: owned, zone: rune_deck, owner: {kind: actor}}
+            count: 1
+      - op: emit_intent
+        intent:
+          kind: reveal
+          cards: {kind: register, name: top_rune}
+          audience: {kind: all}
+      - op: for_each
+        entities: {kind: register, name: top_rune}
+        bind: rune
+        body:
+          - op: bind
+            bind: is_fury
+            value:
+              kind: bool
+              value:
+                kind: matches
+                entity: {kind: register, name: rune}
+                filter: {kind: printed_list_contains, field: domains, value: fury}
+          - op: bind
+            bind: is_mind
+            value:
+              kind: bool
+              value:
+                kind: matches
+                entity: {kind: register, name: rune}
+                filter: {kind: printed_list_contains, field: domains, value: mind}
+          - op: bind
+            bind: is_order
+            value:
+              kind: bool
+              value:
+                kind: matches
+                entity: {kind: register, name: rune}
+                filter: {kind: printed_list_contains, field: domains, value: order}
+          - op: emit_intent
+            intent:
+              kind: move_to_owner
+              cards: {kind: entities, entities: [{kind: register, name: rune}]}
+              zone: rune_deck
+          - op: branch
+            condition: {kind: register, name: is_fury}
+            then:
+              - op: emit_reflexive_trigger
+                body_ref: fury-mode
+            else: []
+          - op: branch
+            condition: {kind: register, name: is_mind}
+            then:
+              - op: emit_reflexive_trigger
+                body_ref: mind-mode
+            else: []
+          - op: branch
+            condition: {kind: register, name: is_order}
+            then:
+              - op: emit_reflexive_trigger
+                body_ref: order-mode
+            else: []
+subroutines:
+  - id: fury-mode
+    parameters: []
+    body:
+      - op: select_cards
+        player: {kind: actor}
+        visibility: public
+        count: [1, 1]
+        filter:
+          kind: all
+          filters:
+            - {kind: card_type, card_type: unit}
+            - {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+            - {kind: in_zone, zone: {kind: entity_zone, entity: {kind: self}}}
+        bind: primary
+      - op: emit_intent
+        intent:
+          kind: deal_allocated_damage
+          source: {kind: self}
+          groups:
+            - targets: {kind: register, name: primary}
+              amount: {kind: constant, value: 2}
+            - targets:
+                kind: zone_members
+                zone: {kind: entity_zone, entity: {kind: self}}
+                filter:
+                  kind: all
+                  filters:
+                    - {kind: card_type, card_type: unit}
+                    - {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+                    - {kind: not, filter: {kind: in_set, entities: {kind: register, name: primary}}}
+              amount: {kind: constant, value: 1}
+  - id: mind-mode
+    parameters: []
+    body:
+      - op: emit_intent
+        intent:
+          kind: draw
+          player: {kind: actor}
+          count: {kind: constant, value: 1}
+  - id: order-mode
+    parameters: []
+    body:
+      - op: select_cards
+        player: {kind: actor}
+        visibility: public
+        count: [1, 1]
+        filter:
+          kind: all
+          filters:
+            - {kind: card_type, card_type: unit}
+            - {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+            - {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+        bind: target
+      - op: emit_intent
+        intent:
+          kind: grant_keywords
+          targets: &stunned {kind: register, name: target}
+          grants: [{keyword: Stun}]
+          active_zones: [base, battlefield]
+          card_type: unit
+          duration: {kind: until_end_of_turn}
+      - op: emit_intent
+        intent:
+          kind: add_group_modifier
+          targets: *stunned
+          layer: restrictions
+          modifier: {kind: restrict, restriction: {kind: action, action: assign_combat_damage}}
+          duration: {kind: until_end_of_turn}

@@ -1,0 +1,141 @@
+card: riftbound:scrutinizing-scope
+effects:
+  - kind: activated
+    id: rules-guess
+    active_zones: [base, battlefield]
+    timing: {kind: named, timing: own_main_priority}
+    cost:
+      stages:
+        - payments:
+            - {kind: resource, resource: energy, amount: {kind: constant, value: 1}}
+            - kind: object
+              action: {kind: exhaust}
+              candidates:
+                kind: all
+                filters:
+                  - {kind: entity, entity: {kind: self}}
+                  - {kind: orientation, orientation: ready}
+              count: [1, 1]
+    condition: {kind: matches, entity: {kind: self}, filter: {kind: controlled_by, player: {kind: actor}}}
+    body:
+      - op: choose_mode
+        player: {kind: opponent, player: {kind: actor}}
+        modes:
+          - id: guess-unit
+            body:
+              - op: call_subroutine
+                name: reveal-and-check-unit
+                args: []
+          - id: guess-gear
+            body:
+              - op: call_subroutine
+                name: reveal-and-check-gear
+                args: []
+          - id: guess-spell
+            body:
+              - op: call_subroutine
+                name: reveal-and-check-spell
+                args: []
+subroutines:
+  - id: reveal-and-check-unit
+    parameters: []
+    body:
+      - op: bind
+        bind: top
+        value:
+          kind: entity_set
+          value: {kind: zone_prefix, zone: {kind: owned, zone: deck, owner: {kind: actor}}, count: 1}
+      - op: emit_intent
+        intent:
+          kind: reveal
+          cards: {kind: register, name: top}
+          audience: {kind: all}
+      - op: for_each
+        entities: {kind: register, name: top}
+        bind: card
+        body:
+          - op: branch
+            condition:
+              kind: matches
+              entity: {kind: register, name: card}
+              filter: {kind: card_type, card_type: unit}
+            then:
+              - op: emit_intent
+                intent:
+                  kind: move_to_owner
+                  cards: {kind: entities, entities: [{kind: register, name: card}]}
+                  zone: deck
+            else:
+              - op: emit_intent
+                intent:
+                  kind: draw
+                  player: {kind: actor}
+                  count: {kind: constant, value: 1}
+  - id: reveal-and-check-gear
+    parameters: []
+    body:
+      - op: bind
+        bind: top
+        value:
+          kind: entity_set
+          value: {kind: zone_prefix, zone: {kind: owned, zone: deck, owner: {kind: actor}}, count: 1}
+      - op: emit_intent
+        intent:
+          kind: reveal
+          cards: {kind: register, name: top}
+          audience: {kind: all}
+      - op: for_each
+        entities: {kind: register, name: top}
+        bind: card
+        body:
+          - op: branch
+            condition:
+              kind: matches
+              entity: {kind: register, name: card}
+              filter: {kind: card_type, card_type: gear}
+            then:
+              - op: emit_intent
+                intent:
+                  kind: move_to_owner
+                  cards: {kind: entities, entities: [{kind: register, name: card}]}
+                  zone: deck
+            else:
+              - op: emit_intent
+                intent:
+                  kind: draw
+                  player: {kind: actor}
+                  count: {kind: constant, value: 1}
+  - id: reveal-and-check-spell
+    parameters: []
+    body:
+      - op: bind
+        bind: top
+        value:
+          kind: entity_set
+          value: {kind: zone_prefix, zone: {kind: owned, zone: deck, owner: {kind: actor}}, count: 1}
+      - op: emit_intent
+        intent:
+          kind: reveal
+          cards: {kind: register, name: top}
+          audience: {kind: all}
+      - op: for_each
+        entities: {kind: register, name: top}
+        bind: card
+        body:
+          - op: branch
+            condition:
+              kind: matches
+              entity: {kind: register, name: card}
+              filter: {kind: card_type, card_type: spell}
+            then:
+              - op: emit_intent
+                intent:
+                  kind: move_to_owner
+                  cards: {kind: entities, entities: [{kind: register, name: card}]}
+                  zone: deck
+            else:
+              - op: emit_intent
+                intent:
+                  kind: draw
+                  player: {kind: actor}
+                  count: {kind: constant, value: 1}

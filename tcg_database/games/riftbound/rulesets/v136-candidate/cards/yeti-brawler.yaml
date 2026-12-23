@@ -1,0 +1,22 @@
+card: riftbound:yeti-brawler
+effects:
+  - kind: triggered
+    id: rules-excess-conquer
+    active_zones: [battlefield]
+    event:
+      event: attacking_combat_conquer
+      subject: {kind: entity, entity: {kind: self}}
+      condition:
+        kind: compare
+        comparison: {kind: greater_or_equal}
+        left: {kind: counter, entity: {kind: self}, counter: attacking_excess}
+        right: {kind: constant, value: 3}
+    body:
+      - op: emit_intent
+        intent:
+          kind: queue_token_plays
+          player: {kind: actor}
+          token_card: riftbound:gold
+          count: {kind: constant, value: 2}
+          destination: {kind: owned, zone: base, owner: {kind: actor}}
+          ready: false

@@ -1,0 +1,8 @@
+card: riftbound:dune-surfer
+static_abilities:
+  - id: rules-ignore-tank
+    active_zones: [battlefield]
+    filter: {kind: entity, entity: {kind: self}}
+    layer: traits
+    modifiers:
+      - {kind: add_trait, trait_id: ignore_tank}

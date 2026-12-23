@@ -1,0 +1,8 @@
+card: riftbound:symbol-of-the-solari
+static_abilities:
+  - id: rules-attacking-tie-recall
+    active_zones: [base, battlefield]
+    filter: {kind: entity, entity: {kind: self}}
+    layer: traits
+    modifiers:
+      - {kind: add_trait, trait_id: recall_all_on_attacking_tie}

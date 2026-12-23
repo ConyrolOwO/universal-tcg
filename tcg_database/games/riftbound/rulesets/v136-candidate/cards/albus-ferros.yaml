@@ -1,0 +1,50 @@
+card: riftbound:albus-ferros
+effects:
+  - kind: triggered
+    id: rules-play
+    active_zones: [base, battlefield]
+    event:
+      event: play_card
+      subject: {kind: entity, entity: {kind: self}}
+    body:
+      - op: select_cards
+        player: {kind: actor}
+        visibility: public
+        count: [0, 65535]
+        filter:
+          kind: all
+          filters:
+            - {kind: card_type, card_type: unit}
+            - {kind: controlled_by, player: {kind: actor}}
+            - {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+            - kind: compare
+              comparison: {kind: greater}
+              left: {kind: counter, entity: {kind: current_target}, counter: buff}
+              right: {kind: constant, value: 0}
+        bind: donors
+      - op: for_each
+        entities: {kind: register, name: donors}
+        bind: donor
+        body:
+          - op: branch
+            condition:
+              kind: compare
+              comparison: {kind: greater}
+              left: {kind: counter, entity: &donor {kind: register, name: donor}, counter: buff}
+              right: {kind: constant, value: 0}
+            then:
+              - op: emit_intent
+                intent:
+                  kind: set_counter
+                  target: *donor
+                  counter: buff
+                  amount: {kind: constant, value: 0}
+              - op: emit_intent
+                intent:
+                  kind: move_prefix
+                  player: &actor {kind: actor}
+                  from: {kind: owned, zone: rune_deck, owner: *actor}
+                  to: {kind: owned, zone: runes, owner: *actor}
+                  count: {kind: constant, value: 1}
+                  orientation: exhausted
+            else: []

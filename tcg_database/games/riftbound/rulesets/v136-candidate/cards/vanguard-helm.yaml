@@ -1,0 +1,32 @@
+card: riftbound:vanguard-helm
+effects:
+  - kind: triggered
+    id: rules-buffed-death
+    active_zones: [base, battlefield]
+    event:
+      event: unit_dies
+      subject:
+        kind: all
+        filters:
+          - {kind: card_type, card_type: unit}
+          - {kind: controlled_by, player: {kind: actor}}
+          - kind: compare
+            comparison: {kind: greater}
+            left: {kind: counter, entity: {kind: current_target}, counter: buff}
+            right: {kind: constant, value: 0}
+    targets:
+      - bind: ally
+        count: [1, 1]
+        item_filter:
+          kind: all
+          filters:
+            - {kind: card_type, card_type: unit}
+            - {kind: controlled_by, player: {kind: actor}}
+            - {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+    body:
+      - op: emit_intent
+        intent:
+          kind: add_counters
+          targets: {kind: target, bind: ally}
+          counter: buff
+          amount: {kind: constant, value: 1}

@@ -1,0 +1,33 @@
+card: riftbound:wraith-of-echoes
+effects:
+  - kind: triggered
+    id: rules-other-first-death
+    active_zones: &board [base, battlefield]
+    event:
+      event: unit_dies
+      subject:
+        kind: all
+        filters:
+          - {kind: card_type, card_type: unit}
+          - {kind: controlled_by, player: {kind: actor}}
+          - {kind: not, filter: {kind: entity, entity: {kind: self}}}
+    condition: &first_death
+      kind: compare
+      comparison: {kind: equal}
+      left: {kind: player_metric, player: {kind: actor}, metric: turn_friendly_unit_deaths}
+      right: {kind: constant, value: 1}
+    body: &draw
+      - op: emit_intent
+        intent:
+          kind: draw
+          player: {kind: actor}
+          count: {kind: constant, value: 1}
+  - kind: triggered
+    id: rules-own-first-death
+    active_zones: *board
+    event:
+      event: unit_dies
+      subject: {kind: entity, entity: {kind: self}}
+    capture: source_last_known
+    condition: *first_death
+    body: *draw

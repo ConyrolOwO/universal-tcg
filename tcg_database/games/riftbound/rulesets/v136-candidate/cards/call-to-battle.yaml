@@ -1,0 +1,71 @@
+card: riftbound:call-to-battle
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: inherit}
+    cost_override: {kind: base}
+    duration: {kind: static}
+  targets:
+    - bind: mover
+      count: [1, 1]
+      item_filter:
+        kind: all
+        filters:
+          - {kind: card_type, card_type: unit}
+          - {kind: controlled_by, player: {kind: actor}}
+          - {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+    - bind: field
+      count: [1, 1]
+      item_filter:
+        kind: all
+        filters:
+          - {kind: card_type, card_type: battlefield}
+          - {kind: zone_kind, zone: battlefields}
+          - {kind: controlled_by, player: {kind: actor}}
+  ordered_pair: {first: mover, second: field}
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: for_each
+        entities: {kind: target, bind: field}
+        bind: battlefield_card
+        body:
+          - op: emit_intent
+            intent:
+              kind: move
+              cards: {kind: target, bind: mover}
+              to: &dest {kind: associated, relation: site, entity: {kind: register, name: battlefield_card}}
+              reason: relocate
+              preserve_orientation: true
+          - op: branch
+            condition:
+              kind: compare
+              comparison: {kind: greater}
+              left:
+                kind: count
+                entities:
+                  kind: matching
+                  filter: &enemy_eligible
+                    kind: all
+                    filters:
+                      - {kind: card_type, card_type: unit}
+                      - {kind: controlled_by, player: &opp {kind: opponent, player: {kind: actor}}}
+                      - {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+                      - {kind: not, filter: {kind: in_zone, zone: *dest}}
+              right: {kind: constant, value: 0}
+            then:
+              - op: select_cards
+                player: *opp
+                visibility: public
+                count: [1, 1]
+                filter: *enemy_eligible
+                bind: enemy_mover
+              - op: emit_intent
+                intent:
+                  kind: move
+                  cards: {kind: register, name: enemy_mover}
+                  to: *dest
+                  reason: relocate
+                  preserve_orientation: true
+            else: []

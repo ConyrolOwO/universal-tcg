@@ -1,0 +1,47 @@
+card: riftbound:draven-vanquisher
+effects:
+  - kind: triggered
+    id: rules-combat-win
+    active_zones: [battlefield]
+    event:
+      event: combat_member_win
+      subject: &me {kind: entity, entity: {kind: self}}
+    body:
+      - op: emit_intent
+        intent:
+          kind: queue_token_plays
+          player: &actor {kind: actor}
+          token_card: riftbound:gold
+          count: {kind: constant, value: 1}
+          destination: {kind: owned, zone: base, owner: *actor}
+          ready: false
+  - kind: triggered
+    id: rules-attack
+    active_zones: [battlefield]
+    event:
+      event: attack
+      subject: *me
+    optional: true
+    chooser: {kind: actor}
+    finalization_cost: &fury_fee
+      stages:
+        - payments:
+            - {kind: resource, resource: power_fury, amount: {kind: constant, value: 1}}
+    body: &plus_two
+      - op: emit_intent
+        intent:
+          kind: add_modifier
+          target: {kind: self}
+          layer: add_might
+          modifier: {kind: stat, stat: might, operation: {kind: add}, amount: {kind: constant, value: 2}}
+          duration: {kind: until_end_of_turn}
+  - kind: triggered
+    id: rules-defend
+    active_zones: [battlefield]
+    event:
+      event: defend
+      subject: *me
+    optional: true
+    chooser: {kind: actor}
+    finalization_cost: *fury_fee
+    body: *plus_two

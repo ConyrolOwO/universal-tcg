@@ -1,0 +1,19 @@
+card: riftbound:raging-firebrand
+effects:
+  - kind: triggered
+    id: rules-spell-discount
+    active_zones: [base, battlefield]
+    event:
+      event: play_card
+      subject: {kind: entity, entity: {kind: self}}
+    body:
+      - op: emit_intent
+        intent:
+          kind: grant_play_modifier_until_turn_end
+          player: {kind: actor}
+          card_type: spell
+          next_only: true
+          modifier:
+            kind: waive_resource
+            resource: energy
+            maximum: 5

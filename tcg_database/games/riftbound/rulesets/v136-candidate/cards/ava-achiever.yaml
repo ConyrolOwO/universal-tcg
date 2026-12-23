@@ -1,0 +1,25 @@
+card: riftbound:ava-achiever
+effects:
+  - kind: triggered
+    id: rules-attack
+    active_zones: [battlefield]
+    event:
+      event: attack
+      subject: {kind: entity, entity: {kind: self}}
+    optional: true
+    chooser: {kind: actor}
+    finalization_cost:
+      stages:
+        - payments:
+            - {kind: resource, resource: power_mind, amount: {kind: constant, value: 1}}
+    body:
+      - op: offer_play
+        player: {kind: actor}
+        optional: true
+        grant:
+          id: source_site_for_units
+          origin_zones: [hand]
+          target_filter: {kind: keyword, keyword: Hidden}
+          timing: {kind: immediate}
+          cost_override: {kind: free}
+          duration: {kind: static}

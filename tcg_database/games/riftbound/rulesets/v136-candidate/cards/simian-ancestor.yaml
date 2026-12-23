@@ -1,0 +1,21 @@
+card: riftbound:simian-ancestor
+effects:
+  - kind: triggered
+    id: rules-buff-ready
+    active_zones: [base, battlefield]
+    event:
+      event: unit_buffed
+      player: {kind: actor}
+      subject: {kind: entity, entity: {kind: self}}
+    body:
+      - op: emit_intent
+        intent:
+          kind: set_group_orientation
+          targets:
+            kind: matching
+            filter:
+              kind: all
+              filters:
+                - {kind: entity, entity: {kind: self}}
+                - {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+          orientation: ready

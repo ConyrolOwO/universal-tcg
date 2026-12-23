@@ -1,0 +1,15 @@
+card: riftbound:jae-medarda
+effects:
+  - kind: triggered
+    id: rules-spell-chosen
+    active_zones: [base, battlefield]
+    event:
+      event: spell_target_declared
+      player: {kind: actor}
+      subject: {kind: entity, entity: {kind: self}}
+    body:
+      - op: emit_intent
+        intent:
+          kind: draw
+          player: {kind: actor}
+          count: {kind: constant, value: 1}

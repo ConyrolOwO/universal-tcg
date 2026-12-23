@@ -1,0 +1,74 @@
+card: riftbound:maduli-the-gatekeeper
+static_abilities:
+  - id: rules-cant-ready
+    active_zones: &board [base, battlefield]
+    filter: {kind: entity, entity: {kind: self}}
+    layer: restrictions
+    modifiers:
+      - {kind: restrict, restriction: {kind: action, action: awaken_unit}}
+      - {kind: restrict, restriction: {kind: action, action: ready_by_effect}}
+effects:
+  - kind: activated
+    id: rules-breach
+    active_zones: *board
+    timing: {kind: named, timing: own_main_priority}
+    cost:
+      stages:
+        - payments:
+            - {kind: resource, resource: power_chaos, amount: {kind: constant, value: 1}}
+    condition: {kind: matches, entity: {kind: self}, filter: {kind: controlled_by, player: {kind: actor}}}
+    targets:
+      - bind: enemy_battlefield
+        count: [1, 1]
+        item_filter: &valid_field
+          kind: all
+          filters:
+            - {kind: card_type, card_type: battlefield}
+            - {kind: zone_kind, zone: battlefields}
+            - {kind: controlled_by, player: &opp {kind: opponent, player: {kind: actor}}}
+            - kind: compare
+              comparison: {kind: greater}
+              left:
+                kind: count
+                entities: &enemies_there
+                  kind: zone_members
+                  zone: {kind: associated, relation: site, entity: {kind: current_target}}
+                  filter:
+                    kind: all
+                    filters:
+                      - {kind: card_type, card_type: unit}
+                      - {kind: controlled_by, player: *opp}
+              right: {kind: constant, value: 0}
+            - kind: compare
+              comparison: {kind: greater}
+              left: {kind: derived_stat, entity: {kind: self}, stat: might}
+              right: {kind: sum_stat, entities: *enemies_there, stat: might}
+    body:
+      - op: for_each
+        entities: {kind: target, bind: enemy_battlefield}
+        bind: field
+        body:
+          - op: branch
+            condition:
+              kind: all
+              conditions:
+                - kind: matches
+                  entity: {kind: self}
+                  filter: {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+                - kind: matches
+                  entity: &field {kind: register, name: field}
+                  filter: *valid_field
+                - kind: not
+                  value:
+                    kind: zone_equals
+                    left: {kind: entity_zone, entity: {kind: self}}
+                    right: &dest {kind: associated, relation: site, entity: *field}
+            then:
+              - op: emit_intent
+                intent:
+                  kind: move
+                  cards: {kind: entities, entities: [{kind: self}]}
+                  to: *dest
+                  reason: relocate
+                  preserve_orientation: true
+            else: []

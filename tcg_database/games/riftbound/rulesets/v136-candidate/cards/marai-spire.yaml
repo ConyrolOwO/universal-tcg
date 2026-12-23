@@ -1,0 +1,8 @@
+card: riftbound:marai-spire
+static_abilities:
+  - id: rules-repeat-rebate
+    active_zones: [battlefields]
+    filter: {kind: entity, entity: {kind: self}}
+    layer: optional_cost_policy
+    modifiers:
+      - {kind: add_trait, trait_id: repeat_energy_rebate}

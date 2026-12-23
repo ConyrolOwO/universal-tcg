@@ -1,0 +1,40 @@
+card: riftbound:stealthy-pursuer
+effects:
+  - kind: triggered
+    id: rules-follow-move
+    active_zones: [base, battlefield]
+    event:
+      event: move
+      from: {kind: entity_zone, entity: {kind: self}}
+      subject:
+        kind: all
+        filters:
+          - {kind: card_type, card_type: unit}
+          - {kind: controlled_by, player: {kind: actor}}
+          - {kind: not, filter: {kind: entity, entity: {kind: self}}}
+    capture: event_route
+    optional: true
+    body:
+      - op: branch
+        condition:
+          kind: all
+          conditions:
+            - kind: matches
+              entity: {kind: self}
+              filter:
+                kind: any_of
+                filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]
+            - kind: not
+              value:
+                kind: zone_equals
+                left: {kind: entity_zone, entity: {kind: self}}
+                right: &dest {kind: input, name: event_destination}
+        then:
+          - op: emit_intent
+            intent:
+              kind: move
+              cards: {kind: entities, entities: [{kind: self}]}
+              to: *dest
+              reason: relocate
+              preserve_orientation: true
+        else: []

@@ -1,0 +1,73 @@
+card: riftbound:last-stand
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: named, timing: action}
+    cost_override: {kind: base}
+    duration: {kind: static}
+  targets:
+    - bind: target
+      count: [1, 1]
+      item_filter:
+        kind: all
+        filters:
+          - {kind: card_type, card_type: unit}
+          - {kind: controlled_by, player: {kind: actor}}
+          - {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: for_each
+        entities: {kind: target, bind: target}
+        bind: ally
+        body:
+          - op: bind
+            bind: current_might
+            value:
+              kind: int
+              value:
+                kind: max
+                left: {kind: constant, value: 0}
+                right: {kind: derived_stat, entity: &ally {kind: register, name: ally}, stat: might}
+          - op: branch
+            condition:
+              kind: compare
+              comparison: {kind: greater}
+              left: {kind: register, name: current_might}
+              right: {kind: constant, value: 0}
+            then:
+              - op: emit_intent
+                intent:
+                  kind: add_modifier
+                  target: *ally
+                  layer: add_might
+                  modifier: {kind: stat, stat: might, operation: {kind: add}, amount: {kind: register, name: current_might}}
+                  duration: {kind: until_end_of_turn}
+            else: []
+          - op: emit_intent
+            intent:
+              kind: grant_keywords
+              targets: {kind: entities, entities: [*ally]}
+              grants: [{keyword: Temporary}]
+              active_zones: [base, battlefield]
+              card_type: unit
+              duration: {kind: static}
+  - kind: triggered
+    id: rules-expiry
+    active_zones: [base, battlefield]
+    event:
+      event: beginning_phase_start
+      player: {kind: actor}
+      condition:
+        kind: matches
+        entity: {kind: self}
+        filter:
+          kind: all
+          filters:
+            - {kind: controlled_by, player: {kind: actor}}
+            - {kind: keyword, keyword: Temporary}
+    keyword: Temporary
+    body:
+      - op: emit_intent
+        intent: {kind: destroy, cards: {kind: entities, entities: [{kind: self}]}}

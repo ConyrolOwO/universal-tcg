@@ -1,0 +1,8 @@
+card: riftbound:sandstone-chimera
+static_abilities:
+  - id: rules-channel-limit
+    active_zones: [battlefield]
+    filter: {kind: entity, entity: {kind: self}}
+    layer: resource_policy
+    modifiers:
+      - {kind: add_trait, trait_id: single_phase_channel}

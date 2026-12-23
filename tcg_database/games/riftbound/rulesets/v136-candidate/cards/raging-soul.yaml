@@ -1,0 +1,17 @@
+card: riftbound:raging-soul
+static_abilities:
+  - id: rules-discarded
+    active_zones: [base, battlefield]
+    filter: {kind: entity, entity: {kind: self}}
+    condition:
+      kind: compare
+      comparison: {kind: greater}
+      left:
+        kind: player_metric
+        player: {kind: controller, entity: {kind: self}}
+        metric: turn_cards_discarded
+      right: {kind: constant, value: 0}
+    layer: self_keywords
+    modifiers:
+      - {kind: add_keyword, keyword: Assault, argument: {kind: constant, value: 1}}
+      - {kind: add_keyword, keyword: Ganking}

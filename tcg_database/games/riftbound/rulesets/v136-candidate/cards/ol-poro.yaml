@@ -1,0 +1,16 @@
+card: riftbound:ol-poro
+play:
+  default:
+    id: always_check_condition
+    origin_zones: [hand]
+    timing: {kind: inherit}
+    cost_override: {kind: base}
+    condition:
+      kind: any
+      conditions:
+        - {kind: not, value: {kind: is_active_player, player: {kind: actor}}}
+        - kind: compare
+          comparison: {kind: greater}
+          left: {kind: player_metric, player: {kind: actor}, metric: turns_started}
+          right: {kind: constant, value: 3}
+    duration: {kind: static}

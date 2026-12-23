@@ -1,0 +1,38 @@
+card: riftbound:party-favors
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: inherit}
+    cost_override: {kind: base}
+    duration: {kind: static}
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: choose_mode
+        player: &opp {kind: opponent, player: &actor {kind: actor}}
+        modes:
+          - id: cards
+            body:
+              - op: emit_intent
+                intent: {kind: draw, player: *actor, count: &one {kind: constant, value: 1}}
+              - op: emit_intent
+                intent: {kind: draw, player: *opp, count: *one}
+          - id: runes
+            body:
+              - op: emit_intent
+                intent:
+                  kind: move_prefix
+                  player: *actor
+                  from: {kind: owned, zone: rune_deck, owner: *actor}
+                  to: {kind: owned, zone: runes, owner: *actor}
+                  count: *one
+                  orientation: exhausted
+              - op: emit_intent
+                intent:
+                  kind: move_prefix
+                  player: *opp
+                  from: {kind: owned, zone: rune_deck, owner: *opp}
+                  to: {kind: owned, zone: runes, owner: *opp}
+                  count: *one
+                  orientation: exhausted

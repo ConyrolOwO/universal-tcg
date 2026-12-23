@@ -1,0 +1,93 @@
+card: riftbound:unlicensed-armory
+effects:
+  - kind: activated
+    id: rules-protect
+    active_zones: [base, battlefield]
+    timing: {kind: named, timing: own_main_priority}
+    cost:
+      stages:
+        - payments:
+            - kind: object
+              action: {kind: discard}
+              candidates: {kind: in_zone, zone: {kind: owned, zone: hand, owner: {kind: actor}}}
+              count: [1, 1]
+            - kind: object
+              action: {kind: exhaust}
+              candidates:
+                kind: all
+                filters:
+                  - {kind: entity, entity: {kind: self}}
+                  - {kind: orientation, orientation: ready}
+              count: [1, 1]
+    condition: {kind: matches, entity: {kind: self}, filter: {kind: controlled_by, player: {kind: actor}}}
+    targets:
+      - bind: ally
+        count: [1, 1]
+        item_filter:
+          kind: all
+          filters:
+            - {kind: card_type, card_type: unit}
+            - {kind: controlled_by, player: {kind: actor}}
+            - {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+    body:
+      - op: for_each
+        entities: {kind: target, bind: ally}
+        bind: unit
+        body:
+          - op: emit_intent
+            intent:
+              kind: register_turn_replacement
+              rule_ref: turn-paid-heal-exhaust-recall
+              subject: {kind: register, name: unit}
+replacements:
+  - id: turn-paid-heal-exhaust-recall
+    active_zones: []
+    requires_registration: true
+    filter:
+      intent: destroy
+      subject:
+        kind: all
+        filters:
+          - {kind: card_type, card_type: unit}
+          - {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+    bind_subject: protected_unit
+    optional: true
+    chooser: {kind: controller, entity: {kind: current_target}}
+    body:
+      - op: replace_original
+      - op: emit_intent
+        intent:
+          kind: pay_cost
+          cost:
+            kind: any_resource
+            resources: [power_fury]
+            amount: {kind: constant, value: 1}
+      - op: emit_intent
+        intent:
+          kind: set_counter
+          target: &ally {kind: target, bind: protected_unit}
+          counter: damage
+          amount: {kind: constant, value: 0}
+      - op: emit_intent
+        intent:
+          kind: set_orientation
+          target: *ally
+          orientation: exhausted
+      - op: branch
+        condition:
+          kind: not
+          value:
+            kind: zone_equals
+            left: {kind: entity_zone, entity: *ally}
+            right: &base {kind: owned, zone: base, owner: {kind: controller, entity: *ally}}
+        then:
+          - op: emit_intent
+            intent:
+              kind: move
+              cards:
+                kind: entities
+                entities: [{kind: target, bind: protected_unit}]
+              to: *base
+              reason: recall
+              preserve_orientation: true
+        else: []

@@ -1,0 +1,13 @@
+card: riftbound:bandle-soldier
+static_abilities:
+  - id: rules-level-ready
+    active_zones: [chain]
+    layer: restrictions
+    filter: {kind: entity, entity: {kind: self}}
+    condition:
+      kind: compare
+      comparison: {kind: greater_or_equal}
+      left: {kind: player_resource, player: {kind: controller, entity: {kind: self}}, resource: experience}
+      right: {kind: constant, value: 3}
+    modifiers:
+      - {kind: restrict, restriction: {kind: action, action: enter_exhausted}}

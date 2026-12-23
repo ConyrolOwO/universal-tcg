@@ -1,0 +1,30 @@
+card: riftbound:scrapheap
+effects:
+  - kind: triggered
+    id: rules-play
+    active_zones: &board [base, battlefield]
+    event:
+      event: play_card
+      subject: &self {kind: entity, entity: {kind: self}}
+    body: &draw
+      - op: emit_intent
+        intent:
+          kind: draw
+          player: {kind: actor}
+          count: {kind: constant, value: 1}
+  - kind: triggered
+    id: rules-discard
+    active_zones: [trash]
+    event:
+      event: card_discarded
+      subject: *self
+      player: {kind: actor}
+    body: *draw
+  - kind: triggered
+    id: rules-killed
+    active_zones: *board
+    event:
+      event: gear_dies
+      subject: *self
+    capture: source_last_known
+    body: *draw

@@ -1,0 +1,38 @@
+card: riftbound:king-s-edict
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: inherit}
+    cost_override: {kind: base}
+    duration: {kind: static}
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: branch
+        condition:
+          kind: compare
+          comparison: {kind: greater}
+          left:
+            kind: count
+            entities:
+              kind: matching
+              filter: &eligible
+                kind: all
+                filters:
+                  - {kind: card_type, card_type: unit}
+                  - {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+                  - {kind: not, filter: {kind: controlled_by, player: {kind: actor}}}
+          right: {kind: constant, value: 0}
+        then:
+          - op: select_cards
+            player: {kind: opponent, player: {kind: actor}}
+            visibility: public
+            count: [1, 1]
+            filter: *eligible
+            bind: victims
+          - op: emit_intent
+            intent:
+              kind: destroy
+              cards: {kind: register, name: victims}
+        else: []

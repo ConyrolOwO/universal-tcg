@@ -1,0 +1,21 @@
+card: riftbound:eclipse-herald
+effects:
+  - kind: triggered
+    id: rules-stun-boost
+    active_zones: [base, battlefield]
+    event:
+      event: enemy_stunned
+      player: {kind: actor}
+    body:
+      - op: emit_intent
+        intent:
+          kind: set_orientation
+          target: {kind: self}
+          orientation: ready
+      - op: emit_intent
+        intent:
+          kind: add_modifier
+          target: {kind: self}
+          layer: add_might
+          modifier: {kind: stat, stat: might, operation: {kind: add}, amount: {kind: constant, value: 1}}
+          duration: {kind: until_end_of_turn}

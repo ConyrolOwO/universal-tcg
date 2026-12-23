@@ -1,0 +1,59 @@
+card: riftbound:dancing-grenade
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: inherit}
+    cost_override: {kind: base}
+    duration: {kind: static}
+  targets:
+    - bind: target
+      count: [1, 1]
+      item_filter:
+        kind: all
+        filters:
+          - {kind: card_type, card_type: unit}
+          - {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: for_each
+        entities: {kind: target, bind: target}
+        bind: victim
+        body:
+          - op: bind
+            bind: victim_controller
+            value: {kind: player, value: {kind: controller, entity: {kind: register, name: victim}}}
+          - op: emit_intent
+            intent:
+              kind: deal_damage
+              target: {kind: entity, entity: {kind: register, name: victim}}
+              amount: {kind: constant, value: 2}
+          - op: emit_reflexive_trigger
+            body_ref: replay-again
+            capture_regs:
+              - {kind: player, value: {kind: register, name: victim_controller}}
+            after_source_exit: {zone: trash}
+subroutines:
+  - id: replay-again
+    parameters:
+      - {name: chooser, register_type: player}
+    body:
+      - op: offer_play
+        player: {kind: input, name: chooser}
+        optional: true
+        grant:
+          id: bonus_per_turn_damage
+          origin_zones: [trash]
+          target_filter: {kind: same_allocation, entity: {kind: self}}
+          timing: {kind: immediate}
+          cost_override:
+            kind: alternative
+            cost:
+              stages:
+                - payments:
+                    - kind: any_resource
+                      resources: [power_body, power_calm, power_chaos, power_fury, power_mind, power_order]
+                      amount: {kind: constant, value: 1}
+          exit_replacement: {kind: owned, zone: trash, owner: {kind: owner, entity: {kind: self}}}
+          duration: {kind: static}

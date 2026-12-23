@@ -1,0 +1,13 @@
+card: riftbound:wizened-elder
+static_abilities:
+  - id: rules-buffed-might
+    active_zones: [base, battlefield]
+    filter: {kind: entity, entity: {kind: self}}
+    condition:
+      kind: compare
+      comparison: {kind: greater}
+      left: {kind: counter, entity: {kind: self}, counter: buff}
+      right: {kind: constant, value: 0}
+    layer: self_stats
+    modifiers:
+      - {kind: stat, stat: might, operation: {kind: add}, amount: {kind: constant, value: 1}}

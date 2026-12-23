@@ -1,0 +1,8 @@
+card: riftbound:zilean-time-mage
+static_abilities:
+  - id: rules-duplicate-token
+    active_zones: [battlefield]
+    filter: {kind: entity, entity: {kind: self}}
+    layer: entry_rules
+    modifiers:
+      - {kind: add_trait, trait_id: duplicate_unit_token_once}

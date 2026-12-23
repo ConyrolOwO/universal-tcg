@@ -1,0 +1,58 @@
+card: riftbound:profiteer
+effects:
+  - kind: triggered
+    id: rules-transfer-empower
+    active_zones: [base, battlefield]
+    event:
+      event: play_card
+      subject: {kind: entity, entity: {kind: self}}
+    optional: true
+    finalization_cost:
+      stages:
+        - payments:
+            - kind: object
+              action: {kind: remove_counter, counter: empowered, amount: {kind: constant, value: 1}}
+              candidates:
+                kind: all
+                filters:
+                  - {kind: controlled_by, player: {kind: actor}}
+                  - kind: any_of
+                    filters:
+                      - kind: all
+                        filters:
+                          - {kind: card_type, card_type: legend}
+                          - {kind: zone_kind, zone: legend}
+                      - kind: all
+                        filters:
+                          - {kind: any_of, filters: [{kind: card_type, card_type: unit}, {kind: card_type, card_type: gear}]}
+                          - {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+                  - kind: compare
+                    comparison: {kind: greater}
+                    left: {kind: counter, entity: {kind: current_target}, counter: empowered}
+                    right: {kind: constant, value: 0}
+              count: [1, 1]
+    targets:
+      - bind: target
+        count: [1, 1]
+        item_filter:
+          kind: any_of
+          filters:
+            - kind: all
+              filters:
+                - {kind: card_type, card_type: legend}
+                - {kind: zone_kind, zone: legend}
+            - kind: all
+              filters:
+                - {kind: any_of, filters: [{kind: card_type, card_type: unit}, {kind: card_type, card_type: gear}]}
+                - {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+    body:
+      - op: for_each
+        entities: {kind: target, bind: target}
+        bind: item
+        body:
+          - op: emit_intent
+            intent:
+              kind: set_counter
+              target: {kind: register, name: item}
+              counter: empowered
+              amount: {kind: constant, value: 1}

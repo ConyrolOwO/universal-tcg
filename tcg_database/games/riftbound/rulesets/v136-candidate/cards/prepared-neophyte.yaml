@@ -1,0 +1,16 @@
+card: riftbound:prepared-neophyte
+static_abilities:
+  - id: rules-spell-might
+    active_zones: [base, battlefield]
+    filter: {kind: entity, entity: {kind: self}}
+    condition:
+      kind: compare
+      comparison: {kind: greater_or_equal}
+      left:
+        kind: player_metric
+        player: {kind: controller, entity: {kind: self}}
+        metric: turn_max_spell_energy
+      right: {kind: constant, value: 4}
+    layer: self_stats
+    modifiers:
+      - {kind: stat, stat: might, operation: {kind: add}, amount: {kind: constant, value: 4}}

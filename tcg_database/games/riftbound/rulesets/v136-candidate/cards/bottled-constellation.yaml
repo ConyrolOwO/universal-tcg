@@ -1,0 +1,29 @@
+card: riftbound:bottled-constellation
+effects:
+  - kind: triggered
+    id: rules-main-score
+    active_zones: [base, battlefield]
+    event:
+      event: main_phase_start
+      player: {kind: actor}
+    optional: true
+    chooser: {kind: actor}
+    finalization_cost:
+      stages:
+        - payments:
+            - kind: object
+              action: {kind: destroy}
+              candidates:
+                kind: all
+                filters:
+                  - {kind: controlled_by, player: {kind: actor}}
+                  - {kind: any_of, filters: [{kind: card_type, card_type: unit}, {kind: card_type, card_type: gear}]}
+                  - {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+                  - {kind: not, filter: {kind: entity, entity: {kind: self}}}
+              count: [3, 3]
+    body:
+      - op: emit_intent
+        intent:
+          kind: award_points
+          player: {kind: actor}
+          count: {kind: constant, value: 1}

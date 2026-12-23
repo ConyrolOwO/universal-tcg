@@ -1,0 +1,26 @@
+card: riftbound:kai-sa-evolutionary
+effects:
+  - kind: triggered
+    id: rules-conquer-spell
+    active_zones: [battlefield]
+    event:
+      event: conquer
+      subject: {kind: entity, entity: {kind: self}}
+    body:
+      - op: offer_play
+        player: {kind: actor}
+        optional: true
+        grant:
+          origin_zones: [trash]
+          target_filter:
+            kind: all
+            filters:
+              - {kind: card_type, card_type: spell}
+              - kind: compare
+                comparison: {kind: less}
+                left: {kind: printed_stat, entity: {kind: current_target}, stat: energy}
+                right: {kind: player_metric, player: {kind: actor}, metric: points}
+          timing: {kind: immediate}
+          cost_override: {kind: waive_base, resource: energy}
+          exit_replacement: {kind: owned, zone: deck, owner: {kind: actor}}
+          duration: {kind: static}

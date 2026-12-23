@@ -1,0 +1,35 @@
+card: riftbound:lucian-gunslinger
+static_abilities:
+  - id: rules-assault
+    active_zones: [base, battlefield]
+    filter: &me {kind: entity, entity: {kind: self}}
+    layer: self_keywords
+    modifiers:
+      - {kind: add_keyword, keyword: Assault, argument: {kind: constant, value: 1}}
+effects:
+  - kind: triggered
+    id: rules-attack
+    active_zones: [battlefield]
+    event:
+      event: attack
+      subject: *me
+    targets:
+      - bind: enemy
+        count: [1, 1]
+        item_filter:
+          kind: all
+          filters:
+            - {kind: card_type, card_type: unit}
+            - {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+            - {kind: in_zone, zone: {kind: entity_zone, entity: {kind: self}}}
+    body:
+      - op: for_each
+        entities: {kind: target, bind: enemy}
+        bind: victim
+        body:
+          - op: emit_intent
+            intent:
+              kind: deal_damage
+              source: {kind: self}
+              target: {kind: entity, entity: {kind: register, name: victim}}
+              amount: {kind: counter, entity: {kind: self}, counter: assault_value}

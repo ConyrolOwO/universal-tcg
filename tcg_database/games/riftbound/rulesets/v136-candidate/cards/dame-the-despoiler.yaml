@@ -1,0 +1,95 @@
+card: riftbound:dame-the-despoiler
+effects:
+  - kind: activated
+    id: rules-empower
+    active_zones: &board [base, battlefield]
+    timing: {kind: named, timing: own_main_priority}
+    cost:
+      stages:
+        - payments:
+            - {kind: resource, resource: energy, amount: {kind: constant, value: 5}}
+            - {kind: resource, resource: power_body, amount: {kind: constant, value: 1}}
+    condition:
+      kind: compare
+      comparison: {kind: equal}
+      left: &empowered {kind: counter, entity: {kind: self}, counter: empowered}
+      right: &zero {kind: constant, value: 0}
+    body:
+      - op: emit_intent
+        intent:
+          kind: add_counters
+          targets:
+            kind: matching
+            filter:
+              kind: all
+              filters:
+                - &me {kind: entity, entity: {kind: self}}
+                - {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+          counter: empowered
+          amount: {kind: constant, value: 1}
+  - kind: triggered
+    id: rules-attack
+    active_zones: [battlefield]
+    event:
+      event: attack
+      subject: *me
+      condition: &is_empowered
+        kind: compare
+        comparison: {kind: greater}
+        left: *empowered
+        right: *zero
+    targets: &here_unit
+      - bind: target
+        count: [1, 1]
+        item_filter:
+          kind: all
+          filters:
+            - {kind: card_type, card_type: unit}
+            - {kind: in_zone, zone: {kind: entity_zone, entity: {kind: self}}}
+    body: &boost
+      - op: for_each
+        entities: {kind: target, bind: target}
+        bind: other
+        body:
+          - op: bind
+            bind: delta
+            value:
+              kind: int
+              value:
+                kind: max
+                left: *zero
+                right:
+                  kind: subtract
+                  left: {kind: derived_stat, entity: {kind: register, name: other}, stat: might}
+                  right: {kind: derived_stat, entity: {kind: self}, stat: might}
+          - op: branch
+            condition:
+              kind: compare
+              comparison: {kind: greater}
+              left: {kind: register, name: delta}
+              right: *zero
+            then:
+              - op: emit_intent
+                intent:
+                  kind: add_modifier
+                  target: {kind: self}
+                  layer: add_might
+                  modifier: {kind: stat, stat: might, operation: {kind: add}, amount: {kind: register, name: delta}}
+                  duration: {kind: until_end_of_turn}
+            else: []
+      - op: emit_intent
+        intent:
+          kind: add_modifier
+          target: {kind: self}
+          layer: add_might
+          modifier: {kind: stat, stat: might, operation: {kind: add}, amount: {kind: constant, value: 1}}
+          duration: {kind: until_end_of_turn}
+  - kind: triggered
+    id: rules-defend
+    active_zones: [battlefield]
+    event:
+      event: defend
+      subject: *me
+      condition: *is_empowered
+    targets: *here_unit
+    body: *boost

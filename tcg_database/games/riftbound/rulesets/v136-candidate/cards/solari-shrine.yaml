@@ -1,0 +1,35 @@
+card: riftbound:solari-shrine
+effects:
+  - kind: triggered
+    id: rules-stunned-kill
+    active_zones: [base, battlefield]
+    event:
+      event: unit_killed
+      player: {kind: actor}
+      subject:
+        kind: all
+        filters:
+          - {kind: card_type, card_type: unit}
+          - {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+          - kind: compare
+            comparison: {kind: greater}
+            left: {kind: counter, entity: {kind: current_target}, counter: stunned}
+            right: {kind: constant, value: 0}
+    optional: true
+    finalization_cost:
+      stages:
+        - payments:
+            - kind: object
+              action: {kind: exhaust}
+              candidates:
+                kind: all
+                filters:
+                  - {kind: entity, entity: {kind: self}}
+                  - {kind: orientation, orientation: ready}
+              count: [1, 1]
+    body:
+      - op: emit_intent
+        intent:
+          kind: draw
+          player: {kind: actor}
+          count: {kind: constant, value: 1}

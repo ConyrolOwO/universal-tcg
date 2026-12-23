@@ -1,0 +1,145 @@
+card: riftbound:kato-the-arm
+effects:
+  - kind: triggered
+    id: rules-share-strength
+    active_zones: [battlefield]
+    event:
+      event: move
+      subject: {kind: entity, entity: {kind: self}}
+    targets:
+      - bind: ally
+        count: [1, 1]
+        item_filter:
+          kind: all
+          filters:
+            - {kind: card_type, card_type: unit}
+            - {kind: controlled_by, player: {kind: actor}}
+            - &board {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+            - {kind: not, filter: {kind: entity, entity: {kind: self}}}
+    body:
+      - op: branch
+        condition:
+          kind: matches
+          entity: {kind: self}
+          filter: *board
+        then:
+          - op: bind
+            bind: kato_might
+            value:
+              kind: int
+              value:
+                kind: max
+                left: &zero {kind: constant, value: 0}
+                right: {kind: derived_stat, entity: {kind: self}, stat: might}
+          - op: branch
+            condition:
+              kind: compare
+              comparison: {kind: greater}
+              left: {kind: register, name: kato_might}
+              right: *zero
+            then:
+              - op: emit_intent
+                intent:
+                  kind: add_group_modifier
+                  targets: &ally {kind: target, bind: ally}
+                  layer: add_might
+                  modifier: {kind: stat, stat: might, operation: {kind: add}, amount: {kind: register, name: kato_might}}
+                  duration: &turn {kind: until_end_of_turn}
+            else: []
+          - op: branch
+            condition: {kind: compare, comparison: {kind: greater}, left: &assault {kind: counter, entity: {kind: self}, counter: assault_value}, right: *zero}
+            then:
+              - op: emit_intent
+                intent: {kind: grant_keywords, targets: *ally, grants: [{keyword: Assault, argument: *assault}], active_zones: &zones [base, battlefield], card_type: unit, duration: *turn}
+            else: []
+          - op: branch
+            condition: {kind: compare, comparison: {kind: greater}, left: &deflect {kind: counter, entity: {kind: self}, counter: deflect_value}, right: *zero}
+            then:
+              - op: emit_intent
+                intent: {kind: grant_keywords, targets: *ally, grants: [{keyword: Deflect, argument: *deflect}], active_zones: *zones, card_type: unit, duration: *turn}
+            else: []
+          - op: branch
+            condition: {kind: compare, comparison: {kind: greater}, left: &shield {kind: counter, entity: {kind: self}, counter: shield_value}, right: *zero}
+            then:
+              - op: emit_intent
+                intent: {kind: grant_keywords, targets: *ally, grants: [{keyword: Shield, argument: *shield}], active_zones: *zones, card_type: unit, duration: *turn}
+            else: []
+          - op: branch
+            condition: {kind: compare, comparison: {kind: greater}, left: &hunt {kind: counter, entity: {kind: self}, counter: hunt_value}, right: *zero}
+            then:
+              - op: emit_intent
+                intent: {kind: grant_keywords, targets: *ally, grants: [{keyword: Hunt, argument: *hunt}], active_zones: *zones, card_type: unit, duration: *turn}
+            else: []
+          - op: branch
+            condition: {kind: matches, entity: {kind: self}, filter: {kind: keyword, keyword: Deathknell}}
+            then:
+              - op: emit_intent
+                intent: {kind: grant_keywords, targets: *ally, grants: [{keyword: Deathknell}], active_zones: *zones, card_type: unit, duration: *turn}
+            else: []
+          - op: branch
+            condition: {kind: matches, entity: {kind: self}, filter: {kind: keyword, keyword: Ambush}}
+            then:
+              - op: emit_intent
+                intent: {kind: grant_keywords, targets: *ally, grants: [{keyword: Ambush}], active_zones: *zones, card_type: unit, duration: *turn}
+            else: []
+          - op: branch
+            condition: {kind: matches, entity: {kind: self}, filter: {kind: keyword, keyword: Backline}}
+            then:
+              - op: emit_intent
+                intent: {kind: grant_keywords, targets: *ally, grants: [{keyword: Backline}], active_zones: *zones, card_type: unit, duration: *turn}
+            else: []
+          - op: branch
+            condition: {kind: matches, entity: {kind: self}, filter: {kind: keyword, keyword: Ganking}}
+            then:
+              - op: emit_intent
+                intent: {kind: grant_keywords, targets: *ally, grants: [{keyword: Ganking}], active_zones: *zones, card_type: unit, duration: *turn}
+            else: []
+          - op: branch
+            condition: {kind: matches, entity: {kind: self}, filter: {kind: keyword, keyword: Hidden}}
+            then:
+              - op: emit_intent
+                intent: {kind: grant_keywords, targets: *ally, grants: [{keyword: Hidden}], active_zones: *zones, card_type: unit, duration: *turn}
+            else: []
+          - op: branch
+            condition: {kind: matches, entity: {kind: self}, filter: {kind: keyword, keyword: Mighty}}
+            then:
+              - op: emit_intent
+                intent: {kind: grant_keywords, targets: *ally, grants: [{keyword: Mighty}], active_zones: *zones, card_type: unit, duration: *turn}
+            else: []
+          - op: branch
+            condition: {kind: matches, entity: {kind: self}, filter: {kind: keyword, keyword: Quick-Draw}}
+            then:
+              - op: emit_intent
+                intent: {kind: grant_keywords, targets: *ally, grants: [{keyword: Quick-Draw}], active_zones: *zones, card_type: unit, duration: *turn}
+            else: []
+          - op: branch
+            condition: {kind: matches, entity: {kind: self}, filter: {kind: keyword, keyword: Tank}}
+            then:
+              - op: emit_intent
+                intent: {kind: grant_keywords, targets: *ally, grants: [{keyword: Tank}], active_zones: *zones, card_type: unit, duration: *turn}
+            else: []
+          - op: branch
+            condition: {kind: matches, entity: {kind: self}, filter: {kind: keyword, keyword: Temporary}}
+            then:
+              - op: emit_intent
+                intent: {kind: grant_keywords, targets: *ally, grants: [{keyword: Temporary}], active_zones: *zones, card_type: unit, duration: *turn}
+            else: []
+          - op: branch
+            condition: {kind: matches, entity: {kind: self}, filter: {kind: keyword, keyword: Unique}}
+            then:
+              - op: emit_intent
+                intent: {kind: grant_keywords, targets: *ally, grants: [{keyword: Unique}], active_zones: *zones, card_type: unit, duration: *turn}
+            else: []
+          - op: branch
+            condition: {kind: matches, entity: {kind: self}, filter: {kind: keyword, keyword: Vision}}
+            then:
+              - op: emit_intent
+                intent: {kind: grant_keywords, targets: *ally, grants: [{keyword: Vision}], active_zones: *zones, card_type: unit, duration: *turn}
+            else: []
+          - op: branch
+            condition: {kind: matches, entity: {kind: self}, filter: {kind: keyword, keyword: Weaponmaster}}
+            then:
+              - op: emit_intent
+                intent: {kind: grant_keywords, targets: *ally, grants: [{keyword: Weaponmaster}], active_zones: *zones, card_type: unit, duration: *turn}
+            else: []
+        else: []
