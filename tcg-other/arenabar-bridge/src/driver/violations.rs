@@ -2,7 +2,56 @@
 use super::{triggers::Evidence, *};
 use crate::CardMap;
 
-// CR 821.1.c.3、821.1.c.5。黄沙士兵的百炼不能免除先锋之眼的秩序费用。
+const WEAPONMASTER_HOSTS: &[&str] = &[
+    "riftbound:armed-assailant",
+    "riftbound:combat-chef",
+    "riftbound:jax-unrelenting",
+    "riftbound:lucian-merciless",
+    "riftbound:master-bingwen",
+    "riftbound:ornn-forge-god",
+    "riftbound:riven-shattered",
+    "riftbound:sand-soldier",
+    "riftbound:sentinel-adept",
+    "riftbound:veteran-poro",
+    "riftbound:yone-blademaster",
+];
+
+const DOMAIN_EQUIP_GEAR: &[&str] = &[
+    "riftbound:b-f-sword",
+    "riftbound:blade-of-the-ruined-king",
+    "riftbound:blighted-battleaxe",
+    "riftbound:boneshiver",
+    "riftbound:boots-of-swiftness",
+    "riftbound:brutalizer",
+    "riftbound:cloth-armor",
+    "riftbound:cull",
+    "riftbound:doran-s-blade",
+    "riftbound:doran-s-ring",
+    "riftbound:doran-s-shield",
+    "riftbound:experimental-hexplate",
+    "riftbound:eye-of-the-herald",
+    "riftbound:guardian-angel",
+    "riftbound:hand-hammer",
+    "riftbound:hexdrinker",
+    "riftbound:hunter-s-machete",
+    "riftbound:last-rites",
+    "riftbound:long-sword",
+    "riftbound:pendulum-blade",
+    "riftbound:recurve-bow",
+    "riftbound:sacred-shears",
+    "riftbound:serrated-dirk",
+    "riftbound:shady-spectacles",
+    "riftbound:skyfall-of-areion",
+    "riftbound:soul-sword",
+    "riftbound:sterak-s-gage",
+    "riftbound:svellsongur",
+    "riftbound:the-zero-drive",
+    "riftbound:trinity-force",
+    "riftbound:warmog-s-armor",
+    "riftbound:world-atlas",
+];
+
+// CR 821.1.c.3、821.1.c.5。百炼仅减免含 [A] 的装配费，不能免除特定领域符能。
 // 只接受本次清池后没有任何产符能、翻回或锁定符文的完整区间。
 pub(super) fn unpaid_attachment(
     session: &RiftboundSession<'_, TapeRng>,
@@ -10,8 +59,24 @@ pub(super) fn unpaid_attachment(
     r: &Value,
     t: &Value,
 ) -> Option<()> {
-    let [.., accept, select, first, last] = past else {
-        return None;
+    let (accept, select, first, last) = match past {
+        [.., accept, select, first, last]
+            if accept.kind() == "confirmOptional" && accept.i() + 1 == select.i() =>
+        {
+            (accept, select, first, last)
+        }
+        [.., accept, p1, p2, select, first, last]
+            if accept.kind() == "confirmOptional"
+                && p1.pass()
+                && p2.pass()
+                && p1.seat != p2.seat
+                && accept.i() + 1 == p1.i()
+                && p1.i() + 1 == p2.i()
+                && p2.i() + 1 == select.i() =>
+        {
+            (accept, select, first, last)
+        }
+        _ => return None,
     };
     if !last.pass()
         || !first.pass()
@@ -20,7 +85,6 @@ pub(super) fn unpaid_attachment(
         || accept.accepted != Some(true)
         || accept.seat != select.seat
         || first.seat == last.seat
-        || accept.i() + 1 != select.i()
         || select.i() + 1 != first.i()
         || first.i() + 1 != last.i()
     {
@@ -29,14 +93,18 @@ pub(super) fn unpaid_attachment(
     let [Some(gear)] = select.targets[..] else {
         return None;
     };
-    if !prompts::card_is(session, gear, "riftbound:eye-of-the-herald")
-        || !prompts::card_is(session, accept.card?, "riftbound:sand-soldier")
+    let host_entity = accept.card?;
+    if !DOMAIN_EQUIP_GEAR
+        .iter()
+        .any(|slug| prompts::card_is(session, gear, slug))
+        || !WEAPONMASTER_HOSTS
+            .iter()
+            .any(|slug| prompts::card_is(session, host_entity, slug))
     {
         return None;
     }
     let finish = Evidence::new(last, r, t)?;
     let attachment = finish.event("equipmentAttached")?;
-    let settled = finish.event("resolutionItemSettled")?;
     let choice = Evidence::new(select, r, t)?;
     let lock = choice.event("resolutionItemConfirmed")?;
     let confirm = Evidence::new(accept, r, t)?;
@@ -47,16 +115,41 @@ pub(super) fn unpaid_attachment(
         .before
         .iter()
         .rposition(|e| e["type"] == "runePoolReset")?;
+    let settled_ok = if lock["targetIds"] == json!([equipment]) {
+        finish.events.iter().any(|e| {
+            let s = &e["payload"];
+            e["type"] == "resolutionItemSettled"
+                && s["sourceCardId"] == host
+                && s["sourcePlayer"] == actor
+                && s["outcome"] == "resolved"
+                && s["chainId"] == lock["chainId"]
+                && s["itemId"] == lock["itemId"]
+        })
+    } else if lock["targetIds"] == json!([host]) {
+        finish.events.iter().any(|e| {
+            let s = &e["payload"];
+            e["type"] == "resolutionItemSettled"
+                && s["sourceCardId"] == equipment
+                && s["sourcePlayer"] == actor
+                && s["outcome"] == "resolved"
+                && s["chainId"] == lock["chainId"]
+                && s["itemId"] == lock["itemId"]
+        }) && finish.events.iter().any(|e| {
+            let s = &e["payload"];
+            e["type"] == "resolutionItemSettled"
+                && s["sourceCardId"] == host
+                && s["sourcePlayer"] == actor
+                && s["outcome"] == "resolved"
+                && s["chainId"] == lock["chainId"]
+        })
+    } else {
+        false
+    };
     (attachment["targetUnitId"] == host
         && attachment["playerId"] == actor
-        && settled["sourceCardId"] == host
-        && settled["sourcePlayer"] == actor
-        && settled["outcome"] == "resolved"
-        && lock["targetIds"] == json!([equipment])
         && lock["chainId"].is_string()
         && lock["itemId"].is_string()
-        && lock["chainId"] == settled["chainId"]
-        && lock["itemId"] == settled["itemId"]
+        && settled_ok
         && finish.before[start..]
             .iter()
             .chain(finish.events)
@@ -248,8 +341,93 @@ pub(super) fn classify(
             declined_shield(&ev)?;
             Some("RB-THEIRS-001")
         }
+        (SessionPhase::TriggerOrder, "confirmPromptChoice")
+            if detail["subject_card_id"] == "riftbound:jayce-hammer-in-hand" =>
+        {
+            let id = ev.command["payload"]["frameId"].as_str()?;
+            let at = ev.before.iter().rposition(|e| {
+                e["type"] == "pausedFramePushed" && e["payload"]["frame"]["frameId"] == id
+            })?;
+            let frame = &ev.before[at]["payload"]["frame"];
+            let data = &frame["data"];
+            let u = &data["resume"];
+            let source = u["sourceCardId"].as_str()?;
+            let actor = ev.command["issuedBy"].as_str()?;
+            let answer = ev.event("promptChoiceConfirmed")?;
+            let opt = ev.command["payload"]["selectedOptionId"].as_str()?;
+            (frame["promptKind"] == "promptChoice"
+                && data["choiceType"] == "options"
+                && data["playerId"] == actor
+                && data["cardInstanceId"] == source
+                && ev.command["payload"]["cardInstanceId"] == source
+                && matches!(opt, "assault2" | "spellShield2" | "ganking")
+                && answer["playerId"] == actor
+                && answer["cardInstanceId"] == source
+                && answer["selectedOptionId"] == opt
+                && cards.slug(cards.resolve(&u["sourceCard"])?.0)
+                    == "riftbound:jayce-hammer-in-hand"
+                && delayed_choice(&ev.before[..at], u, actor, source).is_some())
+            .then_some("RB-THEIRS-023")
+        }
+        (SessionPhase::Priority(PriorityPrompt::EquipmentCost { .. }), "chooseTargets")
+            if deferred_equipment_recycle(cards, offer, c, r, t) =>
+        {
+            Some("RB-THEIRS-024")
+        }
         _ => None,
     }
+}
+
+// CR 376、404.1.a、405.1、407.2–407.5。拾荒小能手宣告启动时必须立即支付回收 3 张墓地牌费用，不得延迟到反应后结算。
+pub(super) fn deferred_equipment_recycle(
+    cards: &CardMap,
+    offer: &Offer,
+    c: &Intent,
+    r: &Value,
+    t: &Value,
+) -> bool {
+    let check = || -> Option<()> {
+        if !matches!(
+            offer.phase,
+            SessionPhase::Priority(PriorityPrompt::EquipmentCost { .. })
+        ) || c.kind() != "chooseTargets"
+            || c.seat != offer.actor
+            || offer.kind(0x28b).is_none()
+        {
+            return None;
+        }
+        let ev = Evidence::new(c, r, t)?;
+        if ev
+            .events
+            .iter()
+            .any(|e| e["commandId"] != ev.command["commandId"])
+        {
+            return None;
+        }
+        let frame = ev.target_frame()?;
+        let u = &frame["resume"];
+        let actor = ev.command["issuedBy"].as_str()?;
+        let source = u["sourceCardId"].as_str()?;
+        let targets = ev.command["payload"]["targetIds"].as_array()?;
+        let paid = ev.event("costPaid")?;
+        let tapped = ev.event("cardTapped")?;
+        let confirmed = ev.event("resolutionItemConfirmed")?;
+        (targets.len() == 3
+            && cards.slug(cards.resolve(&u["sourceCard"])?.0) == "riftbound:garbage-grabber"
+            && u["sourcePlayer"] == actor
+            && paid["playerId"] == actor
+            && paid["cardInstanceId"] == source
+            && tapped["playerId"] == actor
+            && tapped["cardInstanceId"] == source
+            && confirmed["targetIds"].as_array()? == targets
+            && ev
+                .events
+                .iter()
+                .any(|e| opened(e, source, actor) && same(&e["payload"], confirmed))
+            && !ev.events.iter().any(|e| e["type"] == "cardsReclaimed"))
+        .then_some(())
+    };
+    check().is_some()
 }
 
 fn same(p: &Value, item: &Value) -> bool {

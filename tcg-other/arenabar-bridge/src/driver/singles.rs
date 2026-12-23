@@ -196,19 +196,37 @@ pub(super) fn conquest(
 }
 
 fn pending_conquest(events: &[Value]) -> bool {
-    let mut stream = events.iter();
-    let Some(end) = stream.find(|e| e["type"] == "resolutionItemSettled") else {
+    let Some(end_pos) = events
+        .iter()
+        .position(|e| e["type"] == "resolutionItemSettled")
+    else {
         return false;
     };
-    let Some(control) = stream.find(|e| e["type"] == "battlefieldControlEstablished") else {
+    let Some(control_offset) = events[end_pos + 1..]
+        .iter()
+        .position(|e| e["type"] == "battlefieldControlEstablished")
+    else {
         return false;
     };
-    let Some(conquer) = stream.find(|e| e["type"] == "battlefieldConquered") else {
+    let control_pos = end_pos + 1 + control_offset;
+    let Some(conquer_offset) = events[control_pos + 1..]
+        .iter()
+        .position(|e| e["type"] == "battlefieldConquered")
+    else {
         return false;
     };
-    let Some(grant) = stream.find(|e| e["type"] == "scoreGranted") else {
+    let conquer_pos = control_pos + 1 + conquer_offset;
+    let Some(grant_offset) = events[conquer_pos + 1..]
+        .iter()
+        .position(|e| e["type"] == "scoreGranted")
+    else {
         return false;
     };
+    let grant_pos = conquer_pos + 1 + grant_offset;
+    let end = &events[end_pos];
+    let control = &events[control_pos];
+    let conquer = &events[conquer_pos];
+    let grant = &events[grant_pos];
     let field = &grant["payload"]["battlefieldId"];
     let who = &grant["payload"]["playerId"];
     field.is_string()
@@ -225,12 +243,12 @@ fn pending_conquest(events: &[Value]) -> bool {
             .filter(|e| e["type"] == "scoreGranted")
             .count()
             == 1
-        && !events.iter().any(|e| {
-            matches!(
-                e["type"].as_str(),
-                Some("combatSettled" | "costPaid" | "resolutionItemConfirmed")
-            )
-        })
+        && !events[..=grant_pos]
+            .iter()
+            .any(|e| e["type"] == "resolutionItemConfirmed")
+        && !events
+            .iter()
+            .any(|e| matches!(e["type"].as_str(), Some("combatSettled" | "costPaid")))
 }
 
 fn single_conquest(diff: &Value, actor: usize) -> bool {

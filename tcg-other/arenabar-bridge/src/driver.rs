@@ -32,6 +32,7 @@ mod w3_states;
 mod w4_cards;
 mod w4_states;
 mod w5_states;
+mod w6_states;
 mod wave3;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -224,7 +225,11 @@ impl Offer {
     }
     fn forced(&self) -> Option<SessionInput> {
         match (self.schema, self.options.len()) {
-            (ChoiceSchema::Option, 1) => Some(SessionInput::Option(0)),
+            (ChoiceSchema::Option, 1)
+                if !matches!(self.options[0].kind, 0x101 | 0x2d0 | 0x2d8 | 0x27c) =>
+            {
+                Some(SessionInput::Option(0))
+            }
             (ChoiceSchema::Set { min, max }, n) if min == max && n == min as usize => {
                 Some(SessionInput::Set((0..min).collect()))
             }
@@ -397,6 +402,10 @@ pub fn inspect_replay(
                     verify_projection(pack, sha, replay, stop, Projection::PriorWaveFive)
                         .map(|v| (v, Projection::PriorWaveFive))
                 })
+                .or_else(|_| {
+                    verify_projection(pack, sha, replay, stop, Projection::PriorWaveSix)
+                        .map(|v| (v, Projection::PriorWaveSix))
+                })
                 .map_err(|_| err)
         })
 }
@@ -562,6 +571,8 @@ struct Cursor {
     tapped: usize,
     recycled: usize,
     route: bool,
+    pending_gains: Vec<u16>,
+    pending_seat: u8,
 }
 impl Cursor {
     fn predict(&mut self, offer: &Offer, c: &Intent) -> Option<SessionInput> {
@@ -605,6 +616,22 @@ impl Cursor {
             pos: self.pos + 1,
             ..Self::default()
         }
+    }
+    fn next_with_gains(&mut self, cmd: &Intent) {
+        let pending_gains = cmd
+            .gains
+            .get(self.gained..)
+            .unwrap_or_default()
+            .iter()
+            .flatten()
+            .copied()
+            .collect();
+        *self = Self {
+            pos: self.pos + 1,
+            pending_gains,
+            pending_seat: cmd.seat,
+            ..Self::default()
+        };
     }
     fn choose(
         &mut self,
@@ -689,12 +716,33 @@ impl Cursor {
                 if kind == "moveUnit" {
                     self.route = true
                 } else {
-                    self.next()
+                    self.next_with_gains(cmd)
                 }
                 return selected;
             }
             // 仅关闭源端折叠掉的优先权窗口。主行动永不自动结束。
             return (!offer.main).then(|| offer.kind(0x204)).flatten();
+        }
+        if !self.pending_gains.is_empty() {
+            if offer.actor == self.pending_seat
+                && offer
+                    .options
+                    .iter()
+                    .any(|c| matches!(c.kind, 0x223 | 0x261 | 0x260))
+                && let Some(&id) = self.pending_gains.first()
+                && let Some(choice) =
+                    offer.pick(|c| matches!(c.kind, 0x260 | 0x208 | 0x267) && c.subject == Some(id))
+            {
+                self.pending_gains.remove(0);
+                return Some(choice);
+            }
+            if !offer
+                .options
+                .iter()
+                .any(|c| matches!(c.kind, 0x223 | 0x261))
+            {
+                self.pending_gains.clear();
+            }
         }
         if let Some(choice) = offer.kind(0x223).or_else(|| offer.kind(0x261)) {
             return Some(choice);
@@ -746,7 +794,7 @@ impl Cursor {
                 _ => None,
             };
             if picked.is_some() {
-                self.next();
+                self.next_with_gains(cmd);
                 return picked;
             }
         }
@@ -1037,6 +1085,10 @@ pub fn run(
                 && w5_states::ready_conquer_omitted(&session, req, o, c, r, t)
             {
                 Some("RB-THEIRS-022")
+            } else if let (Some(req), Some(o)) = (q, offer.as_ref())
+                && w6_states::green_father_brush_omitted(&session, req, o, c, r, t)
+            {
+                Some("RB-THEIRS-025")
             } else if w4_states::empty_move(&session, c, r, t) {
                 Some("RB-THEIRS-012")
             } else if w3_states::retained_focus(c, r, t) {
@@ -1060,6 +1112,7 @@ pub fn run(
                     "RB-THEIRS-020" => "death trigger delayed until sibling settled",
                     "RB-THEIRS-021" => "non-turn player killed first",
                     "RB-THEIRS-022" => "ready conquer trigger omitted",
+                    "RB-THEIRS-025" => "green-father brush trigger omitted",
                     _ => "paid before selecting ability target",
                 }
                 .into();
@@ -1154,14 +1207,23 @@ pub fn run(
             cursor.next();
             continue;
         }
+        if let Some(c) = cmd
+            && diff.is_none()
+            && w6_states::zero_damage_assigned(q, c, r, t)
+            && state.diff(c.i(), &session).is_none()
+        {
+            folded_commands.push(c.source.clone());
+            cursor.next();
+            continue;
+        }
         // 仅折叠源端有明确拒绝凭据的无效果子窗口，或已经在内核基地落地的衍生物。
         if let Some(c) = cmd
             && ((c.declined_no_effect
                 && diff.is_none()
                 && offer.as_ref().is_some_and(|o| {
-                    o.actor == c.seat
-                        && (o.main
-                            || matches!(
+                    (o.main && o.actor == c.seat)
+                        || (!o.main
+                            && matches!(
                                 o.phase,
                                 SessionPhase::Priority(PriorityPrompt::Choice { .. })
                             ))
@@ -1242,7 +1304,17 @@ pub fn run(
                 }
                 continue;
             }
-            if singles::folded(&session, o, prev, c, r, t)
+            if (singles::folded(&session, o, prev, c, r, t)
+                || ((o.main
+                    || matches!(
+                        session.duel().turn().priority().window(),
+                        Window::ShowdownFocus(_) | Window::SpellPriority(_)
+                    ))
+                    && matches!(
+                        o.phase,
+                        SessionPhase::Priority(PriorityPrompt::Choice { .. })
+                    )
+                    && reveal::empty_choice(&session, prev, c, r, t).is_some()))
                 && diff
                     .as_ref()
                     .is_none_or(|d| singles::conquest(prev, c, r, t, d))
@@ -1355,6 +1427,9 @@ pub fn run(
         if let Some(c) = cmd
             && c.pass()
             && (main || q.is_none() || offer.as_ref().is_some_and(|o| o.kind(0x204).is_none()))
+            && offer
+                .as_ref()
+                .is_none_or(|o| !o.options.iter().any(|x| matches!(x.kind, 0x223 | 0x261)))
             && state.diff(c.i(), &session).is_none()
         {
             cursor.next();
@@ -1461,7 +1536,21 @@ pub fn run(
                     }
                 })
         } else if matches!(q.phase, SessionPhase::Combat) {
-            let c = if auto_combat { prev } else { cmd.unwrap() };
+            let c = if auto_combat {
+                if prev.assigned[offer.actor as usize].is_empty()
+                    && prev.kind() == "assignDamage"
+                    && prev.seat != offer.actor
+                    && cursor.pos >= 2
+                    && !steps[cursor.pos - 2].assigned[offer.actor as usize].is_empty()
+                {
+                    order_source = Some(cursor.pos - 2);
+                    &steps[cursor.pos - 2]
+                } else {
+                    prev
+                }
+            } else {
+                cmd.unwrap()
+            };
             let result = combat.choose(offer, c);
             if auto_combat
                 && let (Some(answer), Some(next)) = (&result, cmd)
@@ -1516,6 +1605,29 @@ pub fn run(
                     cursor.next();
                 }
             })
+        } else if let Some((choice, consumed)) =
+            w6_states::spell_modal(&session, q, offer, steps, from, r, t)
+        {
+            if consumed == 2 {
+                folded_commands.push(steps[from + 1].source.clone());
+                cursor.next();
+            }
+            cursor.next();
+            Some(choice)
+        } else if let Some(c) = cmd
+            && let Some(choice) = w6_states::combat_death_order(offer, c, r, t)
+        {
+            cursor.next();
+            Some(choice)
+        } else if let Some(choice) = w6_states::optional_zone_move(&session, offer, prev, cmd, r, t)
+        {
+            order_source = Some(from - 1);
+            Some(choice)
+        } else if let Some(choice) =
+            w6_states::zero_target_optional_trigger(&session, q, offer, cmd)
+        {
+            order_source = Some(from - 1);
+            Some(choice)
         } else if let Some((choice, offset, consumed)) =
             w4_states::void_assault(&session, offer, steps, from, r, t)
         {
@@ -1642,6 +1754,10 @@ pub fn run(
                 .is_some_and(|entity| entity.entity.0 == id)
         {
             None
+        } else if let Some(c) = cmd
+            && violations::deferred_equipment_recycle(&assets.cards, offer, c, r, t)
+        {
+            None
         } else if matches!(q.phase, SessionPhase::TriggerOrder)
             && !order.pending()
             && diff.is_none()
@@ -1670,13 +1786,27 @@ pub fn run(
             && c.kind() == "chooseTargets"
         {
             triggers::placement::unavailable(&session, q, offer, prev, c, r, t)
-        } else if matches!(q.phase, SessionPhase::TriggerOrder) {
-            order
-                .choose(&session, offer, &mut cursor, steps, r, t)
-                .map(|(choice, i)| {
-                    order_source = Some(i);
-                    choice
-                })
+        } else if matches!(q.phase, SessionPhase::TriggerOrder)
+            && let Some((choice, i)) =
+                order.choose(&session, &assets.cards, offer, &mut cursor, steps, (r, t))
+        {
+            order_source = Some(i);
+            Some(choice)
+        } else if matches!(q.phase, SessionPhase::TriggerOrder)
+            && !order.pending()
+            && diff.is_none()
+            && cmd.is_some()
+            && let Some((choice, src_idx)) = w6_states::implicit_chain_trigger_order(
+                &session,
+                &assets.cards,
+                offer,
+                steps,
+                from,
+                (r, t),
+            )
+        {
+            order_source = Some(src_idx);
+            Some(choice)
         } else if dragon.handles(&session, offer, steps.get(from)) {
             dragon
                 .choose(offer, steps, &mut cursor, r, t)
@@ -1744,7 +1874,7 @@ pub fn run(
         } else if auto_combat
             || cursor.pos == from
                 && !main
-                && matches!(input,SessionInput::Option(n) if matches!(offer.options[n as usize].kind,0x204|0x223|0x261))
+                && matches!(input,SessionInput::Option(n) if matches!(offer.options[n as usize].kind,0x204|0x223|0x261|0x260))
         {
             prev
         } else {

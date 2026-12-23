@@ -18,7 +18,6 @@ pub(in crate::driver) fn folded(
     };
     if !matches!(offer.phase, SessionPhase::Priority(PriorityPrompt::TriggerTarget(p)) if p.stage == TriggerTargetStage::Target)
         || offer.schema != ChoiceSchema::Option
-        || offer.kind(0x271).is_none()
         || !offer
             .options
             .iter()

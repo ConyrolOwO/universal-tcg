@@ -110,7 +110,6 @@ pub(super) fn activation_slot(
     if c.kind() != "activateAbility" || c.card.is_none() || offer.actor != c.seat {
         return None;
     }
-    let next = next?;
     let matching = offer
         .options
         .iter()
@@ -119,10 +118,39 @@ pub(super) fn activation_slot(
     if matching < 2 {
         return None;
     }
-    let (_, _, energy, power) = verify_active_ability_receipt(c, next, r, t)?;
+    let (ability_idx, energy, power) = if let Some(next) = next
+        && let Some((ability_ref, _, e, p)) = verify_active_ability_receipt(c, next, r, t)
+    {
+        (ability_ref["abilityIndex"].as_u64(), e, p)
+    } else {
+        let decl = Evidence::new(c, r, t)?;
+        let actor = decl.command["issuedBy"].as_str()?;
+        let ability_ref = &decl.command["payload"]["abilityRef"];
+        let source = ability_ref["cardInstanceId"].as_str()?;
+        let activation = decl.event("abilityActivationDeclared")?;
+        if activation["by"] != actor || activation["abilityRef"] != *ability_ref {
+            return None;
+        }
+        let next_ev;
+        let cost = if let Some(paid) = decl.event("costPaid") {
+            paid
+        } else {
+            let next = next?;
+            if next.kind() != "chooseTargets" || next.seat != c.seat || next.frame_card != c.card {
+                return None;
+            }
+            next_ev = Evidence::new(next, r, t)?;
+            next_ev.event("costPaid")?
+        };
+        if cost["playerId"] != actor || cost["cardInstanceId"] != source {
+            return None;
+        }
+        let (e, p) = paid_amounts(cost)?;
+        (ability_ref["abilityIndex"].as_u64(), e, p)
+    };
     let view = session.observe(q.actor)?;
     let cands = view.candidates()?;
-    let mut slots = offer
+    let priced: Vec<u16> = offer
         .options
         .iter()
         .zip(cands.iter())
@@ -130,9 +158,22 @@ pub(super) fn activation_slot(
         .filter_map(|(opt, raw)| {
             let price = view.priority_cost(raw.cost_ref)?;
             (price.energy == energy && price.power == power).then_some(opt.aux)
-        });
-    let slot = slots.next()?;
-    slots.next().is_none().then_some(slot)
+        })
+        .collect();
+    if let [only] = priced.as_slice() {
+        return Some(*only);
+    }
+    let idx = usize::try_from(ability_idx?).ok()?;
+    let mut all_slots: Vec<u16> = offer
+        .options
+        .iter()
+        .filter(|opt| opt.kind == 0x208 && opt.subject == c.card)
+        .map(|opt| opt.aux)
+        .collect();
+    all_slots.sort_unstable();
+    all_slots.dedup();
+    let chosen = *all_slots.get(idx)?;
+    priced.contains(&chosen).then_some(chosen)
 }
 
 /// Match `SessionPhase::Priority(PriorityPrompt::EmpowerCost)` (`0x28a`) against

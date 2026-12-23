@@ -922,6 +922,7 @@ pub struct DuelRules<'p> {
     prior_merge_replay: bool,
     prior_wave_four_replay: bool,
     prior_wave_five_replay: bool,
+    prior_wave_six_replay: bool,
     pack_sha256: [u8; 32],
     zones: Zones,
     events: std::collections::BTreeMap<&'p str, EventKind>,
@@ -1067,6 +1068,7 @@ impl<'p> DuelRules<'p> {
             prior_merge_replay: false,
             prior_wave_four_replay: false,
             prior_wave_five_replay: false,
+            prior_wave_six_replay: false,
             pack_sha256: pack.header.content_sha256,
             zones,
             events,
@@ -4128,8 +4130,10 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         match payload {
             Item::Token(token) => self.resolve_fixed_token_entry(id, token),
             Item::Activation(mut activation) => {
+                let standard_profile = self.is_standard_activation_slot(activation.slot);
                 if !self.retain_orientation_targets(&mut activation)?
-                    || !activation.declared.is_empty()
+                    || (!standard_profile
+                        && !activation.declared.is_empty()
                         && (self.entity_zone(activation.paid.source).is_none_or(|zone| {
                             !self.is_board_zone(zone)
                                 && self.zones().owned(activation.paid.actor, SeatZone::Legend)
@@ -4145,7 +4149,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                                                 .owned(activation.paid.actor, SeatZone::Champion)
                                                 == Some(zone)))
                             })
-                        }) || !self.valid_declared_mover(&activation)?)
+                        }) || !self.valid_declared_mover(&activation)?))
                 {
                     self.turn.priority_mut().begin_resolution(id)?;
                     return self.finish_spell(id);

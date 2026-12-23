@@ -29,7 +29,7 @@ fn receipt(ev: &Evidence<'_>, prior: &Evidence<'_>) -> Option<()> {
         && u["sourceCard"]["id"] == source
         && u["sourceAbilityRef"]["cardInstanceId"] == source
         && item["itemId"].is_string()
-        && item["itemKind"] == "spell"
+        && matches!(item["itemKind"].as_str(), Some("spell" | "skill"))
         && item["chainId"].is_string()
         && same_item(resolving)
         && end["sourceCardId"] == source
@@ -92,15 +92,7 @@ pub(super) fn empty_choice(
     }
     let display = prev.reveal.as_ref()?;
     let duel = session.duel();
-    let pack = duel.pack();
-    let source = duel.world().entity(tcg_core::EntityId(c.frame_card?))?;
-    if !matches!(
-        pack.strings[pack.cards[source.definition.0 as usize].card_id.to_native() as usize]
-            .as_str(),
-        "riftbound:decree-of-strength" | "riftbound:sabotage"
-    ) {
-        return None;
-    }
+    let _source = duel.world().entity(tcg_core::EntityId(c.frame_card?))?;
     receipt(&Evidence::new(c, r, t)?, &Evidence::new(prev, r, t)?)?;
     let actor = SeatId::new(c.seat)?;
     let other = SeatId::new(c.seat ^ 1)?;

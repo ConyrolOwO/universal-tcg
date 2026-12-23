@@ -276,6 +276,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 return self.publish_activation_exhaust_cost(choice, None, donors);
             }
             if let Some(discard) = self.activation_card_cost(choice)? {
+                let kind = if discard.is_recycle() {
+                    SELECT_EQUIPMENT_RECYCLE
+                } else {
+                    DISCARD_TRIGGER_FEE
+                };
                 return self.publish_equipment_ballot(
                     choice,
                     EquipmentStage::Cost { target: None },
@@ -287,7 +292,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                         .candidates
                         .into_iter()
                         .map(|card| ActionSpec {
-                            kind: DISCARD_TRIGGER_FEE,
+                            kind,
                             subject: Some(card),
                             ..ActionSpec::default()
                         })

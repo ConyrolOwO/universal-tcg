@@ -30,7 +30,13 @@ effects:
             - {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
     body:
       - op: branch
-        condition: {kind: compare, comparison: {kind: greater}, left: {kind: counter, entity: {kind: self}, counter: buff}, right: {kind: constant, value: 0}}
+        condition:
+          kind: all
+          conditions:
+            - kind: matches
+              entity: {kind: self}
+              filter: {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+            - {kind: compare, comparison: {kind: greater}, left: {kind: counter, entity: {kind: self}, counter: buff}, right: {kind: constant, value: 0}}
         else: []
         then:
           - op: emit_intent
@@ -60,7 +66,13 @@ effects:
     usage_limit: {kind: per_incarnation, count: 1, reset: {kind: per_turn}}
     body:
       - op: branch
-        condition: {kind: compare, comparison: {kind: greater}, left: {kind: counter, entity: {kind: self}, counter: buff}, right: {kind: constant, value: 0}}
+        condition:
+          kind: all
+          conditions:
+            - kind: matches
+              entity: {kind: self}
+              filter: {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+            - {kind: compare, comparison: {kind: greater}, left: {kind: counter, entity: {kind: self}, counter: buff}, right: {kind: constant, value: 0}}
         else: []
         then:
           - op: emit_intent

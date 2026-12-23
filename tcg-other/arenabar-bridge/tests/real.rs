@@ -22,6 +22,23 @@ mod wave3;
 mod wave4;
 #[path = "real/wave5.rs"]
 mod wave5;
+#[path = "real/wave6.rs"]
+mod wave6;
+
+#[test]
+fn wave_six_real_regressions() -> Result<()> {
+    if env::var_os("ARENABAR_WAVE6").as_deref() != Some(std::ffi::OsStr::new("1")) {
+        return Ok(());
+    }
+    let parent = env::temp_dir().canonicalize()?;
+    let nonce = SystemTime::now().duration_since(UNIX_EPOCH)?.as_nanos();
+    let root = parent.join(format!("arenabar-wave6-{}-{nonce}", process::id()));
+    fs::create_dir(&root)?;
+    let result = wave6::check(&root);
+    ensure!(root.canonicalize()? == root && root.parent() == Some(parent.as_path()));
+    fs::remove_dir_all(root)?;
+    result
+}
 
 #[test]
 fn wave_five_real_regressions() -> Result<()> {
@@ -382,8 +399,6 @@ fn check_wave(root: &Path) -> Result<()> {
         ("M06792", 43),
         ("M08710", 49),
         ("M09735", 40),
-        ("M03330", 24),
-        ("M00757", 36),
         ("M02188", 39),
         ("M15562", 18),
         ("M05632", 10),
@@ -447,6 +462,8 @@ fn check_wave(root: &Path) -> Result<()> {
         // 旧批次仍按原摘要 inspect。重新导入时，漏付、定案前响应与提前横置都要拒绝。
         ("M13860", 17, "unpaid equipment attachment"),
         ("M12553", 16, "unpaid equipment attachment"),
+        ("M03330", 14, "unpaid equipment attachment"),
+        ("M00757", 16, "unpaid equipment attachment"),
         ("M02111", 54, "tag selection after reaction"),
         ("M14062", 124, "confirmOptional / TriggerFee"),
         ("M10382", 18, "deflect paid before echo"),
