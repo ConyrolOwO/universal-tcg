@@ -153,6 +153,8 @@ mod rb_ours_wave4_states_tests;
 mod rb_ours_wave4_tests;
 #[path = "rb_ours_wave5_tests.rs"]
 mod rb_ours_wave5_tests;
+#[path = "rb_ours_wave6_tests.rs"]
+mod rb_ours_wave6_tests;
 #[path = "rule_receipt_tests.rs"]
 mod rule_receipt_tests;
 #[path = "spell_modal_tests.rs"]

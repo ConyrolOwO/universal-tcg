@@ -156,7 +156,9 @@ impl Profile<'_> {
     }
 
     fn timing(&self) -> Timing {
-        if self.body == BodyProfile::ReactiveDraw {
+        if self.body == BodyProfile::ReactiveDraw
+            || matches!(self.spec.timing, TimingRef::Named(timing) if timing.name == "reaction")
+        {
             return Timing::Reaction;
         }
         if matches!(self.spec.timing, TimingRef::Named(timing) if timing.name == "action") {
@@ -229,6 +231,10 @@ pub(super) enum WeaponmasterOffers {
 }
 
 impl ActivationCardCost {
+    pub(super) const fn is_recycle(&self) -> bool {
+        self.action == RECYCLE_TRASH
+    }
+
     fn payment(&self, selected: &[EntityRef]) -> Result<Payment> {
         let objects: Vec<_> = self
             .candidates
@@ -332,7 +338,9 @@ enum BodyProfile {
     RelocateOther,
     RelocateToDonor,
     RestrictTarget,
-    Granted { targeted: bool },
+    Granted {
+        targeted: bool,
+    },
     DestroySelf,
     EmpowerSelf,
     StrengthenSelf,
@@ -362,6 +370,10 @@ enum BodyProfile {
     RelocateSelfToField,
     DamageTarget,
     GrantSelfKeywords,
+    Standard {
+        targeted: bool,
+        consumes_source: bool,
+    },
 }
 
 impl BodyProfile {
@@ -369,6 +381,7 @@ impl BodyProfile {
         matches!(
             self,
             Self::Granted { targeted: true }
+                | Self::Standard { targeted: true, .. }
                 | Self::DestroyAndInspect
                 | Self::ExchangePositions
                 | Self::RelocateFromLegend
@@ -411,6 +424,7 @@ impl BodyProfile {
                 | Self::ReturnObject
                 | Self::RestrictTarget
                 | Self::Granted { targeted: true }
+                | Self::Standard { targeted: true, .. }
                 | Self::GrantKeywords
                 | Self::OrientTarget
                 | Self::OrientGroup
@@ -976,6 +990,124 @@ fn exhaust_donor_filter(spec: &ActivationSpecRef<'_>) -> Option<u32> {
     donors.next().is_none().then_some(donor)
 }
 
+fn allowed_card_type(body: BodyProfile, gear_source: bool, legend_source: bool) -> bool {
+    if (body.is_legend_action() || body == BodyProfile::ReactiveDraw) && !legend_source {
+        return false;
+    }
+    gear_source
+        || body.is_legend_action()
+        || matches!(
+            body,
+            BodyProfile::EmpowerSelf
+                | BodyProfile::StrengthenSelf
+                | BodyProfile::DisempowerTarget
+                | BodyProfile::UnitDiscount
+                | BodyProfile::ReactiveDraw
+                | BodyProfile::RelocateSelf
+                | BodyProfile::RelocateOther
+                | BodyProfile::ExchangePositions
+                | BodyProfile::RelocateFromLegend
+                | BodyProfile::ExperienceTarget
+                | BodyProfile::RestrictTarget
+                | BodyProfile::BanishReplaySelf
+                | BodyProfile::BattlefieldGear
+                | BodyProfile::PlayUnitTokens
+                | BodyProfile::OrientTarget
+                | BodyProfile::OrientSelf
+                | BodyProfile::OrientGroup
+                | BodyProfile::ReturnObject
+                | BodyProfile::RelocateSelfToField
+                | BodyProfile::DamageTarget
+                | BodyProfile::GrantSelfKeywords
+        )
+}
+
+fn standard_profile(spec: &ActivationSpecRef<'_>, legend_source: bool) -> Option<BodyProfile> {
+    if spec.body.is_empty()
+        || spec.active_zones.is_empty()
+        || !spec.active_zones.iter().all(|zone| {
+            matches!(zone.name, "base" | "battlefield" | "legend")
+                && ((zone.name == "legend") == legend_source)
+        })
+        || !match spec.timing {
+            TimingRef::Inherit => true,
+            TimingRef::Named(timing) => {
+                matches!(timing.name, "own_main_priority" | "action" | "reaction")
+            }
+            _ => false,
+        }
+        || !spec.usage_limit.is_none_or(|limit| {
+            matches!(
+                limit.scope,
+                UsageScope::PerIncarnation | UsageScope::PerEntityPerPlayer
+            ) && limit.reset == UsageReset::PerTurn
+        })
+    {
+        return None;
+    }
+    let targeted = match spec.targets.as_slice() {
+        [] => false,
+        [target]
+            if target.count == [1, 1]
+                && target.group_constraint.is_none()
+                && target.stat_budget.is_none()
+                && target.distinct_zones.is_none()
+                && target.count_at_most_stat.is_none() =>
+        {
+            true
+        }
+        _ => return None,
+    };
+    let [stage] = spec.cost.stages.as_slice() else {
+        return None;
+    };
+    let mut consumes_source = false;
+    let mut card_costs = 0usize;
+    for payment in &stage.payments {
+        match payment {
+            PaymentRef::Resource { .. } | PaymentRef::AnyResource { .. } => {}
+            PaymentRef::Object {
+                action: ObjectCostActionRef::Exhaust,
+                count: [1, 1],
+                bind: None,
+                ..
+            } => {}
+            PaymentRef::Object {
+                action: ObjectCostActionRef::RemoveCounter { counter, .. },
+                candidates,
+                count: [1, 1],
+                bind: None,
+            } if matches!(counter.name, "buff" | "empowered")
+                && self_filter(spec.program(), candidates.index) == Some(true) => {}
+            PaymentRef::Object {
+                action: ObjectCostActionRef::Destroy,
+                candidates,
+                count: [1, 1],
+                bind: None,
+            } => match self_filter(spec.program(), candidates.index) {
+                Some(true) if spec.allow_consumed_source && !consumes_source => {
+                    consumes_source = true;
+                }
+                Some(false) => card_costs += 1,
+                _ => return None,
+            },
+            PaymentRef::Object {
+                action: ObjectCostActionRef::Discard | ObjectCostActionRef::Recycle { .. },
+                count: [minimum, maximum],
+                bind: None,
+                ..
+            } if minimum == maximum && *minimum > 0 => {
+                card_costs += 1;
+            }
+            _ => return None,
+        }
+    }
+    (card_costs <= 1 && (!consumes_source || card_costs == 0)).then_some(BodyProfile::Standard {
+        targeted,
+        consumes_source,
+    })
+}
+
 fn target_priced(profile: &Profile<'_>) -> bool {
     profile.body == BodyProfile::Equip
         && profile.spec.cost.stages[0].payments.iter().any(|payment| {
@@ -1078,59 +1210,38 @@ impl<'p> GearActivations<'p> {
                     }
                     continue;
                 }
-                let Some(body) = body_profile(pack, &spec) else {
-                    continue;
-                };
-                if !signature(&spec, body) {
-                    continue;
-                }
                 let legend_source = crate::has_type(card, legend);
+                let gear_source = crate::has_type(card, gear);
                 if spec
                     .active_zones
                     .iter()
                     .any(|zone| (zone.name == "legend") != legend_source)
-                    || ((body.is_legend_action() || body == BodyProfile::ReactiveDraw)
-                        && !legend_source)
-                    || (!crate::has_type(card, gear)
-                        && !matches!(
-                            body,
-                            BodyProfile::EmpowerSelf
-                                | BodyProfile::StrengthenSelf
-                                | BodyProfile::DisempowerTarget
-                                | BodyProfile::UnitDiscount
-                                | BodyProfile::ReactiveDraw
-                                | BodyProfile::RelocateSelf
-                                | BodyProfile::RelocateOther
-                                | BodyProfile::ExchangePositions
-                                | BodyProfile::RelocateFromLegend
-                                | BodyProfile::ExperienceTarget
-                                | BodyProfile::RestrictTarget
-                                | BodyProfile::BanishReplaySelf
-                                | BodyProfile::BattlefieldGear
-                                | BodyProfile::PlayUnitTokens
-                                | BodyProfile::OrientTarget
-                                | BodyProfile::OrientSelf
-                                | BodyProfile::OrientGroup
-                                | BodyProfile::ReturnObject
-                                | BodyProfile::RelocateSelfToField
-                                | BodyProfile::DamageTarget
-                                | BodyProfile::GrantSelfKeywords
-                        )
-                        && !body.is_legend_action())
                 {
                     continue;
                 }
+                let body = body_profile(pack, &spec)
+                    .filter(|&body| {
+                        signature(&spec, body)
+                            && allowed_card_type(body, gear_source, legend_source)
+                    })
+                    .or_else(|| standard_profile(&spec, legend_source));
+                let Some(body) = body else {
+                    continue;
+                };
                 let aura = if matches!(body, BodyProfile::EmpowerSelf | BodyProfile::Equip) {
                     read_might_aura(pack, definition, slots.clone())?
                 } else {
                     None
                 };
+                let donor_filter =
+                    if body.has_exhaust_donor() || matches!(body, BodyProfile::Standard { .. }) {
+                        exhaust_donor_filter(&spec)
+                    } else {
+                        None
+                    };
                 profiles.push(Profile {
                     providers: Vec::new(),
-                    donor_filter: body
-                        .has_exhaust_donor()
-                        .then(|| exhaust_donor_filter(&spec))
-                        .flatten(),
+                    donor_filter,
                     spec,
                     slot: u16::try_from(slot)?,
                     aura,
@@ -1337,6 +1448,19 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 if self.rules.prior_wave_four_replay
                     && profile.body == BodyProfile::EmpowerSelf
                     && profile.spec.allow_consumed_source
+                {
+                    continue;
+                }
+                if (self.rules.prior_wave_six_replay
+                    || matches!(
+                        self.rules.pack_sha256,
+                        super::archived_packs::TOURNAMENT
+                            | super::archived_packs::BATCH10
+                            | super::archived_packs::WAVE_ONE
+                            | super::archived_packs::WAVE_TWO
+                            | super::archived_packs::MERGED_952
+                    ))
+                    && matches!(profile.body, BodyProfile::Standard { .. })
                 {
                     continue;
                 }
@@ -1626,7 +1750,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     } else if resource.name == "experience"
                         && matches!(
                             profile.body,
-                            BodyProfile::Equip | BodyProfile::ExperienceTarget
+                            BodyProfile::Equip
+                                | BodyProfile::ExperienceTarget
+                                | BodyProfile::Standard { .. }
                         )
                         && experience.is_none()
                     {
@@ -1751,7 +1877,15 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     candidates,
                     count: [1, 1],
                     bind: None,
-                } if profile.body == BodyProfile::ConsumeSource => {
+                } if matches!(
+                    profile.body,
+                    BodyProfile::ConsumeSource
+                        | BodyProfile::Standard {
+                            consumes_source: true,
+                            ..
+                        }
+                ) =>
+                {
                     if !eval
                         .filter(candidates.index, source)
                         .map_err(VmError::from)?
@@ -1777,8 +1911,15 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     action: ObjectCostActionRef::Destroy,
                     candidates,
                     ..
-                } if matches!(profile.body, BodyProfile::Equip | BodyProfile::EmpowerSelf)
-                    && card_cost.is_none() =>
+                } if matches!(
+                    profile.body,
+                    BodyProfile::Equip
+                        | BodyProfile::EmpowerSelf
+                        | BodyProfile::Standard {
+                            consumes_source: false,
+                            ..
+                        }
+                ) && card_cost.is_none() =>
                 {
                     let filter = candidates.index;
                     let mut candidates = Vec::new();
@@ -1815,6 +1956,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                                     | BodyProfile::EmpowerSelf
                                     | BodyProfile::PlayUnitTokens
                                     | BodyProfile::RegisterTurnReplacement
+                                    | BodyProfile::Standard { .. }
                             ) =>
                         {
                             (
@@ -2121,6 +2263,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 | BodyProfile::EmpowerSelf
                 | BodyProfile::PlayUnitTokens
                 | BodyProfile::RegisterTurnReplacement
+                | BodyProfile::Standard { .. }
         ) {
             return Ok(None);
         }
@@ -2266,6 +2409,14 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         Ok(paired)
     }
 
+    pub(super) fn is_standard_activation_slot(&self, slot: u16) -> bool {
+        self.rules
+            .gear_activations
+            .profiles
+            .iter()
+            .any(|p| p.slot == slot && matches!(p.body, BodyProfile::Standard { .. }))
+    }
+
     // CR 359.3.e.7–8. Keep each surviving target of the orientation instruction.
     // An object that left play and re-entered has a different incarnation.
     pub(super) fn retain_orientation_targets(
@@ -2276,7 +2427,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             profile.slot == activation.slot
                 && matches!(
                     profile.body,
-                    BodyProfile::OrientGroup | BodyProfile::ExperienceTarget
+                    BodyProfile::OrientGroup
+                        | BodyProfile::ExperienceTarget
+                        | BodyProfile::Standard { targeted: true, .. }
                 )
         }) else {
             return Ok(true);
@@ -2295,19 +2448,19 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         };
         let mut valid = Vec::new();
         for &object in &activation.declared {
-            if self
-                .entity_zone(object)
-                .is_some_and(|zone| self.is_board_zone(zone))
-                && rule
-                    .matches_resolution(&eval, object)
-                    .map_err(VmError::from)?
+            if self.entity_zone(object).is_some_and(|zone| {
+                self.is_board_zone(zone)
+                    || self.battlefield_sources().any(|field| field.card == object)
+            }) && rule
+                .matches_resolution(&eval, object)
+                .map_err(VmError::from)?
             {
                 valid.push(object);
             }
         }
         activation.targets.insert(rule.bind.index, valid.clone());
         activation.declared = valid;
-        Ok(!activation.declared.is_empty())
+        Ok(matches!(profile.body, BodyProfile::Standard { .. }) || !activation.declared.is_empty())
     }
 
     pub(super) fn activation_targets(
@@ -2614,7 +2767,12 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             profile.slot == choice.slot
                 && (matches!(
                     profile.body,
-                    BodyProfile::ConsumeSource | BodyProfile::ReplayBoundCards
+                    BodyProfile::ConsumeSource
+                        | BodyProfile::ReplayBoundCards
+                        | BodyProfile::Standard {
+                            consumes_source: true,
+                            ..
+                        }
                 ) || profile.spec.cost.stages[0].payments.iter().any(|payment| {
                     matches!(
                         payment,
@@ -2782,14 +2940,23 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             granted_targets: if pair { declared } else { &[] },
             card_cost: card_cost.as_ref(),
             donor,
-            empowerment: matches!(
+            empowerment: (matches!(
                 profile.body,
                 BodyProfile::GrantKeywords
                     | BodyProfile::DiscardThenDraw
                     | BodyProfile::DisempowerTarget
                     | BodyProfile::UnitDiscount
                     | BodyProfile::TransferAndRecall
-            )
+            ) || (matches!(profile.body, BodyProfile::Standard { .. })
+                && request.costs.stages[0].iter().any(|payment| {
+                    matches!(
+                        payment,
+                        Payment::Objects {
+                            action: SELF_DISEMPOWER,
+                            ..
+                        }
+                    )
+                })))
             .then(|| EmpowerRules::from_pack(self.pack).map(|rules| (rules, self.pack)))
             .transpose()
             .map_err(|error| VmError::HostFailure(error.to_string()))?,
@@ -2823,7 +2990,14 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             &mut self.entry.rng,
         )
         .map_err(DeploymentError::from)?;
-        let destroy = profile.body == BodyProfile::ConsumeSource;
+        let destroy = matches!(
+            profile.body,
+            BodyProfile::ConsumeSource
+                | BodyProfile::Standard {
+                    consumes_source: true,
+                    ..
+                }
+        );
         let consume = profile.body == BodyProfile::ReplayBoundCards;
         let definition = profile.spec.card;
         let base_energy = super::activation_receipts::printed_activation_energy(
@@ -3287,9 +3461,11 @@ impl PlayPolicy for ActivationPayment<'_> {
                 }
                 DISCARD_HAND
                     if let Some((_, destination)) = self.card_cost.and_then(|cost| cost.route)
-                        && let [card] = choices =>
+                        && !choices.is_empty() =>
                 {
-                    context.move_to_end(*card, destination)?;
+                    for &card in choices {
+                        context.move_to_end(card, destination)?;
+                    }
                     return Ok(());
                 }
                 RECYCLE_TRASH

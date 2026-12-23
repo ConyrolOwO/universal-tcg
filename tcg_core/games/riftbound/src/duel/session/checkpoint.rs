@@ -154,6 +154,7 @@ impl MatchOrigin {
         rules.gear_activations.legacy_projection = !wave_one;
         rules.explicit_deflect = wave_one;
         rules.legacy_scoring = old_scoring;
+        rules.prior_wave_six_replay = true;
         Ok(session)
     }
 
@@ -173,9 +174,10 @@ impl MatchOrigin {
         } else {
             self.archived_session(pack, policy, true)?
         };
-        Arc::get_mut(&mut session.duel.rules)
-            .ok_or(CheckpointError::Format("shared opening rules"))?
-            .prior_merge_replay = true;
+        let rules = Arc::get_mut(&mut session.duel.rules)
+            .ok_or(CheckpointError::Format("shared opening rules"))?;
+        rules.prior_merge_replay = true;
+        rules.prior_wave_six_replay = true;
         Ok(session)
     }
 
@@ -526,6 +528,8 @@ pub enum ReplayProjection {
     PriorWaveFour,
     /// Authenticated pre-Wave-5 journals across frozen historical packs only.
     PriorWaveFive,
+    /// Authenticated pre-Wave-6 journals across frozen historical packs only.
+    PriorWaveSix,
 }
 
 impl ReplayProjection {
@@ -555,6 +559,7 @@ impl ReplayProjection {
                 rules.deployment.prior_wave_four_replay = true;
                 rules.prior_wave_five_replay = true;
                 rules.deployment.prior_wave_five_replay = true;
+                rules.prior_wave_six_replay = true;
                 Ok(session)
             }
             Self::PriorWaveFive => {
@@ -575,6 +580,26 @@ impl ReplayProjection {
                     .ok_or(CheckpointError::Format("shared opening rules"))?;
                 rules.prior_wave_five_replay = true;
                 rules.deployment.prior_wave_five_replay = true;
+                rules.prior_wave_six_replay = true;
+                Ok(session)
+            }
+            Self::PriorWaveSix => {
+                use crate::duel::archived_packs::{
+                    BATCH10, MERGED_952, MERGED_993, MERGED_1055, MERGED_1106, TOURNAMENT,
+                    WAVE_ONE, WAVE_THREE, WAVE_TWO,
+                };
+                let mut session = match pack.header.content_sha256 {
+                    TOURNAMENT | BATCH10 | WAVE_ONE | WAVE_TWO => {
+                        origin.before_merge(pack, policy)?
+                    }
+                    MERGED_952 | WAVE_THREE | MERGED_993 | MERGED_1055 | MERGED_1106 => {
+                        Self::Explicit.start(origin, pack, policy)?
+                    }
+                    _ => return Err(CheckpointError::IdentityMismatch),
+                };
+                let rules = Arc::get_mut(&mut session.duel.rules)
+                    .ok_or(CheckpointError::Format("shared opening rules"))?;
+                rules.prior_wave_six_replay = true;
                 Ok(session)
             }
             Self::PriorMerge => origin.before_merge(pack, policy),
@@ -680,6 +705,11 @@ fn restore_checked<'p>(
                             .start(&origin, pack, policy)
                             .and_then(replay)
                     })
+                    .or_else(|_| {
+                        ReplayProjection::PriorWaveSix
+                            .start(&origin, pack, policy)
+                            .and_then(replay)
+                    })
                     .map_err(|_| error)
             })
         }
@@ -695,6 +725,11 @@ fn restore_checked<'p>(
             })
             .or_else(|_| {
                 ReplayProjection::PriorWaveFive
+                    .start(&origin, pack, policy)
+                    .and_then(replay)
+            })
+            .or_else(|_| {
+                ReplayProjection::PriorWaveSix
                     .start(&origin, pack, policy)
                     .and_then(replay)
             })

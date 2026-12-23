@@ -127,15 +127,17 @@ fn plans<R: RngSource + Clone>(duel: &Duel<'_, R>) -> Result<Vec<Plan>> {
     rune_plans(&mut plans, &runes, pay.cost_ref)?;
     if pay.cost_ref == 1 && !capture.payment_required {
         for add in duel.deflect_resources(capture)? {
-            if add.value() == ActivationCredit::Fixed(1)
-                && add.banish.is_none()
-                && duel
-                    .rules
-                    .deployment
-                    .legend_resources()
-                    .action_resource(duel.world(), add)
-                    == Some(rules.wild())
-            {
+            let resource = duel
+                .rules
+                .deployment
+                .legend_resources()
+                .action_resource(duel.world(), add);
+            let provides_power = resource == Some(rules.wild())
+                || (!duel.rules.prior_wave_six_replay
+                    && RuneDomain::ALL
+                        .into_iter()
+                        .any(|domain| resource == Some(rules.power(domain))));
+            if add.value() == ActivationCredit::Fixed(1) && add.banish.is_none() && provides_power {
                 plans.push(Plan {
                     action: ActionSpec {
                         kind: ADD_POWER,
