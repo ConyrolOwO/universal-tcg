@@ -98,6 +98,40 @@ fn observed_order<'a>(
     None
 }
 
+/// CR 417.5、条目 41982 和 42070。非预见的同批回收同样不能将
+/// cardsReclaimed 的成员表当成随机结果。仅从这一批之后的独立记录读取。
+pub(super) fn batch_order(
+    cmd: &Value,
+    span: &[Value],
+    after: &[Value],
+    top_reveal: impl Fn(&Value) -> bool,
+) -> Option<Vec<usize>> {
+    let mut batches = span
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e["type"] == "cardsReclaimed" && e["payload"]["fromZone"] == "mainDeck");
+    let (index, event) = batches.next()?;
+    let actor = cmd["issuedBy"].as_str()?;
+    let ids = event["payload"]["cardInstanceIds"].as_array()?;
+    if batches.next().is_some()
+        || event["commandId"] != cmd["commandId"].as_str()?
+        || event["payload"]["playerId"] != actor
+        || ids.len() < 2
+        || ids
+            .iter()
+            .enumerate()
+            .any(|(i, id)| !id.is_string() || ids[..i].contains(id))
+    {
+        return None;
+    }
+    observed_order(
+        actor,
+        ids,
+        span[index + 1..].iter().chain(after),
+        top_reveal,
+    )
+}
+
 pub(super) fn read(
     cmd: &Value,
     frame: &Value,
@@ -192,6 +226,31 @@ pub(super) fn read(
 mod tests {
     use super::*;
     use serde_json::json;
+    #[test]
+    fn wave4_reclaim_receipt_only_identifies_members_and_never_combines_batches() {
+        let cmd = json!({"commandId":"k","issuedBy":"a"});
+        let batch = json!({"type":"cardsReclaimed","commandId":"k",
+            "payload":{"fromZone":"mainDeck","playerId":"a","cardInstanceIds":["x","y"]}});
+        let draw = json!({"type":"cardsDrawn","payload":{"playerId":"a","count":2,"cardInstanceIds":["y","x"]}});
+        let check = |span: &[Value], after: &[Value]| batch_order(&cmd, span, after, |_| false);
+        let receipt = std::slice::from_ref(&batch);
+        let proof = std::slice::from_ref(&draw);
+        assert_eq!(check(receipt, proof), Some(vec![1, 0]));
+        assert_eq!(check(receipt, &[]), None);
+        assert_eq!(check(&[draw.clone(), batch.clone()], &[]), None);
+        assert_eq!(check(&[batch.clone(), batch.clone()], proof), None);
+        assert_eq!(check(&[batch.clone(), draw.clone()], &[]), Some(vec![1, 0]));
+        let mut wrong = batch.clone();
+        wrong["payload"]["playerId"] = json!("b");
+        assert_eq!(check(&[wrong], proof), None);
+        let mut unlinked = batch.clone();
+        unlinked["commandId"] = json!("other");
+        assert_eq!(check(&[unlinked], proof), None);
+        let mut duplicate = batch;
+        duplicate["payload"]["cardInstanceIds"] = json!(["x", "x"]);
+        assert_eq!(check(&[duplicate], proof), None);
+    }
+
     #[test]
     fn rb_bridge_037_requires_complete_physical_evidence_without_intervening_reorder() {
         let ids = [json!("x"), json!("y")];

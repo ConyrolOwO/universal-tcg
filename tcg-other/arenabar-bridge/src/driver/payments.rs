@@ -166,7 +166,9 @@ pub(super) fn enemy_base(
         || f["resume"]["sourcePlayer"] != actor
         || source.command["payload"]["cardInstanceId"] != card
         || target.target_frame()?["resume"]["sourceCardId"] != card
-        || confirmed_spell(&ev, card, actor)?["targetIds"] != target.command["payload"]["targetIds"]
+        || confirmed_spell(&ev, card, actor)
+            .or_else(|| w4_states::earlier_play(&source, &[&target, &ev]))?["targetIds"]
+            != target.command["payload"]["targetIds"]
     {
         return None;
     }

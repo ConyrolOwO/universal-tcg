@@ -11,7 +11,7 @@ fn opening<'a>(evidence: &Evidence<'a>) -> Option<&'a [Value]> {
         .map(Vec::as_slice)
 }
 
-// CR 383.2.c.3。只接纳已由双方上次已知信息证实的自身死亡触发。
+// CR 383.2.c.3。离场来源须由双方上次已知信息证实，战场来源保留当前句柄。
 // 复原后的实体仅用于匹配排序，不改变原始候选、可见性或回放摘要。
 pub(super) fn departed(
     session: &RiftboundSession<'_, TapeRng>,
@@ -19,7 +19,12 @@ pub(super) fn departed(
     evidence: &Evidence<'_>,
 ) -> Option<Offer> {
     let actor = evidence.command["issuedBy"].as_str()?;
-    if !opening(evidence)?.iter().all(|t| self_death(t, actor)) {
+    let group = opening(evidence)?;
+    let mixed = !group.iter().all(|t| self_death(t, actor));
+    if mixed
+        && (offer.options.iter().filter(|c| c.subject.is_some()).count() != 1
+            || !mixed_death(group, actor, evidence))
+    {
         return None;
     }
     let duel = session.duel();
@@ -29,6 +34,14 @@ pub(super) fn departed(
         .iter()
         .map(|o| {
             let capture = duel.pending_triggers().get(indices.next()?)?;
+            if mixed && let Some(id) = o.subject {
+                return (capture.chooser.index() == offer.actor
+                    && capture.donor.entity.0 == id
+                    && capture.event.0 == o.aux
+                    && o.kind == 0x341
+                    && prompts::card_is(session, id, "riftbound:black-rose-sanctum"))
+                .then_some(Candidate { ..*o });
+            }
             let known = capture.last_known.as_ref()?;
             let donor = capture.donor.entity.0;
             (capture.chooser.index() == offer.actor
@@ -46,6 +59,48 @@ pub(super) fn departed(
         .next()
         .is_none()
         .then_some(Offer { options, ..*offer })
+}
+
+// 墓地中的亡语失去公开句柄，同时在场的黑色玫瑰圣所仍有句柄。
+// 两项必须指向同一次死亡，并且源端已按相反顺序登记两个具体技能。
+fn mixed_death(group: &[Value], actor: &str, ev: &Evidence<'_>) -> bool {
+    let [a, b] = group else { return false };
+    let (unit, site) = if self_death(a, actor) { (a, b) } else { (b, a) };
+    let ctx = &site["triggerContext"];
+    let Some(ids) = ev.command["payload"]["orderedIds"].as_array() else {
+        return false;
+    };
+    let mut entries = ev
+        .events
+        .iter()
+        .filter(|e| e["type"] == "reactionWindowEntryAdded");
+    self_death(unit, actor)
+        && site["ownerId"] == actor
+        && site["sourceCardId"].is_string()
+        && site["sourceCardId"] != unit["sourceCardId"]
+        && ctx["matchedTriggerType"] == "trigger:onUnitDestroyed"
+        && ctx["sourceCardId"] == unit["sourceCardId"]
+        && ctx["subjectControllerId"] == actor
+        && ctx["sourceCardIsIndicator"] == false
+        && ctx["lastKnownCard"] == unit["triggerContext"]["lastKnownCard"]
+        && ctx["fromZone"].is_string()
+        && ctx["fromZone"] == unit["triggerContext"]["fromZone"]
+        && ids.len() == 2
+        && ids.iter().rev().all(|id| {
+            let Some(source) = group.iter().find(|t| t["id"] == *id) else {
+                return false;
+            };
+            entries.next().is_some_and(|e| {
+                let p = &e["payload"];
+                e["commandId"] == ev.command["commandId"]
+                    && p["sourcePlayer"] == actor
+                    && p["orderingItemId"] == *id
+                    && p["sourceCardId"] == source["sourceCardId"]
+                    && p["abilityIndex"].is_u64()
+                    && p["abilityIndex"] == source["abilityIndex"]
+            })
+        })
+        && entries.next().is_none()
 }
 
 // CR 383.2.c.3、383.3.d。原生额外亡语只允许序号不同；两份源触发还必须
@@ -260,6 +315,12 @@ pub(in crate::driver) fn unavailable(
     r: &Value,
     t: &Value,
 ) -> Option<SessionInput> {
+    if let [Some(x), Some(y)] = cmd.targets.as_slice()
+        && x != y
+        && prompts::card_is(session, cmd.frame_card?, "riftbound:gentle-gemdragon")
+    {
+        return spent_legend(session, q, offer, prev, cmd, r, t);
+    }
     let extra = prev.card?;
     let source = cmd.frame_card?;
     let [Some(target)] = cmd.targets.as_slice() else {
@@ -318,6 +379,138 @@ pub(in crate::driver) fn unavailable(
             .iter()
             .any(|c| c.kind == 0x272 && c.subject == Some(*target)))
     .then_some(choice)
+}
+
+// CR 383.3.b、405.2。传奇已横置且原生只有拒付一票时，先移除不可支付项。
+// 源端仅定案巨龙，两个目标仍由同一条选择命令提交。
+fn spent_legend(
+    session: &RiftboundSession<'_, TapeRng>,
+    q: SessionRequest,
+    offer: &Offer,
+    prev: &Intent,
+    cmd: &Intent,
+    r: &Value,
+    t: &Value,
+) -> Option<SessionInput> {
+    if cmd.seat != offer.actor
+        || prev.seat != offer.actor
+        || prev.i() + 1 != cmd.i()
+        || !matches!(prev.kind(), "playCard" | "confirmExtraCost")
+    {
+        return None;
+    }
+    let source = cmd.frame_card?;
+    let d = session.duel();
+    let [legend] = d
+        .world()
+        .members(d.zones().owned(q.actor, SeatZone::Legend)?)?
+    else {
+        return None;
+    };
+    if !prompts::card_is(session, legend.0, "riftbound:relentless-storm")
+        || d.world().entity(*legend)?.orientation == tcg_riftbound::setup::READY
+    {
+        return None;
+    }
+    let choice = unavailable_order(offer, legend.0, source)?;
+    let ev = Evidence::new(cmd, r, t)?;
+    let prior = Evidence::new(prev, r, t)?;
+    let f = ev.target_frame()?;
+    let actor = ev.command["issuedBy"].as_str()?;
+    let raw = f["resume"]["sourceCardId"].as_str()?;
+    let ctx = &f["resume"]["triggerContext"];
+    let who = r["initialSnapshot"]["players"][actor]["legendCard"]["id"].as_str()?;
+    let tapped = ev.before.iter().rev().find(|e| {
+        let p = &e["payload"];
+        p["playerId"] == actor
+            && (e["type"] == "cardsUntapped"
+                || p["cardInstanceId"] == who
+                    && matches!(e["type"].as_str(), Some("cardTapped" | "cardUntapped")))
+    })?;
+    let open = prior.event("resolutionChainOpened")?;
+    let lock = ev.event("resolutionItemConfirmed")?;
+    let effect = ev.event("effectResolved")?;
+    let entry = ev.event("reactionWindowEntryAdded")?;
+    let ids = &ev.command["payload"]["targetIds"];
+    if tapped["type"] != "cardTapped"
+        || f["purpose"] != "effect"
+        || f["maxSelections"] != 2
+        || f["minSelections"] != 0
+        || ctx["matchedTriggerType"] != "trigger:onUnitEnterField"
+        || ctx["subjectControllerId"] != actor
+        || prior.event("cardPlayed")?["cardInstanceId"] != ctx["sourceCardId"].as_str()?
+        || open["sourceAbilityRef"]["cardInstanceId"] != raw
+        || open["sourcePlayer"] != actor
+        || open["itemKind"] != "skill"
+        || f["resume"]["sourcePlayer"] != actor
+        || f["resume"]["chainId"] != open["chainId"]
+        || effect["sourceAbilityRef"]["cardInstanceId"] != raw
+        || entry["sourceCardId"] != raw
+        || entry["sourcePlayer"] != actor
+        || [effect, entry, lock].iter().any(|e| e["targetIds"] != *ids)
+        || !open["chainId"].is_string()
+        || !open["itemId"].is_string()
+        || [effect, lock]
+            .iter()
+            .any(|e| e["chainId"] != open["chainId"] || e["itemId"] != open["itemId"])
+        || prior.events.iter().chain(ev.events).any(|e| {
+            matches!(
+                e["type"].as_str(),
+                Some("triggerOrderingOpened" | "resolutionItemAdded" | "optionalConfirmed")
+            )
+        })
+    {
+        return None;
+    }
+    let mut probe = session.clone();
+    probe.submit(q.actor, q.request, &choice).ok()?;
+    let SessionProgress::Choice(fee) = probe.advance().ok()? else {
+        return None;
+    };
+    if fee.actor != q.actor
+        || !matches!(
+            fee.phase,
+            SessionPhase::Priority(PriorityPrompt::TriggerFee { .. })
+        )
+    {
+        return None;
+    }
+    let ballot = Offer::new(&probe, fee).ok()?;
+    let decline = forced_decline(&ballot)?;
+    let context = probe.public_prompt_context(q.actor)?;
+    if probe
+        .duel()
+        .visible_choice_entity(q.actor, context.source_handle?)?
+        .entity
+        != *legend
+    {
+        return None;
+    }
+    probe.submit(q.actor, fee.request, &decline).ok()?;
+    let SessionProgress::Choice(next) = probe.advance().ok()? else {
+        return None;
+    };
+    let context = probe.public_prompt_context(q.actor)?;
+    let ballot = Offer::new(&probe, next).ok()?;
+    (next.actor == q.actor
+        && context.is_trigger_choice
+        && probe.duel().pending_triggers().len() == 1
+        && probe
+            .duel()
+            .visible_choice_entity(q.actor, context.source_handle?)?
+            .entity
+            .0
+            == source
+        && ballot.schema == (ChoiceSchema::Set { min: 0, max: 2 })
+        && ballot.targets(&cmd.targets).is_some())
+    .then_some(choice)
+}
+
+fn forced_decline(offer: &Offer) -> Option<SessionInput> {
+    if offer.schema != ChoiceSchema::Option || offer.options.len() != 1 {
+        return None;
+    }
+    offer.kind(0x281)
 }
 
 fn unavailable_order(offer: &Offer, extra: u16, source: u16) -> Option<SessionInput> {
@@ -398,6 +591,56 @@ fn modal_source(offer: &Offer, first: u16, last: u16) -> Option<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn payable_legend_cannot_be_inferred_to_have_declined() {
+        let mut offer = Offer {
+            actor: 0,
+            main: false,
+            phase: SessionPhase::TriggerOrder,
+            schema: ChoiceSchema::Option,
+            options: [0x281, 0x280]
+                .map(|kind| Candidate {
+                    kind,
+                    subject: None,
+                    target: None,
+                    aux: 0,
+                    flags: 0,
+                })
+                .into(),
+        };
+        assert_eq!(forced_decline(&offer), None);
+        offer.options.pop();
+        assert_eq!(forced_decline(&offer), Some(SessionInput::Option(0)));
+        offer.options[0].kind = 0x280;
+        assert_eq!(forced_decline(&offer), None);
+    }
+
+    #[test]
+    fn battlefield_and_deathknell_must_point_to_the_same_death_in_reverse_order() {
+        let command = json!({"commandId":"c","payload":{"orderedIds":["u","s"]}});
+        let mut group = [
+            json!({"ownerId":"p","sourceCardId":"x","id":"u","abilityIndex":0,"triggerContext":{"matchedTriggerType":"self:onDeath","sourceCardId":"x","lastKnownCard":{"id":"x"},"lastKnownCardOwnerId":"p","fromZone":"site"}}),
+            json!({"ownerId":"p","sourceCardId":"location","id":"s","abilityIndex":0,"triggerContext":{"matchedTriggerType":"trigger:onUnitDestroyed","sourceCardId":"x","lastKnownCard":{"id":"x"},"subjectControllerId":"p","sourceCardIsIndicator":false,"fromZone":"site"}}),
+        ];
+        let mut events=[("location","s"),("x","u")].map(|(source,key)| json!({"type":"reactionWindowEntryAdded","commandId":"c","payload":{"sourcePlayer":"p","sourceCardId":source,"orderingItemId":key,"abilityIndex":0}}));
+        let check = |group: &[Value], events: &[Value]| {
+            mixed_death(
+                group,
+                "p",
+                &Evidence {
+                    command: &command,
+                    before: &[],
+                    events,
+                },
+            )
+        };
+        assert!(check(&group, &events));
+        events.swap(0, 1);
+        assert!(!check(&group, &events));
+        events.swap(0, 1);
+        group[1]["triggerContext"]["sourceCardId"] = json!("other");
+        assert!(!check(&group, &events));
+    }
 
     #[test]
     fn rb_bridge_046_same_ability_uses_reverse_entry_ordinal() {
