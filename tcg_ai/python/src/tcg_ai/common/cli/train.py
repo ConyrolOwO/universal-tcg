@@ -1661,6 +1661,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         help="启用公开价值头规范化宽残差旁路的隐层宽度（如 tiny 推荐 128；0 表示禁用）",
     )
     cli.add_argument(
+        "--reheat-value-residual",
+        action="store_true",
+        help="对已挂载公开价值残差旁路的 --resume 或 --init-checkpoint 重置预热起点，重新执行残差倍率预热",
+    )
+    cli.add_argument(
         "--value-residual-lr-mult",
         type=float,
         default=1.0,
@@ -1848,6 +1853,14 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         cli.error("--resume and --init-checkpoint are mutually exclusive")
     if args.reheat_reranker and (not args.init_checkpoint or not args.enable_transition):
         cli.error("--reheat-reranker requires --init-checkpoint and --enable-transition")
+    if args.reheat_value_residual:
+        if args.resume is None and args.init_checkpoint is None:
+            cli.error("--reheat-value-residual requires --resume or --init-checkpoint")
+        if args.value_residual_warmup_updates < 1 or args.value_residual_lr_mult <= 1.0:
+            cli.error(
+                "--reheat-value-residual requires --value-residual-warmup-updates >= 1 "
+                "and --value-residual-lr-mult > 1.0"
+            )
     if args.tier == "auto" and args.init_checkpoint is None and args.resume is None:
         cli.error("--tier auto requires --init-checkpoint or --resume")
     if not math.isfinite(args.max_specialist_share) or not 0.0 < args.max_specialist_share <= 1.0:
@@ -1890,6 +1903,42 @@ def _warmup_origin(args: argparse.Namespace, source_dim: int) -> int:
     if source_dim == 28 and not args.reheat_reranker:
         return -max(args.reranker_warmup_updates, args.reranker_detach_z_updates)
     return 0
+
+
+def _value_residual_origin(
+    args: argparse.Namespace,
+    *,
+    target_dim: int,
+    source_dim: int,
+    policy_version: int = 0,
+    saved_origin: int | None = None,
+) -> int:
+    """计算公开价值残差旁路的学习率预热起点
+
+    Args:
+        args: 解析后的训练 CLI 参数。
+        target_dim: 目标模型的公开价值残差隐层维度。
+        source_dim: 源断点或初始化权重的公开价值残差隐层维度。
+        policy_version: 续训断点的当前策略版本；新建或热启动时为 0。
+        saved_origin: 续训断点记录的历史预热起点；无断点或首次升级时为 None。
+
+    Returns:
+        供 `policy_version - origin < value_residual_warmup_updates` 判定的整数起点。
+
+    Raises:
+        ValueError: 对不含公开价值残差旁路的源权重启用 `--reheat-value-residual`。
+    """
+    if args.reheat_value_residual:
+        if not target_dim or not source_dim:
+            raise ValueError("--reheat-value-residual requires a checkpoint with value_head_residual_dim > 0")
+        return int(policy_version)
+    if not target_dim:
+        return -args.value_residual_warmup_updates
+    if not source_dim:
+        return int(policy_version)
+    if saved_origin is not None:
+        return int(saved_origin)
+    return -args.value_residual_warmup_updates
 
 
 def _init_from_pt(ckpt: dict, model: V4Model, metadata: dict[str, str]) -> None:
@@ -2216,8 +2265,12 @@ def main() -> None:
         policy_version = 0
         reranker_origin = _warmup_origin(args, base_cfg.transition_dim) if args.init_checkpoint else 0
         value_residual_origin = (
-            0
-            if (cfg.value_head_residual_dim and not base_cfg.value_head_residual_dim)
+            _value_residual_origin(
+                args,
+                target_dim=cfg.value_head_residual_dim,
+                source_dim=base_cfg.value_head_residual_dim,
+            )
+            if ckpt is None
             else -args.value_residual_warmup_updates
         )
         parent_sha256 = (
@@ -2248,14 +2301,18 @@ def main() -> None:
                 else:
                     reranker_origin = int(ckpt["reranker_origin"])
                     parent_sha256 = ckpt.get("parent_sha256")
-            if cfg.value_head_residual_dim:
-                if not base_cfg.value_head_residual_dim:
-                    _upgrade_value_residual(ckpt, model, optimizer)
-                    value_residual_origin = int(ckpt.get("policy_version", ckpt["update"]))
-                    if parent_sha256 is None:
-                        parent_sha256 = _sha256_file(args.resume)
-                else:
-                    value_residual_origin = int(ckpt.get("value_residual_origin", -args.value_residual_warmup_updates))
+            ckpt_policy_version = int(ckpt.get("policy_version", ckpt["update"]))
+            value_residual_origin = _value_residual_origin(
+                args,
+                target_dim=cfg.value_head_residual_dim,
+                source_dim=base_cfg.value_head_residual_dim,
+                policy_version=ckpt_policy_version,
+                saved_origin=ckpt.get("value_residual_origin") if base_cfg.value_head_residual_dim else None,
+            )
+            if cfg.value_head_residual_dim and not base_cfg.value_head_residual_dim:
+                _upgrade_value_residual(ckpt, model, optimizer)
+                if parent_sha256 is None:
+                    parent_sha256 = _sha256_file(args.resume)
             model.load_state_dict(ckpt["model"])
             critic.load_state_dict(ckpt["critic"])
             reg_net.load_state_dict(ckpt["reg_net"])
@@ -2290,6 +2347,12 @@ def main() -> None:
                 value_residual_warmup_updates=args.value_residual_warmup_updates,
                 freeze_base_value_mlp=bool(args.freeze_base_value_mlp),
             )
+            if rank == 0 and args.reheat_value_residual:
+                print(
+                    f"[V7-ValueHead] Reheated value residual warmup origin -> {value_residual_origin} "
+                    f"(mult={args.value_residual_lr_mult:.2f}, warmup={args.value_residual_warmup_updates})",
+                    flush=True,
+                )
         snapshot_cache = CompiledSnapshotCache(
             cfg, table, device, gpu_cache_size=args.snapshot_gpu_cache, metadata=metadata
         )

@@ -6,6 +6,7 @@ import hashlib
 from dataclasses import replace
 from pathlib import Path
 
+import pytest
 import torch
 
 from tcg_ai.common.assets import asset_path
@@ -338,3 +339,139 @@ def test_exploiter_v3_and_train_dry_run_with_value_residual(ext, pack_path, deck
     )
     assert export.is_file()
     assert read_v4_config_from_safetensors(export) == _SMALL_RES
+
+
+def test_reheat_value_residual_cli_and_origin_semantics():
+    """验证 --reheat-value-residual 参数校验及续训/热启动预热起点计算"""
+    base_argv = ["--out-dir", "x", "--pack", "p", "--tier", "tiny"]
+    # 无断点或未配有效倍率/预热步数时必须报错，防止静默失效。
+    with pytest.raises(SystemExit):
+        stage2_cli.parse_args([*base_argv, "--reheat-value-residual"])
+    with pytest.raises(SystemExit):
+        stage2_cli.parse_args([*base_argv, "--resume", "latest.pt", "--reheat-value-residual"])
+    with pytest.raises(SystemExit):
+        stage2_cli.parse_args(
+            [
+                *base_argv,
+                "--resume",
+                "latest.pt",
+                "--reheat-value-residual",
+                "--value-residual-lr-mult",
+                "1.0",
+                "--value-residual-warmup-updates",
+                "500",
+            ]
+        )
+
+    # 1) --resume 已挂载残差的老断点（如 u13723，旧 origin=11000）开启重热时重置为当前 policy_version。
+    reheat_resume = stage2_cli.parse_args(
+        [
+            "--out-dir",
+            "x",
+            "--pack",
+            "p",
+            "--tier",
+            "auto",
+            "--resume",
+            "latest.pt",
+            "--reheat-value-residual",
+            "--value-residual-lr-mult",
+            "8.0",
+            "--value-residual-warmup-updates",
+            "1000",
+        ]
+    )
+    assert reheat_resume.reheat_value_residual is True
+    assert (
+        stage2_cli._value_residual_origin(
+            reheat_resume,
+            target_dim=128,
+            source_dim=128,
+            policy_version=13723,
+            saved_origin=11000,
+        )
+        == 13723
+    )
+
+    # 2) 不开重热续训时保持原 saved_origin=11000，不意外再次预热。
+    plain_resume = stage2_cli.parse_args(
+        [
+            "--out-dir",
+            "x",
+            "--pack",
+            "p",
+            "--tier",
+            "auto",
+            "--resume",
+            "latest.pt",
+            "--value-residual-lr-mult",
+            "8.0",
+            "--value-residual-warmup-updates",
+            "1000",
+        ]
+    )
+    assert (
+        stage2_cli._value_residual_origin(
+            plain_resume,
+            target_dim=128,
+            source_dim=128,
+            policy_version=13723,
+            saved_origin=11000,
+        )
+        == 11000
+    )
+
+    # 3) --init-checkpoint 成熟残差权重：默认跳过预热，开重热时重置为 0。
+    plain_init = stage2_cli.parse_args(
+        [
+            "--out-dir",
+            "x",
+            "--pack",
+            "p",
+            "--tier",
+            "auto",
+            "--init-checkpoint",
+            "mature.safetensors",
+            "--value-residual-lr-mult",
+            "5.0",
+            "--value-residual-warmup-updates",
+            "200",
+        ]
+    )
+    assert stage2_cli._value_residual_origin(plain_init, target_dim=128, source_dim=128) == -200
+    reheat_init = stage2_cli.parse_args(
+        [
+            "--out-dir",
+            "x",
+            "--pack",
+            "p",
+            "--tier",
+            "auto",
+            "--init-checkpoint",
+            "mature.safetensors",
+            "--reheat-value-residual",
+            "--value-residual-lr-mult",
+            "5.0",
+            "--value-residual-warmup-updates",
+            "200",
+        ]
+    )
+    assert stage2_cli._value_residual_origin(reheat_init, target_dim=128, source_dim=128) == 0
+
+    # 4) 首次从旧无残差权重升级时禁止叠加 --reheat-value-residual；正常升级则起点为当前 policy_version。
+    assert stage2_cli._value_residual_origin(plain_resume, target_dim=128, source_dim=0, policy_version=11000) == 11000
+    with pytest.raises(ValueError, match="value_head_residual_dim > 0"):
+        stage2_cli._value_residual_origin(reheat_resume, target_dim=128, source_dim=0, policy_version=11000)
+    with pytest.raises(ValueError, match="value_head_residual_dim > 0"):
+        stage2_cli._value_residual_origin(reheat_resume, target_dim=0, source_dim=0, policy_version=11000)
+
+    # 5) 验证 _schedule_learner 在重热窗口内精确放大 value_residual 参数组学习率，主干与重排头不受影响。
+    table = load_aligned_card_features([f"c{i}" for i in range(16)], fallback_emb_dim=1024)
+    model = V4Model(_SMALL_RES, table)
+    critic = PrivilegedCritic(_SMALL_RES)
+    opt = stage2_cli._learner_optimizer(model, critic, reheat_resume, torch.device("cpu"))
+    stage2_cli._schedule_learner(opt, lr=2.5e-5, reranker_multiplier=1.0, value_residual_multiplier=8.0)
+    lrs = {g.get("name", "base"): g["lr"] for g in opt.param_groups}
+    assert lrs["base"] == pytest.approx(2.5e-5)
+    assert lrs["reranker"] == pytest.approx(2.5e-5)
+    assert lrs["value_residual"] == pytest.approx(2.0e-4)
