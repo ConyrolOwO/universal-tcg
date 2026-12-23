@@ -95,6 +95,10 @@ impl<'p> GrantedEquipment<'p> {
         Ok(Self { specs })
     }
 
+    pub(super) fn provider_cards(&self) -> impl Iterator<Item = CardDefId> + '_ {
+        self.specs.iter().map(|(_, spec)| spec.card)
+    }
+
     pub(super) fn handles(&self, slot: u16) -> bool {
         self.spec(slot).is_some()
     }
@@ -132,6 +136,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     ) -> Result<Vec<GearActivationOption>> {
         if self.rules.granted_equipment.specs.is_empty()
             || self.turn.priority().window() != Window::Main(actor)
+            || (self.board.rule_flags(self.world(), &self.facts)
+                & crate::board_view::RULE_GRANTED_EQUIP)
+                == 0
         {
             return Ok(Vec::new());
         }
@@ -144,8 +151,16 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         else {
             return Ok(Vec::new());
         };
+        let legend_def = self.card_definition(legend);
         let mut options = Vec::new();
         for (slot, spec) in &self.rules.granted_equipment.specs {
+            if legend_def != Some(spec.card)
+                && !self.battlefield_sources().any(|site| {
+                    site.definition == spec.card && self.controller(site.card) == Some(actor)
+                })
+            {
+                continue;
+            }
             let Some(energy) = self.attachment_energy(spec) else {
                 continue;
             };

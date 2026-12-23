@@ -99,7 +99,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         else {
             return Ok(out);
         };
-        let spell_type = crate::pack_symbol(self.pack, "card_type", "spell")
+        let spell_type = self.rules.symbols.card_type_spell
             .ok_or(MatchError::MissingSymbol("spell"))?;
         let active = self.turn.active();
         let base = self
@@ -214,6 +214,12 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         actor: SeatId,
         ballot: &mut PriorityBallot,
     ) -> Result<()> {
+        if (self.board.rule_flags(self.world(), &self.facts)
+            & crate::board_view::RULE_OPTIONAL_PLAY_COSTS)
+            == 0
+        {
+            return Ok(());
+        }
         for mask in self.gear_discount_masks(actor)? {
             self.select_gear_discounts(actor, mask)?;
             let board = DeploymentBoard {

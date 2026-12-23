@@ -28,6 +28,67 @@ impl DeploymentState for DeploymentBoard<'_, '_> {
             .permits_name(actor, source)
     }
 
+    fn has_named_plays(&self) -> bool {
+        !self.services.facts.named_plays.is_empty()
+    }
+
+    fn has_play_keywords(&self, world: &WorldState) -> bool {
+        (self.board.rule_flags(world, self.services.facts) & crate::board_view::RULE_PLAY_KEYWORDS)
+            != 0
+    }
+
+    fn has_destination_rules(&self, world: &WorldState) -> bool {
+        (self.board.rule_flags(world, self.services.facts)
+            & crate::board_view::RULE_DESTINATION_RULES)
+            != 0
+    }
+
+    fn has_lone_enemy_trait(&self, world: &WorldState) -> bool {
+        (self.board.rule_flags(world, self.services.facts) & crate::board_view::RULE_ENTRY_RULES)
+            != 0
+    }
+
+    fn has_self_traits(&self, world: &WorldState) -> bool {
+        (self.board.rule_flags(world, self.services.facts) & crate::board_view::RULE_SELF_TRAITS)
+            != 0
+    }
+
+    fn has_target_restrictions(&self, world: &WorldState) -> bool {
+        (self.board.rule_flags(world, self.services.facts)
+            & crate::board_view::RULE_BOARD_TARGET_RESTRICTIONS)
+            != 0
+    }
+
+    fn has_copy_layer(&self, world: &WorldState) -> bool {
+        self.board.view(world, self.services).has_copy_layer()
+    }
+
+    fn has_local_play_costs(&self, world: &WorldState) -> bool {
+        (self.board.rule_flags(world, self.services.facts)
+            & crate::board_view::RULE_LOCAL_PLAY_COST)
+            != 0
+    }
+
+    fn has_legend_resources(&self, world: &WorldState) -> bool {
+        (self.board.rule_flags(world, self.services.facts)
+            & crate::board_view::RULE_LEGEND_RESOURCE)
+            != 0
+    }
+
+    fn has_cost_modifiers(&self, world: &WorldState, actor: SeatId) -> bool {
+        let flags = self.board.rule_flags(world, self.services.facts);
+        (flags
+            & (crate::board_view::RULE_UNIT_COST_RULES
+                | crate::board_view::RULE_SHOWDOWN_COST_RULES))
+            != 0
+            || self.services.facts.has_deployment_cost_modifiers(actor)
+            || self.board.view(world, self.services).has_copy_layer()
+    }
+
+    fn destination_affects_price(&self) -> bool {
+        false
+    }
+
     fn permits_banished(&self, actor: SeatId, source: EntityRef) -> bool {
         self.services
             .facts

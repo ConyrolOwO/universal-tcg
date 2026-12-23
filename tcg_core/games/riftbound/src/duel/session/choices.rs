@@ -274,7 +274,7 @@ pub(super) fn submit<R: RngSource + Clone>(
     request: NonZeroU32,
     input: &SessionInput,
 ) -> Result<Option<PrioritySubmission>> {
-    if matches!(prompt, PriorityPrompt::SpellBuff { .. }) {
+    if matches!(prompt, PriorityPrompt::SpellBuff { .. }) && duel.has_target_discount_ballot() {
         let mut next = duel.clone();
         if let Some((original, old, response)) =
             next.target_discount_reply(actor, request, input)?
@@ -314,21 +314,48 @@ fn submit_bound<R: RngSource + Clone>(
     if request != expected_request {
         return Err(BallotError::StaleRequest.into());
     }
-    let view = duel.observe(actor).ok_or(BallotError::WrongSeat)?;
+    let cache = duel.observer_cache(actor).ok_or(BallotError::WrongSeat)?;
+    let board = cache.observe_view();
+    if matches!(prompt, PriorityPrompt::Choice { .. }) {
+        let has_ballot = duel.priority_ballot().is_some_and(|ballot| {
+            ballot.actor() == actor
+                && !board.cards.is_empty()
+                && cache.is_current(duel.world())
+        });
+        if !has_ballot || board.choice_schema != Some(ChoiceSchema::Option) {
+            return Err(BallotError::StaleProjection.into());
+        }
+        let SessionInput::Option(option) = input else {
+            return Err(BallotError::InvalidOption.into());
+        };
+        return duel
+            .submit_priority(
+                actor,
+                PriorityResponse {
+                    request,
+                    option: *option,
+                },
+                standard_route,
+            )
+            .map(Some);
+    }
     let schema = match prompt {
-        PriorityPrompt::DeploymentPayment { .. } => view
+        PriorityPrompt::DeploymentPayment { .. } => duel
             .deployment_payment()
-            .filter(|(pending, _)| *pending == request)
+            .filter(|(pending, payment)| *pending == request && payment.actor() == actor)
             .map(|_| ChoiceSchema::Option),
         PriorityPrompt::DeploymentCostReplacement { .. }
         | PriorityPrompt::SpellCostReplacement { .. }
         | PriorityPrompt::DeathReplacement { .. }
         | PriorityPrompt::TriggerCostReplacement { .. }
-        | PriorityPrompt::CombatDeathReplacement { .. } => view
-            .death_replacement()
-            .filter(|(pending, _)| *pending == request)
+        | PriorityPrompt::CombatDeathReplacement { .. } => duel
+            .death_prompt()
+            .filter(|(pending, choice)| *pending == request && choice.chooser() == actor)
             .map(|_| ChoiceSchema::Option),
-        _ => view.choice_schema(),
+        _ => cache
+            .is_current(duel.world())
+            .then_some(board.choice_schema)
+            .flatten(),
     }
     .ok_or(BallotError::StaleProjection)?;
     let amount_index;
@@ -342,8 +369,8 @@ fn submit_bound<R: RngSource + Clone>(
         {
             // The split damage ballot encodes each legal amount as an indexed option.
             let amount = u16::try_from(*amount).map_err(|_| BallotError::InvalidOption)?;
-            let index = view
-                .candidates()
+            let index = board
+                .candidates
                 .ok_or(BallotError::StaleProjection)?
                 .iter()
                 .position(|candidate| {

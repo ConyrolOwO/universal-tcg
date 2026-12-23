@@ -52,12 +52,64 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         Ok(())
     }
 
+    /// Fast path for `RiftboundSession` (`standard_route`, empty `deferred`).
+    pub(super) fn open_priority_standard(&mut self) -> Result<PriorityPrompt> {
+        if matches!(
+            self.projected_choice,
+            ProjectedChoice::ExhaustedPriority { .. }
+        ) && self.pending_tag.is_none()
+            && self.pending_triggers.is_empty()
+            && self.payment_triggers.is_empty()
+            && self.move_contests.is_empty()
+            && !self.board_resolution.has_pending()
+        {
+            let window = self.turn.priority().window();
+            let matches_current = matches!(
+                &self.projected_choice,
+                ProjectedChoice::ExhaustedPriority { turn, ballot, .. }
+                    if *turn == self.turn.turn()
+                        && ballot.window() == window
+                        && Some(ballot.actor()) == window.seat()
+            );
+            if matches_current
+                && let ProjectedChoice::ExhaustedPriority {
+                    turn,
+                    mut ballot,
+                    spell_gaps,
+                } = std::mem::replace(&mut self.projected_choice, ProjectedChoice::None)
+            {
+                let request = self.next_priority_request()?;
+                ballot.set_request(request);
+                self.rebuild_observers(Some(ballot.projection()))?;
+                let actor = ballot.actor();
+                self.priority_sequence = request.get();
+                self.projected_choice = ProjectedChoice::Priority {
+                    turn,
+                    ballot,
+                    spell_gaps,
+                    standard: true,
+                };
+                return Ok(PriorityPrompt::Choice { request, actor });
+            }
+        }
+        self.open_priority_inner(session::standard_route, &[], true)
+    }
+
     /// Publish the next native seat choice or clear choices at an automatic window.
     /// `deferred` contains declarations already verified by the enclosing rules.
     pub fn open_priority(
         &mut self,
         routes: impl Fn(&WorldState, MoveRoute) -> RouteRule,
         deferred: &[DeferredAction],
+    ) -> Result<PriorityPrompt> {
+        self.open_priority_inner(routes, deferred, false)
+    }
+
+    fn open_priority_inner(
+        &mut self,
+        routes: impl Fn(&WorldState, MoveRoute) -> RouteRule,
+        deferred: &[DeferredAction],
+        standard: bool,
     ) -> Result<PriorityPrompt> {
         if self.pending_tag.is_some() {
             return Err(MatchError::PendingResolution.into());
@@ -495,6 +547,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             turn: self.turn.turn(),
             ballot,
             spell_gaps: spells.gaps,
+            standard,
         });
         Ok(PriorityPrompt::Choice { request, actor })
     }
@@ -541,11 +594,55 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             PriorityAction::Deploy(option) => {
                 return self.select_deployment(option.choice, Some(option.acceleration));
             }
-            PriorityAction::ActivateGear(option) => return self.select_gear_activation(option),
+            PriorityAction::ActivateGear(option) => {
+                return self.select_gear_activation(option);
+            }
             PriorityAction::Move(command) => {
                 PrioritySubmission::Move(self.prepare_move(command, routes)?)
             }
-            PriorityAction::Rune(action) => PrioritySubmission::Rune(self.rune(actor, action)?),
+            PriorityAction::Rune(action) => {
+                if action.kind == crate::resources::RuneActionKind::Exhaust
+                    && self.pending_triggers.is_empty()
+                    && self.payment_triggers.is_empty()
+                    && !self.board.has_copy_layer()
+                    && matches!(
+                        self.projected_choice,
+                        ProjectedChoice::Priority { standard: true, .. }
+                    )
+                    && self.rune_exhaust_ballot_is_safe(actor)
+                {
+                    let receipt = self.rules.runes.commit(
+                        &mut self.entry.world,
+                        &mut self.resources,
+                        self.turn.priority_mut(),
+                        actor,
+                        action,
+                    )?;
+                    if self.pending_triggers.is_empty() && self.payment_triggers.is_empty() {
+                        if let ProjectedChoice::Priority {
+                            turn,
+                            mut ballot,
+                            spell_gaps,
+                            ..
+                        } = std::mem::replace(&mut self.projected_choice, ProjectedChoice::None)
+                        {
+                            if ballot.remove_exhaust_rune(action.source) {
+                                self.projected_choice = ProjectedChoice::ExhaustedPriority {
+                                    turn,
+                                    ballot,
+                                    spell_gaps,
+                                };
+                            } else {
+                                self.priority_buffers = ballot.into_empty_buffers();
+                            }
+                        }
+                    } else {
+                        self.invalidate_priority_ballot();
+                    }
+                    return Ok(PrioritySubmission::Rune(receipt));
+                }
+                PrioritySubmission::Rune(self.rune(actor, action)?)
+            }
             PriorityAction::LegendResource(action) => {
                 if let crate::legend_resources::ActivationCredit::AmountRange {
                     first, last, ..
@@ -573,15 +670,21 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                     )
                 }
             }
-            PriorityAction::Hide(option) => return self.select_hide(option.choice, false),
-            PriorityAction::HideForEnergy(option) => return self.select_hide(option.choice, true),
+            PriorityAction::Hide(option) => {
+                return self.select_hide(option.choice, false);
+            }
+            PriorityAction::HideForEnergy(option) => {
+                return self.select_hide(option.choice, true);
+            }
             PriorityAction::RevealUnit(option) => {
                 PrioritySubmission::RevealUnit(self.reveal_unit(option)?)
             }
             PriorityAction::RevealGear(option) => {
                 PrioritySubmission::RevealGear(self.reveal_gear(option.choice)?)
             }
-            PriorityAction::Spell(option) => return self.select_spell(option),
+            PriorityAction::Spell(option) => {
+                return self.select_spell(option);
+            }
             PriorityAction::EndTurn => {
                 self.begin_ending(actor)?;
                 PrioritySubmission::EndTurn
@@ -595,15 +698,135 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
 
     pub fn observe(&self, seat: SeatId) -> Option<DuelObservation<'_>> {
         let cache = self.entry.observers.get(usize::from(seat.index()))?;
+        let enemy = SeatId::new(1 - seat.index())?;
+        let is_current = cache.is_current(&self.entry.world);
+        let board = cache.observe_view();
+        let chain = self.turn.priority().chain();
+        let declared_chain_players = if chain.is_empty() {
+            Vec::new()
+        } else {
+            chain
+                .iter()
+                .filter_map(|entry| match &entry.payload {
+                    Item::Trigger { prepared, .. } => {
+                        prepared.player_target().map(|player| (entry.id, player))
+                    }
+                    Item::Spell(spell) => spell.declared_player().map(|player| (entry.id, player)),
+                    _ => None,
+                })
+                .collect()
+        };
+        // Fast path: standard Priority ballot with no side-prompt fields active.
+        if matches!(self.projected_choice, ProjectedChoice::Priority { .. })
+            && self.producer_fee.is_none()
+            && self.counter_energy.is_none()
+            && self.damage_effects.pending.is_none()
+            && self.equipment_followups.choice.is_none()
+            && self.equipment_detach.is_none()
+            && !self.split_damage.waiting()
+            && self.optional_move.is_none()
+            && self.revealed_hand_choice.is_none()
+            && self.prediction_request.is_none()
+            && self.deck_inspection.is_none()
+            && self.inspection_pause.is_none()
+            && self.death_prompt().is_none()
+            && self.instructed_units.prompt().is_none()
+            && self.instructed_spells.prompt().is_none()
+            && self.shown_prediction_prompt().is_none()
+        {
+            let ballot = self.priority_ballot().filter(|ballot| {
+                ballot.actor() == seat && !board.cards.is_empty() && is_current
+            });
+            let candidates = ballot.is_some().then_some(board.candidates).flatten();
+            return Some(DuelObservation {
+                token_producer_request: None,
+                counter_energy_request: None,
+                chain_spell: None,
+                board,
+                visibility: ObserverVisibility {
+                    show_off: &self.show_off,
+                    inspection: None,
+                    information: self.information_view(),
+                    predict: &self.predict,
+                },
+                information_events: &self.information_events,
+                exchange_election_request: None,
+                exchange_restore_request: None,
+                opponent_request: None,
+                zone_trigger: None,
+                trigger_fee_request: None,
+                detach_equipment_request: None,
+                split_damage_request: None,
+                show_off_request: None,
+                shown_prediction_request: None,
+                optional_zone_move_request: None,
+                instructed_unit_request: None,
+                instructed_spell_play_request: None,
+                spell_opponent_request: None,
+                spell_buff_request: None,
+                damage_prevention_request: None,
+                spell_zone_first_request: None,
+                revealed_hand_request: None,
+                hand_selection_request: None,
+                equipment_host_request: None,
+                weaponmaster_request: None,
+                granted_attachment_request: None,
+                equipment_cost_request: None,
+                empower_cost_request: None,
+                controlled_unit_request: None,
+                instructed_spell_request: None,
+                linked_replay: None,
+                token_destination: None,
+                declared_chain_players,
+                chain,
+                ballot,
+                candidates,
+                deployment_resources: None,
+                deployment_object: None,
+                spell_resources: None,
+                spell_target: None,
+                spell_target_budget: None,
+                spell_target_deflect_cap: None,
+                spell_target_repair: None,
+                spell_modal: None,
+                spell_object: None,
+                trigger_target: None,
+                ordered_strike: None,
+                spell_repeat: None,
+                spell_repeat_target: None,
+                optional_spell_cost_request: None,
+                prediction: None,
+                deck_inspection: None,
+                inspection_choice: None,
+                world: &self.entry.world,
+                observer: cache,
+                facts: &self.facts,
+                hidden: &self.hidden,
+                death_replacement: None,
+                deployment_payment: None,
+                hidden_reserve: self
+                    .entry
+                    .zones
+                    .owned(enemy, SeatZone::BattlefieldReserve)?,
+                turn: self.turn.turn(),
+                phase: self.turn.phase(),
+                active: self.turn.active(),
+                priority: self.turn.priority().window().seat(),
+                points: [
+                    self.turn.scores().points(SeatId::new(0)?).ok()?,
+                    self.turn.scores().points(SeatId::new(1)?).ok()?,
+                ],
+            });
+        }
         let token_producer_request = self
             .producer_fee
             .as_ref()
             .and_then(token_producer::ProducerFee::prompt)
-            .filter(|&(_, actor)| actor == seat && cache.is_current(self.world()))
+            .filter(|&(_, actor)| actor == seat && is_current)
             .map(|(request, _)| (request, true))
             .or_else(|| {
                 self.producer_election()
-                    .filter(|_| cache.is_current(self.world()))
+                    .filter(|_| is_current)
                     .and_then(|election| election.request_for(seat))
                     .map(|request| (request, false))
             });
@@ -611,15 +834,13 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             .counter_energy
             .as_ref()
             .and_then(counter_energy::CounterEnergy::prompt)
-            .filter(|&(_, actor)| seat == actor && cache.is_current(self.world()))
+            .filter(|&(_, actor)| seat == actor && is_current)
             .map(|(request, _)| request);
         let chain_spell = self
             .chain_spell_choice()
-            .filter(|ballot| ballot.option().actor == seat && cache.is_current(self.world()));
-        let enemy = SeatId::new(1 - seat.index())?;
-        let board = cache.observe_view();
+            .filter(|ballot| ballot.option().actor == seat && is_current);
         let ballot = self.priority_ballot().filter(|ballot| {
-            ballot.actor() == seat && !board.cards.is_empty() && cache.is_current(&self.entry.world)
+            ballot.actor() == seat && !board.cards.is_empty() && is_current
         });
         let spell_modal = self.spell_modal().filter(|ballot| ballot.actor() == seat);
         let target_ballot = self
@@ -651,15 +872,11 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             .map(crate::spells::SpellObjectBallot::request);
         let trigger_target = self
             .targeted_trigger()
-            .filter(|ballot| {
-                ballot.request().chooser == seat && cache.is_current(&self.entry.world)
-            })
+            .filter(|ballot| ballot.request().chooser == seat && is_current)
             .map(|ballot| (ballot.request().request, ballot.stage()))
             .or_else(|| {
                 self.targeted_trigger_group()
-                    .filter(|ballot| {
-                        ballot.request.chooser == seat && cache.is_current(&self.entry.world)
-                    })
+                    .filter(|ballot| ballot.request.chooser == seat && is_current)
                     .map(|ballot| (ballot.request.request, TriggerTargetStage::Target))
             });
         let exchange_election_request = self
@@ -670,110 +887,106 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             .and_then(|ballot| ballot.visible_request(seat, cache, &self.entry.world));
         let opponent_request = self
             .opponent_trigger()
-            .filter(|ballot| {
-                ballot.request().chooser == seat && cache.is_current(&self.entry.world)
-            })
+            .filter(|ballot| ballot.request().chooser == seat && is_current)
             .map(|ballot| ballot.request().request);
         let zone_trigger = self
             .zone_trigger_choice()
             .map(|choice| choice.prompt())
-            .filter(|prompt| prompt.actor == seat && cache.is_current(&self.entry.world));
+            .filter(|prompt| prompt.actor == seat && is_current);
         let spell_opponent_request = self
             .spell_opponent()
-            .filter(|ballot| ballot.option().actor == seat && cache.is_current(&self.entry.world))
+            .filter(|ballot| ballot.option().actor == seat && is_current)
             .map(crate::spells::SpellOpponentBallot::request);
         let spell_buff_request = self
             .spell_buff_ballot()
-            .and_then(|ballot| ballot.visible_request(seat, cache.is_current(&self.entry.world)));
+            .and_then(|ballot| ballot.visible_request(seat, is_current));
         let damage_prevention_request = self
             .damage_effects
             .pending
             .as_ref()
             .and_then(|pending| pending.prompt())
-            .filter(|&(_, actor)| seat == actor && cache.is_current(&self.entry.world))
+            .filter(|&(_, actor)| seat == actor && is_current)
             .map(|(request, _)| request);
         let spell_zone_first_request = self
             .spell_zone_first()
-            .filter(|ballot| ballot.option().actor == seat && cache.is_current(&self.entry.world))
+            .filter(|ballot| ballot.option().actor == seat && is_current)
             .map(|ballot| (ballot.request(), ballot.selected_zone()));
         let revealed_hand_request = self
             .revealed_hand_prompt()
-            .filter(|(_, actor)| *actor == seat && cache.is_current(&self.entry.world))
+            .filter(|(_, actor)| *actor == seat && is_current)
             .map(|(request, _)| request);
         let hand_selection_request = self
             .hand_selection()
-            .and_then(|ballot| ballot.visible_request(seat, cache.is_current(&self.entry.world)));
+            .and_then(|ballot| ballot.visible_request(seat, is_current));
         let equipment_host_request = self
             .equipment_ballot()
-            .and_then(|ballot| ballot.visible_request(seat, cache.is_current(&self.entry.world)));
+            .and_then(|ballot| ballot.visible_request(seat, is_current));
         let weaponmaster_request = self
             .equipment_followups
             .choice
             .as_ref()
             .and_then(|choice| choice.prompt())
-            .filter(|&(_, actor)| actor == seat && cache.is_current(&self.entry.world))
+            .filter(|&(_, actor)| actor == seat && is_current)
             .map(|(request, _)| request);
         let granted_attachment_request = self
             .granted_attachment_ballot()
-            .filter(|ballot| ballot.choice.actor == seat && cache.is_current(&self.entry.world))
+            .filter(|ballot| ballot.choice.actor == seat && is_current)
             .map(|ballot| (ballot.request, ballot.choosing_equipment()));
-        let equipment_cost_request = self.equipment_ballot().and_then(|ballot| {
-            ballot.visible_cost_request(seat, cache.is_current(&self.entry.world))
-        });
+        let equipment_cost_request = self
+            .equipment_ballot()
+            .and_then(|ballot| ballot.visible_cost_request(seat, is_current));
         let empower_cost_request = self
             .empower_cost_ballot()
-            .and_then(|ballot| ballot.visible_request(seat, cache.is_current(&self.entry.world)));
+            .and_then(|ballot| ballot.visible_request(seat, is_current));
         let controlled_unit_request = self
             .controlled_unit_choice()
             .and_then(|choice| choice.visible_request(seat, cache, &self.entry.world));
-        let instructed_spell_request =
-            self.instructed_spell_request(seat, cache.is_current(&self.entry.world));
+        let instructed_spell_request = self.instructed_spell_request(seat, is_current);
         let trigger_fee_request = self
             .trigger_fee_ballot()
-            .and_then(|ballot| ballot.visible_request(seat, cache.is_current(&self.entry.world)))
+            .and_then(|ballot| ballot.visible_request(seat, is_current))
             .or_else(|| {
-                self.trigger_object_fee_ballot().and_then(|ballot| {
-                    ballot.visible_request(seat, cache.is_current(&self.entry.world))
-                })
+                self.trigger_object_fee_ballot()
+                    .and_then(|ballot| ballot.visible_request(seat, is_current))
             });
         let detach_equipment_request = self
             .equipment_detach
             .and_then(action_observers::EquipmentDetach::prompt)
-            .filter(|&(_, actor)| actor == seat && cache.is_current(&self.entry.world))
+            .filter(|&(_, actor)| actor == seat && is_current)
             .map(|(request, _)| request);
         let split_damage_request = self
             .split_damage
             .prompt()
-            .filter(|&(_, actor)| actor == seat && cache.is_current(&self.entry.world))
+            .filter(|&(_, actor)| actor == seat && is_current)
             .map(|(request, _)| request);
         let show_off_request = self
             .show_off_ballot()
             .map(show_off::ShowOffBallot::prompt)
-            .filter(|&(_, actor, _)| actor == seat && cache.is_current(&self.entry.world))
+            .filter(|&(_, actor, _)| actor == seat && is_current)
             .map(|(request, _, step)| (request, step));
         let shown_prediction_request = self
             .shown_prediction_prompt()
-            .filter(|&(_, actor)| actor == seat && cache.is_current(&self.entry.world))
+            .filter(|&(_, actor)| actor == seat && is_current)
             .map(|(request, _)| request);
         let optional_zone_move_request = self
             .optional_move
             .and_then(optional_move::OptionalMove::prompt)
-            .filter(|&(_, actor)| actor == seat && cache.is_current(&self.entry.world))
+            .filter(|&(_, actor)| actor == seat && is_current)
             .map(|(request, _)| request);
         let instructed_unit_request = self
             .instructed_units
             .prompt()
-            .filter(|&(_, actor, _)| actor == seat && cache.is_current(&self.entry.world))
+            .filter(|&(_, actor, _)| actor == seat && is_current)
             .map(|(request, _, step)| (request, step));
         let instructed_spell_play_request = self
             .instructed_spells
             .prompt()
-            .filter(|&(_, actor)| actor == seat && cache.is_current(&self.entry.world))
+            .filter(|&(_, actor)| actor == seat && is_current)
             .map(|(request, _)| request);
-        let linked_replay = self.visible_linked_replay(seat, cache.is_current(&self.entry.world));
+        let linked_replay = self.visible_linked_replay(seat, is_current);
         let token_destination = self
             .token_destination()
-            .filter(|ballot| ballot.actor() == seat && cache.is_current(&self.entry.world))
+            .filter(|ballot| ballot.actor() == seat && is_current)
             .map(|ballot| (ballot.request(), ballot.options_for(seat)));
         let ordered_strike = self
             .ordered_strike()
@@ -788,7 +1001,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         let spell_repeat_target = repeat_target_ballot.map(SpellRepeatTargets::request);
         let optional_spell_cost_request = self
             .optional_spell_cost()
-            .and_then(|cost| cost.visible_request(seat, cache.is_current(&self.entry.world)));
+            .and_then(|cost| cost.visible_request(seat, is_current));
         let spell_target_deflect_cap = target_ballot
             .and_then(SpellTargetBallot::deflect_cap)
             .or_else(|| spell_target_budget.and_then(|b| b.max_total_deflect))
@@ -819,7 +1032,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             .deployment_payment()
             .filter(|(_, pending)| pending.actor() == seat)
             .map(|(request, pending)| (request, pending.options_for(seat)));
-        let session_special = cache.is_current(&self.entry.world)
+        let session_special = is_current
             && board
                 .candidates
                 .and_then(|choices| choices.first())
@@ -918,20 +1131,8 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             instructed_spell_request,
             linked_replay,
             token_destination,
-            declared_chain_players: self
-                .turn
-                .priority()
-                .chain()
-                .iter()
-                .filter_map(|entry| match &entry.payload {
-                    Item::Trigger { prepared, .. } => {
-                        prepared.player_target().map(|player| (entry.id, player))
-                    }
-                    Item::Spell(spell) => spell.declared_player().map(|player| (entry.id, player)),
-                    _ => None,
-                })
-                .collect(),
-            chain: self.turn.priority().chain(),
+            declared_chain_players,
+            chain,
             ballot,
             candidates,
             deployment_resources,
@@ -1011,6 +1212,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         if matches!(
             self.projected_choice,
             ProjectedChoice::Priority { .. }
+                | ProjectedChoice::ExhaustedPriority { .. }
                 | ProjectedChoice::ChainSpell(_)
                 | ProjectedChoice::ShowOff(_)
                 | ProjectedChoice::HandSelection(_)
@@ -1045,7 +1247,8 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
     }
 
     pub(super) fn replace_priority_projection(&mut self, next: ProjectedChoice) {
-        if let ProjectedChoice::Priority { ballot, .. } =
+        if let ProjectedChoice::Priority { ballot, .. }
+        | ProjectedChoice::ExhaustedPriority { ballot, .. } =
             std::mem::replace(&mut self.projected_choice, next)
         {
             self.priority_buffers = ballot.into_empty_buffers();

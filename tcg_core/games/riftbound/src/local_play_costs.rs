@@ -1,6 +1,6 @@
 //! Evaluate signed play-cost modifiers at the declared destination.
 
-use std::{collections::BTreeMap, fmt};
+use std::fmt;
 
 use tcg_core::{CardDefId, EntityRef, SeatId, ZoneId};
 use tcg_ir::{
@@ -11,7 +11,12 @@ use tcg_ir::{
 };
 use tcg_pack::{ArchivedGamePack, ArchivedSlotKind, ArchivedSlotStatus};
 
-use crate::{history::apply_play_discounts, pack_symbol, setup::Zones};
+use crate::{
+    history::apply_play_discounts,
+    pack_symbol,
+    setup::Zones,
+    symbols::{CardRuleTable, zone_kind_mask},
+};
 
 #[cfg(test)]
 #[path = "local_play_costs/tests.rs"]
@@ -48,8 +53,8 @@ impl std::error::Error for LocalPlayCostError {}
 #[derive(Clone)]
 pub struct LocalPlayCosts<'p> {
     sources: ZoneId,
-    rules: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
-    chosen: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
+    rules: CardRuleTable<StaticSpecRef<'p>>,
+    chosen: CardRuleTable<StaticSpecRef<'p>>,
 }
 
 impl<'p> LocalPlayCosts<'p> {
@@ -59,9 +64,10 @@ impl<'p> LocalPlayCosts<'p> {
     ) -> Result<Self, LocalPlayCostError> {
         let layer = pack_symbol(pack, "layer", "play_cost");
         let battlefield = pack_symbol(pack, "card_type", "battlefield");
-        let mut rules: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>> = BTreeMap::new();
+        let card_count = pack.cards.len();
+        let mut rules = vec![Vec::<StaticSpecRef<'p>>::new(); card_count];
         let chosen_layer = pack_symbol(pack, "layer", "chosen_spell_cost");
-        let mut chosen: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>> = BTreeMap::new();
+        let mut chosen = vec![Vec::<StaticSpecRef<'p>>::new(); card_count];
         if let (Some(layer), Some(battlefield)) = (layer, battlefield) {
             for (index, definition) in pack.cards.iter().enumerate() {
                 let is_site = crate::has_type(definition, battlefield);
@@ -80,18 +86,63 @@ impl<'p> LocalPlayCosts<'p> {
                     let spec = read_static_spec(pack, card, slot)
                         .map_err(LocalPlayCostError::Declaration)?;
                     if Some(spec.layer.id) == chosen_layer {
-                        chosen.entry(card).or_default().push(spec);
+                        chosen[index].push(spec);
                     } else if is_site && spec.layer.id == layer {
-                        rules.entry(card).or_default().push(spec);
+                        rules[index].push(spec);
                     }
                 }
             }
         }
         Ok(Self {
             sources: zones.battlefield_cards,
-            rules,
-            chosen,
+            rules: CardRuleTable::from_grouped(card_count, rules, |spec| {
+                zone_kind_mask(&spec.active_zones)
+            }),
+            chosen: CardRuleTable::from_grouped(card_count, chosen, |spec| {
+                zone_kind_mask(&spec.active_zones)
+            }),
         })
+    }
+
+    /// Fast check: whether any card currently in `battlefield_cards` carries a `play_cost` rule.
+    #[inline]
+    pub(crate) fn has_active_site_rules(&self, world: &tcg_core::WorldState) -> bool {
+        if self.rules.is_empty() {
+            return false;
+        }
+        world
+            .members(self.sources)
+            .unwrap_or_default()
+            .iter()
+            .any(|&id| {
+                world
+                    .entity(id)
+                    .is_some_and(|state| self.rules.get(state.definition).is_some())
+            })
+    }
+
+    /// Fast check: whether any card in actor's Base or active Battlefields carries a `chosen_spell_cost` rule.
+    #[inline]
+    pub(crate) fn has_active_chosen_sources(
+        &self,
+        world: &tcg_core::WorldState,
+        zones: Zones,
+        actor: SeatId,
+    ) -> bool {
+        if self.chosen.is_empty() {
+            return false;
+        }
+        zones
+            .owned(actor, crate::setup::SeatZone::Base)
+            .into_iter()
+            .chain(zones.active_battlefields(world))
+            .any(|zone| {
+                world.members(zone).unwrap_or_default().iter().any(|&id| {
+                    world
+                        .entity(id)
+                        .is_some_and(|state| self.chosen.get(state.definition).is_some())
+                })
+            })
     }
 
     /// One energy-or-power reduction for each distinct selected source.
@@ -107,32 +158,58 @@ impl<'p> LocalPlayCosts<'p> {
         if self.chosen.is_empty() {
             return Ok(sources);
         }
-        for source in zones
-            .into_iter()
-            .flat_map(|zone| board.zone_members(zone).unwrap_or_default())
-        {
-            let Some(card) = board.card_definition(source) else {
-                continue;
-            };
-            let Some(rules) = self.chosen.get(&card) else {
-                continue;
-            };
-            if board.controller(source) != Some(actor) {
-                continue;
-            }
-            for rule in rules {
-                let discounts = rule
-                    .modifiers_for_actor(board, source, spell, actor)
-                    .map_err(LocalPlayCostError::Evaluation)?;
-                if discounts.is_empty() {
-                    continue;
+        for zone in zones {
+            let mut err = None;
+            let _ = board.visit_zone_members(zone, &mut |source| {
+                let Some(card) = board.card_definition(source) else {
+                    return true;
+                };
+                let Some(rules) = self.chosen.get(card) else {
+                    return true;
+                };
+                if board.controller(source) != Some(actor) {
+                    return true;
                 }
-                if discounts.len()!=2 || !resources.iter().all(|id|discounts.iter().any(|discount|matches!(discount,
-                    VmModifier::PlayCostDiscount{resource,discount:EvaluatedDiscount{amount:1,floor:0},destination:None,
-                    active_turn_only:false,first_matching_play_each_turn:false} if resource==id))) {
-                    return Err(LocalPlayCostError::InvalidModifier(card));
+                for rule in rules {
+                    match rule
+                        .modifiers_for_actor(board, source, spell, actor)
+                        .map_err(LocalPlayCostError::Evaluation)
+                    {
+                        Ok(discounts) => {
+                            if discounts.is_empty() {
+                                continue;
+                            }
+                            if discounts.len() != 2
+                                || !resources.iter().all(|id| {
+                                    discounts.iter().any(|discount| {
+                                        matches!(
+                                            discount,
+                                            VmModifier::PlayCostDiscount {
+                                                resource,
+                                                discount: EvaluatedDiscount { amount: 1, floor: 0 },
+                                                destination: None,
+                                                active_turn_only: false,
+                                                first_matching_play_each_turn: false,
+                                            } if resource == id
+                                        )
+                                    })
+                                })
+                            {
+                                err = Some(LocalPlayCostError::InvalidModifier(card));
+                                return false;
+                            }
+                            sources.push(source);
+                        }
+                        Err(e) => {
+                            err = Some(e);
+                            return false;
+                        }
+                    }
                 }
-                sources.push(source);
+                true
+            });
+            if let Some(e) = err {
+                return Err(e);
             }
         }
         Ok(sources)
@@ -221,35 +298,50 @@ impl<'p> LocalPlayCosts<'p> {
         if self.rules.is_empty() {
             return Ok(());
         }
-        for source in board.zone_members(self.sources).into_iter().flatten() {
+        let mut err = None;
+        let _ = board.visit_zone_members(self.sources, &mut |source| {
             let Some(card) = board.card_definition(source) else {
-                continue;
+                return true;
             };
-            let Some(rules) = self.rules.get(&card) else {
-                continue;
+            let Some(rules) = self.rules.get(card) else {
+                return true;
             };
             for spec in rules {
-                for modifier in spec
+                match spec
                     .modifiers_for_actor(board, source, request.object, request.actor)
-                    .map_err(LocalPlayCostError::Evaluation)?
+                    .map_err(LocalPlayCostError::Evaluation)
                 {
-                    let VmModifier::PlayCostDiscount {
-                        resource,
-                        discount,
-                        destination,
-                        active_turn_only,
-                        first_matching_play_each_turn,
-                    } = modifier
-                    else {
-                        return Err(LocalPlayCostError::InvalidModifier(card));
-                    };
-                    if destination.is_none_or(|destination| destination == request.destination)
-                        && (!active_turn_only || request.actor == request.active)
-                    {
-                        collect(source, resource, discount, first_matching_play_each_turn);
+                    Ok(modifiers) => {
+                        for modifier in modifiers {
+                            let VmModifier::PlayCostDiscount {
+                                resource,
+                                discount,
+                                destination,
+                                active_turn_only,
+                                first_matching_play_each_turn,
+                            } = modifier
+                            else {
+                                err = Some(LocalPlayCostError::InvalidModifier(card));
+                                return false;
+                            };
+                            if destination
+                                .is_none_or(|destination| destination == request.destination)
+                                && (!active_turn_only || request.actor == request.active)
+                            {
+                                collect(source, resource, discount, first_matching_play_each_turn);
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        err = Some(e);
+                        return false;
                     }
                 }
             }
+            true
+        });
+        if let Some(e) = err {
+            return Err(e);
         }
         Ok(())
     }

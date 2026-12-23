@@ -103,7 +103,7 @@ fn v5_overlap_trigger_fee_keeps_recycle_order_and_payment_receipt() {
                 energy: 2,
                 power: PowerRequirement::OneOf {
                     amount: 2,
-                    domains: vec![RuneDomain::Calm, RuneDomain::Mind],
+                    domains: DomainList::from([RuneDomain::Calm, RuneDomain::Mind]),
                 },
             };
             let mut bundle = fixture
@@ -165,7 +165,7 @@ fn v5_auto_floating_energy_and_coloured_reservation_are_atomic() {
         energy: 1,
         power: PowerRequirement::Adjusted {
             printed: 1,
-            domains: vec![RuneDomain::Calm],
+            domains: DomainList::single(RuneDomain::Calm),
             rainbow: 3,
             deflect_credit: 0,
         },
@@ -450,7 +450,7 @@ fn v136_progress_day_and_manual_chain_resources() {
             energy: 6,
             power: PowerRequirement::OneOf {
                 amount: 1,
-                domains: vec![RuneDomain::Mind]
+                domains: DomainList::single(RuneDomain::Mind)
             }
         }
     );
@@ -641,7 +641,7 @@ fn v136_hostile_takeover_mixed_domain_box_fee_and_atomic_rollback() {
             energy: 5,
             power: PowerRequirement::OneOf {
                 amount: 2,
-                domains: vec![RuneDomain::Mind, RuneDomain::Order]
+                domains: DomainList::from([RuneDomain::Mind, RuneDomain::Order])
             }
         }
     );

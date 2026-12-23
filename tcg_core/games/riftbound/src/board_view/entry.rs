@@ -1,30 +1,19 @@
 //! Read continuous deployment and unit effects from live, public sources.
 
 use super::*;
-use crate::pack_symbol;
 
 impl BoardView<'_, '_> {
-    pub(super) fn public_permanents(&self) -> impl Iterator<Item = EntityRef> {
-        let catalog = &self.model.catalog;
-        (0..self.world.zone_count())
-            .map(ZoneId)
-            .filter(move |&zone| {
-                self.zone_kind(zone).is_some_and(|kind| {
-                    [
-                        catalog.legend_kind,
-                        catalog.base_kind,
-                        catalog.battlefield_kind,
-                    ]
-                    .contains(&Some(kind))
-                })
-            })
+    pub(super) fn public_permanents(&self) -> impl Iterator<Item = EntityRef> + '_ {
+        let (public_zones, len) = self.model.presence_public_zones(self.world);
+        (0..len)
+            .map(move |i| public_zones[i])
             .flat_map(|zone| self.world.members(zone).unwrap_or_default())
             .filter_map(|&id| self.world.bind_entity(id))
     }
 
     pub(crate) fn tag_choices(&self, card: EntityRef) -> Vec<u32> {
         self.card_definition(card)
-            .and_then(|id| self.model.catalog.entry_choices.get(&id))
+            .and_then(|id| self.model.catalog.entry_choices.get(id))
             .into_iter()
             .flatten()
             .filter_map(|rule| rule.modifiers_for(self, card, card).ok())
@@ -38,14 +27,17 @@ impl BoardView<'_, '_> {
 
     pub(crate) fn permits_energy_hide(&self, actor: SeatId) -> bool {
         let catalog = &self.model.catalog;
-        let Some(id) = pack_symbol(catalog.pack, "trait", "hide_for_energy") else {
+        let Some(id) = catalog.symbols.trait_hide_for_energy else {
             return false;
         };
+        if self.board_rule_flags() & RULE_RESOURCE_RULES == 0 {
+            return false;
+        }
         self.public_permanents()
             .filter(|&source| self.controller(source) == Some(actor))
             .any(|source| {
                 self.card_definition(source)
-                    .and_then(|card| catalog.resource_rules.get(&card))
+                    .and_then(|card| catalog.resource_rules.get(card))
                     .into_iter()
                     .flatten()
                     .any(|rule| {
@@ -57,10 +49,10 @@ impl BoardView<'_, '_> {
 
     fn has_entry_rule(&self, actor: SeatId, predicate: impl Fn(VmModifier) -> bool) -> bool {
         let table = &self.model.catalog.entry_rules;
-        !table.is_empty()
+        (self.board_rule_flags() & RULE_ENTRY_RULES) != 0
             && self.public_permanents().any(|source| {
                 self.card_definition(source)
-                    .and_then(|card| table.get(&card))
+                    .and_then(|card| table.get(card))
                     .into_iter()
                     .flatten()
                     .any(|spec| {
@@ -87,10 +79,13 @@ impl BoardView<'_, '_> {
     /// signed gameplay payload, independent of either card's printed name.
     pub(crate) fn unit_token_replacement(&self, actor: SeatId) -> Option<CardDefId> {
         let catalog = &self.model.catalog;
-        let id = pack_symbol(catalog.pack, "trait", "replace_unit_token")?;
+        let id = catalog.symbols.trait_replace_unit_token?;
+        if catalog.entry_rules.is_empty() {
+            return None;
+        }
         self.public_permanents().find_map(|source| {
             let card = self.card_definition(source)?;
-            let rules = catalog.entry_rules.get(&card)?;
+            let rules = catalog.entry_rules.get(card)?;
             if !rules.iter().any(|rule| {
                 rule.modifiers_for_actor(self, source, source, actor)
                     .is_ok_and(|changes| changes.contains(&VmModifier::AddTrait(id)))
@@ -117,20 +112,25 @@ impl BoardView<'_, '_> {
     }
 
     pub(crate) fn grants_open_play(&self, actor: SeatId) -> bool {
-        let open = pack_symbol(self.model.catalog.pack, "trait", "play_to_open");
+        let Some(open) = self.model.catalog.symbols.trait_play_to_open else {
+            return false;
+        };
         self.has_entry_rule(
             actor,
-            |change| matches!(change, VmModifier::AddTrait(id) if Some(id) == open),
+            |change| matches!(change, VmModifier::AddTrait(id) if id == open),
         )
     }
 
     pub(crate) fn grants_lone_enemy_play(&self, actor: SeatId, card: EntityRef) -> bool {
-        let Some(tag) = pack_symbol(self.model.catalog.pack, "trait", "play_to_lone_enemy") else {
+        let Some(tag) = self.model.catalog.symbols.trait_play_to_lone_enemy else {
             return false;
         };
+        if self.model.catalog.entry_rules.is_empty() {
+            return false;
+        }
         let permits = |change| matches!(change, VmModifier::AddTrait(id) if id == tag);
         self.card_definition(card)
-            .and_then(|id| self.model.catalog.entry_rules.get(&id))
+            .and_then(|id| self.model.catalog.entry_rules.get(id))
             .into_iter()
             .flatten()
             .any(|rule| {
@@ -141,26 +141,31 @@ impl BoardView<'_, '_> {
     }
 
     pub(crate) fn prevents_effect_ready(&self, target: EntityRef) -> bool {
-        self.public_permanents().any(|source| {
-            self.controller(source).is_some_and(|controller| {
-                self.restricts_action_on(controller, source, target, "ready_by_effect")
+        (self.board_rule_flags() & RULE_BOARD_TARGET_RESTRICTIONS) != 0
+            && self.public_permanents().any(|source| {
+                self.controller(source).is_some_and(|controller| {
+                    self.restricts_action_on(controller, source, target, "ready_by_effect")
+                })
             })
-        })
     }
 
     pub(crate) fn prevents_unit_awaken(&self, target: EntityRef) -> bool {
-        self.public_permanents().any(|source| {
-            self.controller(source).is_some_and(|controller| {
-                self.restricts_action_on(controller, source, target, "awaken_unit")
+        (self.board_rule_flags() & RULE_BOARD_TARGET_RESTRICTIONS) != 0
+            && self.public_permanents().any(|source| {
+                self.controller(source).is_some_and(|controller| {
+                    self.restricts_action_on(controller, source, target, "awaken_unit")
+                })
             })
-        })
     }
 
     pub(crate) fn unused_unit_token_duplicators(&self, actor: SeatId) -> Vec<EntityRef> {
         let catalog = &self.model.catalog;
-        let Some(id) = pack_symbol(catalog.pack, "trait", "duplicate_unit_token_once") else {
+        let Some(id) = catalog.symbols.trait_duplicate_unit_token_once else {
             return Vec::new();
         };
+        if self.board_rule_flags() & RULE_ENTRY_RULES == 0 {
+            return Vec::new();
+        }
         self.public_permanents()
             .filter(|&source| {
                 self.controller(source) == Some(actor)
@@ -171,7 +176,7 @@ impl BoardView<'_, '_> {
                         == catalog.battlefield_kind
                     && self
                         .card_definition(source)
-                        .and_then(|card| catalog.entry_rules.get(&card))
+                        .and_then(|card| catalog.entry_rules.get(card))
                         .is_some_and(|rules| {
                             rules.iter().any(|rule| {
                                 rule.modifiers_for_actor(self, source, source, actor)
@@ -191,7 +196,7 @@ impl BoardView<'_, '_> {
         mut reduction: impl FnMut(EntityRef, i32),
     ) -> Option<()> {
         let catalog = &self.model.catalog;
-        if catalog.unit_stats.is_empty()
+        if (self.board_rule_flags() & RULE_UNIT_STATS) == 0
             || !self
                 .entity_zone(target)
                 .and_then(|z| self.zone_kind(z))
@@ -205,7 +210,7 @@ impl BoardView<'_, '_> {
         for source in self.public_permanents() {
             for rule in self
                 .text_definitions(source, self.card_definition(source)?)
-                .filter_map(|id| catalog.unit_stats.get(&id))
+                .filter_map(|id| catalog.unit_stats.get(id))
                 .flatten()
             {
                 // Each floor is evaluated against the already accumulated stat.
@@ -234,6 +239,9 @@ impl BoardView<'_, '_> {
         card: EntityRef,
     ) -> Result<u32, VmError> {
         let catalog = &self.model.catalog;
+        if (self.board_rule_flags() & RULE_SHOWDOWN_COST_RULES) == 0 {
+            return Ok(0);
+        }
         let Some((field, rules)) = self
             .services
             .facts
@@ -244,7 +252,7 @@ impl BoardView<'_, '_> {
                     field,
                     catalog
                         .showdown_cost_rules
-                        .get(&self.card_definition(field)?)?,
+                        .get(self.card_definition(field)?)?,
                 ))
             })
         else {
@@ -257,7 +265,7 @@ impl BoardView<'_, '_> {
             play_reaction: granted.then_some(card),
             ..*self
         };
-        let rainbow = pack_symbol(catalog.pack, "resource", "power_wild");
+        let rainbow = catalog.symbols.res_power_wild;
         let mut increase = 0u32;
         for rule in rules {
             for change in rule.modifiers_for_actor(&host, field, card, actor)? {
@@ -282,7 +290,7 @@ impl BoardView<'_, '_> {
         spell: EntityRef,
     ) -> Option<(EntityRef, Vec<EntityRef>, u16, u32)> {
         let catalog = &self.model.catalog;
-        if catalog.optional_play_costs.is_empty() {
+        if (self.board_rule_flags() & RULE_OPTIONAL_PLAY_COSTS) == 0 {
             return None;
         }
         for donor in (0..self.world.zone_count())
@@ -293,7 +301,7 @@ impl BoardView<'_, '_> {
         {
             let Some(rules) = self
                 .card_definition(donor)
-                .and_then(|id| catalog.optional_play_costs.get(&id))
+                .and_then(|id| catalog.optional_play_costs.get(id))
             else {
                 continue;
             };
@@ -312,14 +320,14 @@ impl BoardView<'_, '_> {
                 else {
                     continue;
                 };
-                if Some(*stat) != pack_symbol(catalog.pack, "stat", "unit_exhaust_cost")
-                    || Some(*resource) != pack_symbol(catalog.pack, "resource", "energy")
+                if Some(*stat) != catalog.symbols.stat_unit_exhaust_cost
+                    || Some(*resource) != catalog.symbols.res_energy
                     || discount.floor != 0
                 {
                     continue;
                 }
                 let required = u16::try_from(*amount).ok()?;
-                let unit = pack_symbol(catalog.pack, "card_type", "unit")?;
+                let unit = catalog.symbols.card_type_unit?;
                 let units = self
                     .public_permanents()
                     .filter(|&card| {
@@ -339,21 +347,32 @@ impl BoardView<'_, '_> {
 
     pub(crate) fn gear_discount_sources(&self, actor: SeatId) -> Vec<EntityRef> {
         let catalog = &self.model.catalog;
-        if catalog.optional_play_costs.is_empty() {
+        if (self.board_rule_flags() & RULE_OPTIONAL_PLAY_COSTS) == 0 {
             return Vec::new();
         }
-        self.public_permanents()
-            .filter(|&source| {
-                self.card_definition(source)
-                    .is_some_and(|card| catalog.optional_play_costs.contains_key(&card))
+        let Some(bf_kind) = catalog.battlefield_kind else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for zone in (0..self.world.zone_count()).map(ZoneId) {
+            if self.world.zone(zone).map(|z| u32::from(z.kind)) != Some(bf_kind) {
+                continue;
+            }
+            for &id in self.world.members(zone).unwrap_or_default() {
+                let Some(source) = self.world.bind_entity(id) else {
+                    continue;
+                };
+                if self
+                    .card_definition(source)
+                    .is_some_and(|card| catalog.optional_play_costs.contains_key(card))
                     && self.controller(source) == Some(actor)
-                    && self
-                        .entity_zone(source)
-                        .and_then(|zone| self.zone_kind(zone))
-                        == catalog.battlefield_kind
                     && !self.services.facts.used_gear_discounts.contains(&source)
-            })
-            .collect()
+                {
+                    out.push(source);
+                }
+            }
+        }
+        out
     }
 
     pub(crate) fn discount_gear(
@@ -366,7 +385,7 @@ impl BoardView<'_, '_> {
         for source in &self.services.facts.selected_gear_discounts {
             let rules = self
                 .card_definition(*source)
-                .and_then(|id| catalog.optional_play_costs.get(&id))
+                .and_then(|id| catalog.optional_play_costs.get(id))
                 .ok_or(VmError::InvalidChoice)?;
             if self.services.facts.used_gear_discounts.contains(source) {
                 return Err(VmError::InvalidChoice);
@@ -387,9 +406,9 @@ impl BoardView<'_, '_> {
                     else {
                         return Err(VmError::Malformed("invalid optional play cost"));
                     };
-                    if Some(resource) == pack_symbol(catalog.pack, "resource", "energy") {
+                    if Some(resource) == catalog.symbols.res_energy {
                         price.energy = discount.apply(price.energy);
-                    } else if Some(resource) == pack_symbol(catalog.pack, "resource", "power_wild")
+                    } else if Some(resource) == catalog.symbols.res_power_wild
                         && discount.floor == 0
                     {
                         price.power.reduce(discount.amount);
@@ -424,15 +443,15 @@ impl BoardView<'_, '_> {
                 .checked_add(self.services.facts.unit_cost_increase[usize::from(actor.index())])
                 .ok_or(VmError::Malformed("unit cost overflow"))?;
         }
-        if catalog.unit_cost_rules.is_empty() {
+        if (self.board_rule_flags() & RULE_UNIT_COST_RULES) == 0 {
             return Ok(());
         }
-        let energy = pack_symbol(catalog.pack, "resource", "energy");
+        let energy = catalog.symbols.res_energy;
         let mut discounts = Vec::new();
         for source in self.public_permanents() {
             let Some(rules) = self
                 .card_definition(source)
-                .and_then(|id| catalog.unit_cost_rules.get(&id))
+                .and_then(|id| catalog.unit_cost_rules.get(id))
             else {
                 continue;
             };

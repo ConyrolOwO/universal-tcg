@@ -692,7 +692,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     }
                     _ => return false,
                 };
-                pack_symbol(self.pack, "card_type", "gear").is_some_and(|gear| {
+                self.rules.symbols.card_type_gear.is_some_and(|gear| {
                     crate::has_type(&self.pack.cards[definition.0 as usize], gear)
                 })
             });
@@ -1013,7 +1013,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let card = active
             .cause_card
             .or_else(|| self.entity_card_def(active.cause.source))?;
-        let spell = pack_symbol(self.pack, "card_type", "spell")?;
+        let spell = self.rules.symbols.card_type_spell?;
         crate::has_type(&self.pack.cards[card.0 as usize], spell).then_some(active.cause)
     }
 
@@ -1131,9 +1131,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     ..captured
                 };
                 let pending_start = self.pending_triggers.len();
-                let observers = self.rules.triggers.capture_death(
+                let observers = self.rules.triggers.capture_death_board(
                     &self.entry.world,
-                    self,
+                    &self.view(),
                     &killed,
                     before,
                     self.turn.active(),

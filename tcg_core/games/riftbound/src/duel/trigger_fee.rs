@@ -517,7 +517,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     energy: 0,
                     power: PowerRequirement::OneOf {
                         amount: 1,
-                        domains: RuneDomain::ALL.to_vec(),
+                        domains: crate::resources::DomainList::ALL,
                     },
                 },
                 exhaust_source: false,
@@ -778,6 +778,106 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let capture = self.pending_triggers[index].clone();
         let chooser = capture.chooser;
         let mut paid_state = None;
+        if object.is_none() {
+            let mut payment_plan = None;
+            if announcement.accepted {
+                let fee = self
+                    .resource_trigger_fee(&capture)?
+                    .ok_or(BallotError::StaleRequest)?;
+                if fee.objects.is_some() {
+                    return Err(BallotError::InvalidOption.into());
+                }
+                let costs = self
+                    .quote_trigger_fee(&capture, &fee, &self.resources)
+                    .ok_or(BallotError::StaleRequest)?;
+                payment_plan = Some((fee, costs));
+                announcement.payment = Some(tcg_core::play::PaymentReceipt::default());
+            } else {
+                announcement.payment = None;
+            }
+            let mut prepared =
+                self.rules
+                    .triggers
+                    .prepare(capture.clone(), &self.view(), announcement)?;
+            let mut exhausted = None;
+            if let Some((fee, costs)) = payment_plan {
+                let source = capture.origin.source;
+                if fee.exhaust_source && self.entry.world.resolve_entity(source).is_none() {
+                    return Err(BallotError::StaleRequest.into());
+                }
+                let paid = if deflect == 0 {
+                    let mut paid = self.rules.runes.pay_trigger_cost(
+                        &mut self.entry.world,
+                        &mut self.resources,
+                        capture.origin.actor,
+                        source,
+                        &costs,
+                    )?;
+                    if fee.exhaust_source {
+                        self.entry.world.set_orientation(source.entity, EXHAUSTED)?;
+                        paid.stages[0].insert(
+                            0,
+                            PaymentFact::Objects {
+                                action: EXHAUST_SOURCE,
+                                selected: vec![source],
+                            },
+                        );
+                    }
+                    paid
+                } else {
+                    let mut world = self.entry.world.clone();
+                    let mut pools = self.resources.clone();
+                    let mut paid = self.rules.runes.pay_trigger_cost(
+                        &mut world,
+                        &mut pools,
+                        capture.origin.actor,
+                        source,
+                        &costs,
+                    )?;
+                    let funds = crate::triggers::zone_ballot::deflect::DeflectFunds {
+                        runes: &self.rules.runes,
+                        pools: &pools,
+                        effective_amount: &|_, _| None,
+                    };
+                    let cost = funds
+                        .quote(&world, capture.origin.actor, deflect)
+                        .ok_or(BallotError::InvalidOption)?;
+                    let deflect_paid = self.rules.runes.pay_trigger_cost(
+                        &mut world,
+                        &mut pools,
+                        capture.origin.actor,
+                        source,
+                        &cost,
+                    )?;
+                    paid.stages.extend(deflect_paid.stages);
+                    if fee.exhaust_source {
+                        world.set_orientation(source.entity, EXHAUSTED)?;
+                        paid.stages[0].insert(
+                            0,
+                            PaymentFact::Objects {
+                                action: EXHAUST_SOURCE,
+                                selected: vec![source],
+                            },
+                        );
+                    }
+                    self.entry.world = world;
+                    self.resources = pools;
+                    paid
+                };
+                if let Some(prepared) = &mut prepared {
+                    prepared.payment = Some(paid);
+                }
+                if fee.exhaust_source {
+                    exhausted = Some((chooser, source));
+                }
+            }
+            let chain = self.finish_prepared_trigger(index, prepared)?;
+            if let Some((actor, source)) = exhausted {
+                self.capture_orientation_change(actor, source)?;
+            }
+            self.projected_choice = ProjectedChoice::None;
+            return self.finish_targeted_trigger(chain);
+        }
         announcement.payment = if announcement.accepted {
             let fee = self
                 .resource_trigger_fee(&capture)?
@@ -881,17 +981,26 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     return Ok(result);
                 }
                 RETURN_TRIGGER_FEE => {
-                    let hand = pack_symbol(next.pack, "zone", "hand")
+                    let hand = next
+                        .rules
+                        .symbols
+                        .zone_hand
                         .ok_or(MatchError::MissingSymbol("hand"))?;
                     next.return_to_owners(actor, &selected, hand)?;
                 }
                 RECYCLE_SOURCE => {
-                    let deck = pack_symbol(next.pack, "zone", "deck")
+                    let deck = next
+                        .rules
+                        .symbols
+                        .zone_deck
                         .ok_or(MatchError::MissingSymbol("deck"))?;
                     next.return_to_owners(actor, &selected, deck)?;
                 }
                 BANISH_SOURCE_TRIGGER_FEE => {
-                    let banish = pack_symbol(next.pack, "zone", "banish")
+                    let banish = next
+                        .rules
+                        .symbols
+                        .zone_banish
                         .ok_or(MatchError::MissingSymbol("banish"))?;
                     next.return_to_owners(actor, &selected, banish)?;
                 }
@@ -949,7 +1058,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     energy: 0,
                     power: PowerRequirement::OneOf {
                         amount,
-                        domains: vec![domain],
+                        domains: crate::resources::DomainList::single(domain),
                     },
                 }
             };
@@ -1047,7 +1156,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     };
                     power = PowerRequirement::OneOf {
                         amount: u32::try_from(eval.int(amount.index)?)?,
-                        domains: vec![domain],
+                        domains: crate::resources::DomainList::single(domain),
                     };
                 }
                 PaymentRef::AnyResource {
@@ -1060,7 +1169,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     {
                         return Ok(None);
                     }
-                    let domains: Vec<_> = RuneDomain::ALL
+                    let domains: crate::resources::DomainList = RuneDomain::ALL
                         .into_iter()
                         .filter(|&domain| {
                             resources
@@ -1208,8 +1317,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     let actor = capture.origin.actor;
                     let hand = self.zones().owned(actor, SeatZone::Hand);
                     let discard = matches!(action, ObjectCostActionRef::Discard);
-                    let permanents =
-                        ["unit", "gear"].map(|kind| pack_symbol(self.pack, "card_type", kind));
+                    let permanents = [
+                        self.rules.symbols.card_type_unit,
+                        self.rules.symbols.card_type_gear,
+                    ];
                     let kind = if discard {
                         DISCARD_TRIGGER_FEE
                     } else {
@@ -1247,13 +1358,13 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     count: [1, 1],
                     bind: None,
                 } if objects.is_none()
-                    && (Some(counter.id) == pack_symbol(self.pack, "counter", "buff")
-                        || Some(counter.id) == pack_symbol(self.pack, "counter", "empowered"))
+                    && (Some(counter.id) == self.rules.symbols.ctr_buff
+                        || Some(counter.id) == self.rules.symbols.ctr_empowered)
                     && eval.int(amount.index)? == 1 =>
                 {
                     let actor = capture.origin.actor;
                     let is_empower =
-                        Some(counter.id) == pack_symbol(self.pack, "counter", "empowered");
+                        Some(counter.id) == self.rules.symbols.ctr_empowered;
                     let legend_zone = self.zones().owned(actor, SeatZone::Legend);
                     let mut legal = Vec::new();
                     for object in eval.host.entities() {

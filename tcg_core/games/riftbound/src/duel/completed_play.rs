@@ -170,15 +170,15 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     ) -> Result<Vec<CapturedTrigger>> {
         let actor = play.actor;
         if self.world().zone(origin).is_some_and(|zone| {
-            Some(u32::from(zone.kind)) != pack_symbol(self.pack, "zone", "hand")
-        }) && let Some(symbol) = pack_symbol(self.pack, "play_fact", "played_outside_hand")
+            Some(u32::from(zone.kind)) != self.rules.symbols.zone_hand
+        }) && let Some(symbol) = self.rules.symbols.play_fact_played_outside_hand
             && let Some(known) = facts.with(symbol)
         {
             facts = known;
         }
         if let CompletedPlayKind::Card { payment, .. } = play.kind
             && deployment_kind.is_none()
-            && let Some(symbol) = pack_symbol(self.pack, "play_fact", "paid_four_energy")
+            && let Some(symbol) = self.rules.symbols.play_fact_paid_four_energy
         {
             let spent = self
                 .rules
@@ -191,8 +191,8 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 facts = known;
             }
         }
-        if let Some(symbol) = pack_symbol(self.pack, "play_fact", "no_experience_paid")
-            && let Some(xp) = pack_symbol(self.pack, "resource", "experience")
+        if let Some(symbol) = self.rules.symbols.play_fact_no_experience_paid
+            && let Some(xp) = self.rules.symbols.res_experience
             && !matches!(play.kind, CompletedPlayKind::Card { payment, .. }
                 if payment.spent_amount(actor, ResourceId(xp as u8)) > 0)
             && let Some(known) = facts.with(symbol)
@@ -200,14 +200,13 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             facts = known;
         }
         if disclosed
-            && let Some(symbol) =
-                pack_symbol(self.pack, "play_fact", show_off::COMPLETED_DISCLOSURE)
+            && let Some(symbol) = self.rules.symbols.play_fact_completed_disclosure
             && let Some(known) = facts.with(symbol)
         {
             facts = known;
         }
         if self.turn.priority().showdown().is_some()
-            && let Some(symbol) = pack_symbol(self.pack, "play_fact", "during_showdown")
+            && let Some(symbol) = self.rules.symbols.play_fact_during_showdown
             && let Some(known) = facts.with(symbol)
         {
             facts = known;
@@ -220,21 +219,17 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             deployment_kind.map(|kind| self.rules.deployment.play_card_type(kind));
         // Snapshot the printed cost once. Discounts, alternative payments and
         // later zone changes must not change a completed play's event amount.
-        let printed_energy = pack_symbol(self.pack, "stat", "energy")
+        let printed_energy = self
+            .rules
+            .symbols
+            .stat_energy
             .and_then(|stat| self.view().printed_stat(play.object, stat));
         let mut captured = Vec::new();
-        for name in [
-            "immediate_completed_play",
-            "completed_play_before_observers",
-            "play_card",
-            "completed_play",
-            "completed_play_with_return",
-            "completed_play_after_observers",
-        ] {
-            let Some(kind) = self.event_kind(name) else {
+        for (slot_idx, kind) in self.rules.completed_play_events.into_iter().enumerate() {
+            let Some(kind) = kind else {
                 continue;
             };
-            let amount = if name == "completed_play_with_return" {
+            let amount = if slot_idx == 4 {
                 if returned_energy.is_none() {
                     continue;
                 }
@@ -242,7 +237,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             } else {
                 printed_energy
             };
-            let immediate = name == "immediate_completed_play";
+            let immediate = slot_idx == 0;
             if immediate && !self.rules.triggers.card_observes(play.definition, kind) {
                 continue;
             }
@@ -262,14 +257,25 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 },
                 ..basis
             };
-            let captures = self.rules.triggers.capture_filtered(
-                &self.entry.world,
-                &self.view(),
-                &event,
-                self.turn.active(),
-                |_, _| 0,
-                |donor| !immediate || donor == play.object,
-            )?;
+            let view = self.view();
+            let captures = if immediate {
+                self.rules.triggers.capture_board_donor(
+                    &self.entry.world,
+                    &view,
+                    &event,
+                    self.turn.active(),
+                    |_, _| 0,
+                    play.object,
+                )?
+            } else {
+                self.rules.triggers.capture_board(
+                    &self.entry.world,
+                    &view,
+                    &event,
+                    self.turn.active(),
+                    |_, _| 0,
+                )?
+            };
             if immediate {
                 self.apply_immediate_entry(captures, play.object)?;
             } else {

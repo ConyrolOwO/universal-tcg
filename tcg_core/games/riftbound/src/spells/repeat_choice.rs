@@ -44,7 +44,7 @@ impl RepeatQuote {
                 printed
                     .checked_add(self.power)
                     .ok_or(SpellError::Unaffordable)?,
-                vec![domain],
+                crate::resources::DomainList::single(domain),
             )
         } else {
             base.power.clone()
@@ -333,7 +333,10 @@ impl<'p> Spells<'p> {
                 let total = existing
                     .checked_add(extra)
                     .ok_or(SpellError::Unaffordable)?;
-                cost.power = cost.power.with_printed(total, domains.to_vec());
+                cost.power = cost.power.with_printed(
+                    total,
+                    crate::resources::DomainList::from_slice(domains),
+                );
             } else if current == RuneDomain::ALL {
                 let rainbow = cost
                     .power
@@ -342,7 +345,7 @@ impl<'p> Spells<'p> {
                     .ok_or(SpellError::Unaffordable)?;
                 cost.power = PowerRequirement::Adjusted {
                     printed: extra,
-                    domains: domains.to_vec(),
+                    domains: crate::resources::DomainList::from_slice(domains),
                     rainbow,
                     deflect_credit: cost.power.deflect_credit(),
                 };
@@ -354,7 +357,7 @@ impl<'p> Spells<'p> {
                     .ok_or(SpellError::Unaffordable)?;
                 cost.power = PowerRequirement::Adjusted {
                     printed: existing,
-                    domains: current.to_vec(),
+                    domains: crate::resources::DomainList::from_slice(current),
                     rainbow,
                     deflect_credit: cost.power.deflect_credit(),
                 };

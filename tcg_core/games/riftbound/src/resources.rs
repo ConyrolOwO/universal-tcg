@@ -1,6 +1,6 @@
 //! Basic rune actions and ordinary Riftbound Energy and Power payments.
 
-use std::{collections::BTreeMap, fmt};
+use std::{fmt, ops::Deref, sync::Arc};
 
 mod auto;
 
@@ -100,6 +100,184 @@ impl RuneAction {
     }
 }
 
+/// Stack-allocated list of up to 6 `RuneDomain` values (zero heap allocation).
+#[derive(Clone, Copy, Debug, Eq)]
+pub struct DomainList {
+    items: [RuneDomain; 6],
+    len: u8,
+}
+
+impl DomainList {
+    pub const EMPTY: Self = Self {
+        items: [RuneDomain::Body; 6],
+        len: 0,
+    };
+
+    pub const ALL: Self = Self {
+        items: RuneDomain::ALL,
+        len: 6,
+    };
+
+    #[inline]
+    pub const fn single(domain: RuneDomain) -> Self {
+        let mut items = [RuneDomain::Body; 6];
+        items[0] = domain;
+        Self { items, len: 1 }
+    }
+
+    #[inline]
+    pub fn from_slice(slice: &[RuneDomain]) -> Self {
+        assert!(slice.len() <= 6, "at most 6 RuneDomain entries supported");
+        let mut items = [RuneDomain::Body; 6];
+        items[..slice.len()].copy_from_slice(slice);
+        Self {
+            items,
+            len: slice.len() as u8,
+        }
+    }
+
+    #[inline]
+    pub fn push(&mut self, domain: RuneDomain) {
+        let idx = usize::from(self.len);
+        assert!(idx < 6, "DomainList capacity exceeded");
+        self.items[idx] = domain;
+        self.len += 1;
+    }
+
+    #[inline]
+    pub fn as_slice(&self) -> &[RuneDomain] {
+        &self.items[..usize::from(self.len)]
+    }
+}
+
+impl Default for DomainList {
+    #[inline]
+    fn default() -> Self {
+        Self::EMPTY
+    }
+}
+
+impl PartialEq for DomainList {
+    #[inline]
+    fn eq(&self, other: &Self) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl PartialEq<[RuneDomain]> for DomainList {
+    #[inline]
+    fn eq(&self, other: &[RuneDomain]) -> bool {
+        self.as_slice() == other
+    }
+}
+
+impl<const N: usize> PartialEq<[RuneDomain; N]> for DomainList {
+    #[inline]
+    fn eq(&self, other: &[RuneDomain; N]) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl PartialEq<Vec<RuneDomain>> for DomainList {
+    #[inline]
+    fn eq(&self, other: &Vec<RuneDomain>) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl Deref for DomainList {
+    type Target = [RuneDomain];
+
+    #[inline]
+    fn deref(&self) -> &[RuneDomain] {
+        self.as_slice()
+    }
+}
+
+pub struct DomainListIter {
+    items: [RuneDomain; 6],
+    index: u8,
+    len: u8,
+}
+
+impl Iterator for DomainListIter {
+    type Item = RuneDomain;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.index < self.len {
+            let item = self.items[usize::from(self.index)];
+            self.index += 1;
+            Some(item)
+        } else {
+            None
+        }
+    }
+
+    #[inline]
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let rem = usize::from(self.len - self.index);
+        (rem, Some(rem))
+    }
+}
+
+impl ExactSizeIterator for DomainListIter {}
+
+impl IntoIterator for DomainList {
+    type Item = RuneDomain;
+    type IntoIter = DomainListIter;
+
+    #[inline]
+    fn into_iter(self) -> Self::IntoIter {
+        DomainListIter {
+            items: self.items,
+            index: 0,
+            len: self.len,
+        }
+    }
+}
+
+impl<'a> IntoIterator for &'a DomainList {
+    type Item = &'a RuneDomain;
+    type IntoIter = std::slice::Iter<'a, RuneDomain>;
+
+    #[inline]
+    fn into_iter(self) -> Self::IntoIter {
+        self.as_slice().iter()
+    }
+}
+
+impl FromIterator<RuneDomain> for DomainList {
+    fn from_iter<T: IntoIterator<Item = RuneDomain>>(iter: T) -> Self {
+        let mut list = Self::EMPTY;
+        for domain in iter {
+            list.push(domain);
+        }
+        list
+    }
+}
+
+impl From<&[RuneDomain]> for DomainList {
+    #[inline]
+    fn from(slice: &[RuneDomain]) -> Self {
+        Self::from_slice(slice)
+    }
+}
+
+impl<const N: usize> From<[RuneDomain; N]> for DomainList {
+    #[inline]
+    fn from(array: [RuneDomain; N]) -> Self {
+        Self::from_slice(&array)
+    }
+}
+
+impl From<Vec<RuneDomain>> for DomainList {
+    #[inline]
+    fn from(vec: Vec<RuneDomain>) -> Self {
+        Self::from_slice(&vec)
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PowerRequirement {
     None,
@@ -112,28 +290,30 @@ pub enum PowerRequirement {
     /// A printed box can be paid using any combination of these domains.
     OneOf {
         amount: u32,
-        domains: Vec<RuneDomain>,
+        domains: DomainList,
     },
     Adjusted {
         printed: u32,
-        domains: Vec<RuneDomain>,
+        domains: DomainList,
         rainbow: u32,
         deflect_credit: u32,
     },
 }
 
 impl PowerRequirement {
+    #[inline]
     pub(crate) fn printed(&self) -> (u32, &[RuneDomain]) {
         match self {
             Self::Additional { base, .. } => base.printed(),
             Self::None => (0, &[]),
-            Self::OneOf { amount, domains } => (*amount, domains),
+            Self::OneOf { amount, domains } => (*amount, domains.as_slice()),
             Self::Adjusted {
                 printed, domains, ..
-            } => (*printed, domains),
+            } => (*printed, domains.as_slice()),
         }
     }
 
+    #[inline]
     pub(crate) fn rainbow(&self) -> u32 {
         match self {
             Self::Additional { base, .. } => base.rainbow(),
@@ -142,6 +322,7 @@ impl PowerRequirement {
         }
     }
 
+    #[inline]
     pub(crate) fn deflect_credit(&self) -> u32 {
         match self {
             Self::Additional { base, .. } => base.deflect_credit(),
@@ -150,6 +331,7 @@ impl PowerRequirement {
         }
     }
 
+    #[inline]
     pub(crate) fn total(&self) -> u32 {
         if let Self::Additional { base, amount, .. } = self {
             return base.total().saturating_add(*amount);
@@ -157,7 +339,8 @@ impl PowerRequirement {
         self.printed().0.saturating_add(self.rainbow())
     }
 
-    pub(crate) fn with_printed(&self, printed: u32, domains: Vec<RuneDomain>) -> Self {
+    #[inline]
+    pub(crate) fn with_printed(&self, printed: u32, domains: DomainList) -> Self {
         match self {
             Self::Additional {
                 base,
@@ -202,10 +385,11 @@ impl PowerRequirement {
             return 0;
         }
         let (printed, domains) = self.printed();
+        let domains = DomainList::from_slice(domains);
         let paid = printed.min(amount);
         let rainbow_paid = self.rainbow().min(amount - paid);
         let rainbow = self.rainbow() - rainbow_paid;
-        let mut next = self.with_printed(printed - paid, domains.to_vec());
+        let mut next = self.with_printed(printed - paid, domains);
         if let Self::Adjusted {
             rainbow: remaining, ..
         } = &mut next
@@ -225,9 +409,10 @@ impl PowerRequirement {
             return;
         }
         let (printed, domains) = self.printed();
+        let domains = DomainList::from_slice(domains);
         *self = Self::Adjusted {
             printed,
-            domains: domains.to_vec(),
+            domains,
             rainbow: self.rainbow().saturating_add(increase),
             deflect_credit: self.deflect_credit(),
         };
@@ -283,15 +468,250 @@ pub struct RuneRules {
     power: [ResourceId; RuneDomain::ALL.len()],
     rune_kind: u8,
     resource_timing: u16,
-    domains: BTreeMap<CardDefId, RuneDomain>,
+    domains: Arc<[Option<RuneDomain>]>,
     payment_version: PaymentVersion,
-    hints: Option<std::sync::Arc<auto::Hints>>,
+    hints: Option<Arc<auto::Hints>>,
 }
 
 #[derive(Clone, Copy)]
 struct RuneZones {
     board: ZoneId,
     deck: ZoneId,
+}
+
+/// Precomputed snapshot of an actor's live runes and held ordinary resource pools.
+/// Valid across an immutable `(world, pools, actor)` query batch.
+#[derive(Clone, Copy)]
+pub(crate) struct RuneSummary {
+    valid: bool,
+    power_pools_valid: bool,
+    held_energy: u32,
+    ready_runes: u32,
+    stored_power: [u32; 6],
+    stored_wild: u32,
+    domain_runes: [u32; 6],
+    total_runes: u32,
+}
+
+impl RuneSummary {
+    pub(crate) fn read(
+        runes: &RuneRules,
+        world: &WorldState,
+        pools: &ResourcePools,
+        actor: SeatId,
+    ) -> Self {
+        if actor.index() >= world.seat_count() {
+            return Self {
+                valid: false,
+                power_pools_valid: false,
+                held_energy: 0,
+                ready_runes: 0,
+                stored_power: [0; 6],
+                stored_wild: 0,
+                domain_runes: [0; 6],
+                total_runes: 0,
+            };
+        }
+        let Some(held_energy) = pools.amount(actor, runes.energy) else {
+            return Self {
+                valid: false,
+                power_pools_valid: false,
+                held_energy: 0,
+                ready_runes: 0,
+                stored_power: [0; 6],
+                stored_wild: 0,
+                domain_runes: [0; 6],
+                total_runes: 0,
+            };
+        };
+        let mut stored_power = [0u32; 6];
+        let mut power_pools_valid = true;
+        for domain in RuneDomain::ALL {
+            match pools.amount(actor, runes.power(domain)) {
+                Some(amount) => stored_power[domain as usize] = amount,
+                None => power_pools_valid = false,
+            }
+        }
+        let stored_wild = match pools.amount(actor, runes.wild) {
+            Some(amount) => amount,
+            None => {
+                power_pools_valid = false;
+                0
+            }
+        };
+        let mut ready_runes = 0u32;
+        let mut domain_runes = [0u32; 6];
+        let mut total_runes = 0u32;
+        if let Some(members) = runes
+            .zones
+            .get(usize::from(actor.index()))
+            .and_then(|zones| world.members(zones.board))
+        {
+            for &entity in members {
+                if let Some(state) = world.entity(entity)
+                    && state.owner == actor
+                    && state.controller == actor
+                    && (state.orientation == READY || state.orientation == EXHAUSTED)
+                    && let Some(domain) = runes.domain(state.definition)
+                {
+                    if state.orientation == READY {
+                        ready_runes += 1;
+                    }
+                    domain_runes[domain as usize] += 1;
+                    total_runes += 1;
+                }
+            }
+        }
+        Self {
+            valid: true,
+            power_pools_valid,
+            held_energy,
+            ready_runes,
+            stored_power,
+            stored_wild,
+            domain_runes,
+            total_runes,
+        }
+    }
+
+    #[inline]
+    pub(crate) fn can_afford(&self, cost: &BoxCost, extra_wild: u32) -> bool {
+        self.can_afford_with_tax(cost, extra_wild)
+    }
+
+    /// Zero-allocation affordability check for `cost` plus optional Deflect `tax`
+    /// when no restricted (scoped) credits are present in `pools`.
+    #[inline]
+    pub(crate) fn can_afford_with_tax(&self, cost: &BoxCost, tax: u32) -> bool {
+        if !self.valid {
+            return false;
+        }
+        let missing_energy = cost.energy.saturating_sub(self.held_energy);
+        if self.ready_runes < missing_energy {
+            return false;
+        }
+        let effective_tax = tax.saturating_sub(cost.power.deflect_credit());
+        let power_total = cost.power.total();
+        if power_total == 0 && effective_tax == 0 {
+            return true;
+        }
+        if !self.power_pools_valid {
+            return false;
+        }
+        // Fast path: single-domain OneOf with no deflect tax (most common card cost).
+        if effective_tax == 0
+            && let PowerRequirement::OneOf { amount, domains } = &cost.power
+            && domains.len() == 1
+        {
+            let idx = domains.as_slice()[0] as usize;
+            let avail = self.stored_power[idx]
+                .saturating_add(self.stored_wild)
+                .saturating_add(self.domain_runes[idx]);
+            return *amount <= avail;
+        }
+        let mut stored = self.stored_power;
+        let mut stored_wild = self.stored_wild;
+        let mut domain_runes = self.domain_runes;
+        let mut total_runes = self.total_runes;
+        let consume_one_of = |mut missing: u32,
+                              domains: &[RuneDomain],
+                              stored: &mut [u32; 6],
+                              stored_wild: &mut u32,
+                              domain_runes: &mut [u32; 6],
+                              total_runes: &mut u32|
+         -> bool {
+            if missing > 0 && domains.is_empty() {
+                return false;
+            }
+            let mut seen = [false; 6];
+            for &domain in domains {
+                let idx = domain as usize;
+                if seen[idx] {
+                    return false;
+                }
+                seen[idx] = true;
+                let take = missing.min(stored[idx]);
+                stored[idx] -= take;
+                missing -= take;
+            }
+            let wild_take = missing.min(*stored_wild);
+            *stored_wild -= wild_take;
+            missing -= wild_take;
+            if missing == 0 {
+                return true;
+            }
+            for &domain in domains {
+                let idx = domain as usize;
+                let take = missing.min(domain_runes[idx]);
+                domain_runes[idx] -= take;
+                *total_runes -= take;
+                missing -= take;
+                if missing == 0 {
+                    return true;
+                }
+            }
+            false
+        };
+        if power_total != 0 {
+            let mut power = &cost.power;
+            while let PowerRequirement::Additional {
+                base,
+                domain,
+                amount,
+            } = power
+            {
+                if !consume_one_of(
+                    *amount,
+                    &[*domain],
+                    &mut stored,
+                    &mut stored_wild,
+                    &mut domain_runes,
+                    &mut total_runes,
+                ) {
+                    return false;
+                }
+                power = base;
+            }
+            let (printed, domains) = cost.power.printed();
+            if printed != 0
+                && !consume_one_of(
+                    printed,
+                    domains,
+                    &mut stored,
+                    &mut stored_wild,
+                    &mut domain_runes,
+                    &mut total_runes,
+                )
+            {
+                return false;
+            }
+            let rainbow = cost.power.rainbow();
+            if rainbow != 0
+                && !consume_one_of(
+                    rainbow,
+                    &RuneDomain::ALL,
+                    &mut stored,
+                    &mut stored_wild,
+                    &mut domain_runes,
+                    &mut total_runes,
+                )
+            {
+                return false;
+            }
+        }
+        if effective_tax != 0 {
+            let stored_sum = stored
+                .iter()
+                .fold(0u32, |acc, &x| acc.saturating_add(x));
+            let flex = stored_sum
+                .saturating_add(stored_wild)
+                .saturating_add(total_runes);
+            if flex < effective_tax {
+                return false;
+            }
+        }
+        true
+    }
 }
 
 impl RuneRules {
@@ -353,7 +773,7 @@ impl RuneRules {
             .ok_or_else(|| ResourceError::MissingSymbol("resource_ability".into()))?;
         let rune_type = pack_symbol(pack, "card_type", "rune")
             .ok_or_else(|| ResourceError::MissingSymbol("rune".into()))?;
-        let mut domains = BTreeMap::new();
+        let mut domains = vec![None; pack.cards.len()];
         for (index, card) in pack
             .cards
             .iter()
@@ -365,10 +785,7 @@ impl RuneRules {
             else {
                 return Err(ResourceError::InvalidCard(id));
             };
-            domains.insert(
-                id,
-                RuneDomain::parse(domain).ok_or(ResourceError::InvalidCard(id))?,
-            );
+            domains[index] = Some(RuneDomain::parse(domain).ok_or(ResourceError::InvalidCard(id))?);
         }
         Ok(Self {
             zones,
@@ -377,26 +794,30 @@ impl RuneRules {
             power,
             rune_kind,
             resource_timing,
-            domains,
+            domains: domains.into(),
             payment_version: PaymentVersion::Legacy,
             hints: None,
         })
     }
 
+    #[inline]
     pub const fn energy(&self) -> ResourceId {
         self.energy
     }
 
+    #[inline]
     pub const fn power(&self, domain: RuneDomain) -> ResourceId {
         self.power[domain as usize]
     }
 
+    #[inline]
     pub const fn wild(&self) -> ResourceId {
         self.wild
     }
 
+    #[inline]
     pub fn domain(&self, card: CardDefId) -> Option<RuneDomain> {
-        self.domains.get(&card).copied()
+        self.domains.get(card.0 as usize).copied().flatten()
     }
 
     /// Append private priority options in physical rune order, Exhaust before Recycle.
@@ -529,6 +950,172 @@ impl RuneRules {
         self.quote_box_for(world, pools, actor, cost, None)
     }
 
+    /// Zero-allocation affordability check mathematically equivalent to
+    /// `self.quote_box_for(world, pools, actor, cost, None).is_some()`.
+    pub(crate) fn can_afford_box(
+        &self,
+        world: &WorldState,
+        pools: &ResourcePools,
+        actor: SeatId,
+        cost: &BoxCost,
+    ) -> bool {
+        if actor.index() >= world.seat_count() {
+            return false;
+        }
+        let Some(held_energy) = pools.amount(actor, self.energy) else {
+            return false;
+        };
+        let missing_energy = cost.energy.saturating_sub(held_energy);
+        let power_total = cost.power.total();
+        if missing_energy == 0 && power_total == 0 {
+            return true;
+        }
+        let mut ready_count = 0u32;
+        let mut domain_runes = [0u32; 6];
+        let mut total_runes = 0u32;
+        if let Some(members) = self
+            .zones
+            .get(usize::from(actor.index()))
+            .and_then(|zones| world.members(zones.board))
+        {
+            if power_total == 0 {
+                if (members.len() as u32) < missing_energy {
+                    return false;
+                }
+                for &entity in members {
+                    if let Some(state) = world.entity(entity)
+                        && state.owner == actor
+                        && state.controller == actor
+                        && state.orientation == READY
+                        && self.domain(state.definition).is_some()
+                    {
+                        ready_count += 1;
+                        if ready_count >= missing_energy {
+                            return true;
+                        }
+                    }
+                }
+                return ready_count >= missing_energy;
+            }
+            for &entity in members {
+                if let Some(state) = world.entity(entity)
+                    && state.owner == actor
+                    && state.controller == actor
+                    && (state.orientation == READY || state.orientation == EXHAUSTED)
+                    && let Some(domain) = self.domain(state.definition)
+                {
+                    if state.orientation == READY {
+                        ready_count += 1;
+                    }
+                    domain_runes[domain as usize] += 1;
+                    total_runes += 1;
+                }
+            }
+        }
+        if ready_count < missing_energy {
+            return false;
+        }
+        if power_total == 0 {
+            return true;
+        }
+        let mut stored = [0u32; 6];
+        for domain in RuneDomain::ALL {
+            let Some(amount) = pools.amount(actor, self.power(domain)) else {
+                return false;
+            };
+            stored[domain as usize] = amount;
+        }
+        let Some(mut stored_wild) = pools.amount(actor, self.wild) else {
+            return false;
+        };
+        let consume_one_of = |mut missing: u32,
+                              domains: &[RuneDomain],
+                              stored: &mut [u32; 6],
+                              stored_wild: &mut u32,
+                              domain_runes: &mut [u32; 6],
+                              total_runes: &mut u32|
+         -> bool {
+            if missing > 0 && domains.is_empty() {
+                return false;
+            }
+            let mut seen = [false; 6];
+            for &domain in domains {
+                let idx = domain as usize;
+                if seen[idx] {
+                    return false;
+                }
+                seen[idx] = true;
+                let take = missing.min(stored[idx]);
+                stored[idx] -= take;
+                missing -= take;
+            }
+            let wild_take = missing.min(*stored_wild);
+            *stored_wild -= wild_take;
+            missing -= wild_take;
+            if missing == 0 {
+                return true;
+            }
+            for &domain in domains {
+                let idx = domain as usize;
+                let take = missing.min(domain_runes[idx]);
+                domain_runes[idx] -= take;
+                *total_runes -= take;
+                missing -= take;
+                if missing == 0 {
+                    return true;
+                }
+            }
+            false
+        };
+        let mut power = &cost.power;
+        while let PowerRequirement::Additional {
+            base,
+            domain,
+            amount,
+        } = power
+        {
+            if !consume_one_of(
+                *amount,
+                &[*domain],
+                &mut stored,
+                &mut stored_wild,
+                &mut domain_runes,
+                &mut total_runes,
+            ) {
+                return false;
+            }
+            power = base;
+        }
+        let (printed, domains) = cost.power.printed();
+        if printed != 0
+            && !consume_one_of(
+                printed,
+                domains,
+                &mut stored,
+                &mut stored_wild,
+                &mut domain_runes,
+                &mut total_runes,
+            )
+        {
+            return false;
+        }
+        let rainbow = cost.power.rainbow();
+        if rainbow != 0
+            && !consume_one_of(
+                rainbow,
+                &RuneDomain::ALL,
+                &mut stored,
+                &mut stored_wild,
+                &mut domain_runes,
+                &mut total_runes,
+            )
+        {
+            return false;
+        }
+        let _ = total_runes;
+        true
+    }
+
     pub(crate) fn quote_box_for(
         &self,
         world: &WorldState,
@@ -540,10 +1127,27 @@ impl RuneRules {
         if actor.index() >= world.seat_count() {
             return None;
         }
-        let available = self.live_runes(world, actor).collect::<Vec<_>>();
         let missing = cost
             .energy
             .saturating_sub(pools.amount(actor, self.energy)?);
+        let power_total = cost.power.total();
+        if missing == 0 && power_total == 0 {
+            let mut stage = Vec::new();
+            if cost.energy > 0 {
+                stage.push(Payment::Spend {
+                    payer: actor,
+                    resource: self.energy,
+                    amount: cost.energy,
+                });
+            }
+            return Some(CostBundle {
+                stages: vec![stage],
+            });
+        }
+        if !self.can_afford_box(world, pools, actor, cost) {
+            return None;
+        }
+        let available = self.live_runes(world, actor).collect::<Vec<_>>();
         let mut exhausted: Vec<_> = available
             .iter()
             .filter(|rune| rune.ready)
@@ -680,7 +1284,23 @@ impl RuneRules {
             .and_then(|zones| world.members(zones.board))
             .into_iter()
             .flatten()
-            .filter_map(move |&entity| self.live_rune(world, actor, world.bind_entity(entity)?))
+            .filter_map(move |&entity| {
+                let rune = world.entity(entity)?;
+                if rune.owner != actor
+                    || rune.controller != actor
+                    || (rune.orientation != READY && rune.orientation != EXHAUSTED)
+                {
+                    return None;
+                }
+                Some(LiveRune {
+                    source: EntityRef {
+                        entity,
+                        incarnation: rune.incarnation,
+                    },
+                    domain: self.domain(rune.definition)?,
+                    ready: rune.orientation == READY,
+                })
+            })
     }
 
     fn live_rune(&self, world: &WorldState, actor: SeatId, source: EntityRef) -> Option<LiveRune> {
@@ -723,12 +1343,12 @@ pub fn printed_box(pack: &ArchivedGamePack, id: CardDefId) -> Result<BoxCost, Re
     }
     let labels = printed_domains(pack, card).ok_or_else(invalid)?;
     let domains = if labels.contains(&"neutral") {
-        RuneDomain::ALL.to_vec()
+        DomainList::ALL
     } else {
         labels
             .into_iter()
             .map(RuneDomain::parse)
-            .collect::<Option<Vec<_>>>()
+            .collect::<Option<DomainList>>()
             .ok_or_else(invalid)?
     };
     if domains.is_empty() {

@@ -174,7 +174,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let view = self.view();
         let fields = self.zone_trigger_fields();
         let context = self.zone_trigger_context(&view, &fields[..self.field_count()]);
-        let deflect = pack_symbol(self.pack, "keyword", "Deflect");
+        let deflect = self.rules.symbols.kw_deflect;
         let funds = DeflectFunds {
             runes: &self.rules.runes,
             pools: &self.resources,

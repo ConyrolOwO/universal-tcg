@@ -220,7 +220,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         else {
             return Err(VmError::Malformed("instructed unit arguments").into());
         };
-        if Some(*zone) == pack_symbol(self.pack, "zone", "deck")
+        if Some(*zone) == self.rules.symbols.zone_deck
             && self.instruction_word(*location)? == "normal"
             && self.instruction_word(*payment)? == "banish_then_play"
             && *power == -1
@@ -497,7 +497,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     return Err(VmError::InvalidChoice.into());
                 };
                 let relation =
-                    pack_symbol(self.pack, "relation", "site").ok_or(VmError::InvalidChoice)?;
+                    self.rules.symbols.rel_site.ok_or(VmError::InvalidChoice)?;
                 let Some(site) = view.associated_zone(relation, *field) else {
                     return Ok(HostStep::Complete(applied(0, None)));
                 };
@@ -527,7 +527,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 payment,
             },
         };
-        let spell_type = pack_symbol(self.pack, "card_type", "spell");
+        let spell_type = self.rules.symbols.card_type_spell;
         let gear_type = self.rules.deployment.play_card_type(DeploymentKind::Gear);
         let mut eligible = Vec::new();
         let mut eligible_spells = Vec::new();
@@ -752,7 +752,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         gear: EntityRef,
     ) -> Result<()> {
         let banish =
-            pack_symbol(self.pack, "zone", "banish").ok_or(MatchError::MissingSymbol("banish"))?;
+            self.rules.symbols.zone_banish.ok_or(MatchError::MissingSymbol("banish"))?;
         if self.return_to_owners(actor, &[gear], banish)?.actual_count != 1 {
             return Err(BallotError::InvalidOption.into());
         }
@@ -914,7 +914,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             return Ok(HostStep::Complete(()));
         }
         if allow_spells
-            && pack_symbol(self.pack, "card_type", "spell")
+            && self.rules.symbols.card_type_spell
                 .is_some_and(|kind| self.has_card_type(*source, kind) == Some(true))
         {
             if self.facts.instructed_spell.is_some() {
@@ -1569,7 +1569,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             energy: 0,
             power: crate::resources::PowerRequirement::OneOf {
                 amount: 1,
-                domains: RuneDomain::ALL.to_vec(),
+                domains: crate::resources::DomainList::ALL,
             },
         };
         let mut unique: Vec<LegendResourceAction> = Vec::new();

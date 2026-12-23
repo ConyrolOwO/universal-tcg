@@ -169,7 +169,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let TriggerSchedule::ReflexiveAfterSourceExit { zone_kind, .. } = request.schedule else {
             return Err(VmError::unsupported_reflexive_trigger());
         };
-        let trash_kind = pack_symbol(self.pack, "zone", "trash");
+        let trash_kind = self.rules.symbols.zone_trash;
         // The originating spell VM emits only subroutines of its own archived definition.
         let declaration = RuleProgram::new(self.pack, request.body_slot)?;
         if request.origin.chain_item != Some(id.get())

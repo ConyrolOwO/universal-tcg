@@ -206,9 +206,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         }
         let actor = vm.request.player;
         let unit =
-            pack_symbol(self.pack, "card_type", "unit").ok_or(MatchError::MissingSymbol("unit"))?;
+            self.rules.symbols.card_type_unit.ok_or(MatchError::MissingSymbol("unit"))?;
         let rune_zone = self.zones().owned(actor, SeatZone::Runes);
-        let rune_type = pack_symbol(self.pack, "card_type", "rune").filter(|&kind| {
+        let rune_type = self.rules.symbols.card_type_rune.filter(|&kind| {
             candidates.iter().all(|&entity| {
                 self.has_card_type(entity, kind) == Some(true)
                     && self.entity_zone(entity) == rune_zone

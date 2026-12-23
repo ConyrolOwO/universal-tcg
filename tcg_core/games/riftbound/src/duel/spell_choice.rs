@@ -21,7 +21,12 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         let board = self
             .board
             .spells_for_play(self.turn.history(), &self.facts, &self.resources);
-        let records = self.concealed_records(actor);
+        let has_concealed = self.hidden.has_placements(actor);
+        let records = if has_concealed {
+            self.concealed_records(actor)
+        } else {
+            Vec::new()
+        };
         let context = SpellContext {
             world: &mut self.entry.world,
             pools: &mut self.resources,
@@ -30,12 +35,14 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         };
         let priority = self.turn.priority();
         let mut discovery = self.rules.spells.discover(&context, priority, actor)?;
-        self.rules.spells.discover_concealed(
-            &context,
-            priority,
-            records.into_iter(),
-            &mut discovery,
-        )?;
+        if !records.is_empty() {
+            self.rules.spells.discover_concealed(
+                &context,
+                priority,
+                records.into_iter(),
+                &mut discovery,
+            )?;
+        }
         Ok(discovery)
     }
 
@@ -767,7 +774,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                     self.discard_hand_cards(actor, &[cost.object], trash)?;
                 }
                 SpellObjectAction::Return => {
-                    let hand = pack_symbol(self.pack, "zone", "hand")
+                    let hand = self.rules.symbols.zone_hand
                         .ok_or(MatchError::MissingSymbol("hand"))?;
                     self.apply_board_intent(
                         Origin {

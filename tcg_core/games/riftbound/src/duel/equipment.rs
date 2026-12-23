@@ -126,8 +126,12 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let Some(relation) = self.rules.action_observers.attached else {
             return Ok(());
         };
-        let gear_type = pack_symbol(self.pack, "card_type", "gear");
-        let deploy = pack_symbol(self.pack, "keyword", "Deploy");
+        let Some(gear_type) = self.rules.symbols.card_type_gear else {
+            return Ok(());
+        };
+        let deploy = self.rules.symbols.kw_deploy;
+        let fast_printed_types = !self.board.has_copy_layer()
+            && (self.board.op_mask_value() & tcg_core::derived::OP_TYPES) == 0;
         let board = self.view();
         let zones = self.zones();
         // CR 107.1.c.1, 149.3 and 718.5.e–g. Control of the host and
@@ -145,8 +149,15 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .chain(bases)
             .flat_map(|zone| self.world().members(zone).into_iter().flatten())
             .filter_map(|&id| {
+                if fast_printed_types {
+                    let state = self.world().entity(id)?;
+                    let card = self.pack.cards.get(state.definition.0 as usize)?;
+                    if !crate::has_type(card, gear_type) {
+                        return None;
+                    }
+                }
                 let gear = self.world().bind_entity(id)?;
-                if !gear_type.is_some_and(|kind| board.has_card_type(gear, kind) == Some(true))
+                if (!fast_printed_types && board.has_card_type(gear, gear_type) != Some(true))
                     || self.is_unit(gear)
                     || deploy.is_some_and(|kw| board.has_keyword(gear, kw) == Some(true))
                 {
@@ -242,7 +253,8 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         if self.rules.granted_equipment.handles(choice.slot) {
             return self.select_granted_attachment(choice);
         }
-        if let Some(prices) = self.activation_prices(choice)? {
+        let (prices, donors, card_cost) = self.activation_selection_details(choice)?;
+        if let Some(prices) = prices {
             let request = self.next_priority_request()?;
             let actions = prices
                 .iter()
@@ -270,12 +282,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             });
             return Ok(PrioritySubmission::EmpowerCost(request));
         }
-        let donors = self.activation_exhaust_donors(choice)?;
         let Some(candidates) = self.activation_targets(choice)? else {
             if let Some(donors) = donors {
                 return self.publish_activation_exhaust_cost(choice, None, donors);
             }
-            if let Some(discard) = self.activation_card_cost(choice)? {
+            if let Some(discard) = card_cost {
                 let kind = if discard.is_recycle() {
                     SELECT_EQUIPMENT_RECYCLE
                 } else {
@@ -735,6 +746,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     pub(super) fn capture_attached_ending(&mut self, actor: SeatId) -> Result<()> {
         use tcg_ir::trigger_spec::TriggerCapture;
 
+        if !self.facts.has_related() {
+            return Ok(());
+        }
         let (Some(relation), Some(kind)) = (
             self.rules.action_observers.attached,
             self.event_kind("ending_step"),

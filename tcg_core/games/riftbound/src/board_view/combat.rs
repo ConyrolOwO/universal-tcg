@@ -18,9 +18,12 @@ pub(super) struct CombatLayers<'p> {
     bonus_stat: Option<u32>,
     spell_bonus: Option<u32>,
     pub(super) local_damage_bonus: Option<u32>,
-    damage: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
-    stats: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
-    restrictions: BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>,
+    damage_buf: Vec<Vec<StaticSpecRef<'p>>>,
+    stats_buf: Vec<Vec<StaticSpecRef<'p>>>,
+    restrictions_buf: Vec<Vec<StaticSpecRef<'p>>>,
+    damage: CardRuleTable<StaticSpecRef<'p>>,
+    stats: CardRuleTable<StaticSpecRef<'p>>,
+    restrictions: CardRuleTable<StaticSpecRef<'p>>,
 }
 
 impl<'p> CombatLayers<'p> {
@@ -43,7 +46,7 @@ impl<'p> CombatLayers<'p> {
         usize::try_from(self.might?).ok()
     }
 
-    pub(super) fn new(pack: &'p ArchivedGamePack) -> Self {
+    pub(super) fn new(pack: &'p ArchivedGamePack, card_count: usize) -> Self {
         let symbol = |kind, name| crate::pack_symbol(pack, kind, name);
         Self {
             printed: CombatCatalog::from_archive(pack).ok(),
@@ -60,20 +63,60 @@ impl<'p> CombatLayers<'p> {
             bonus_stat: symbol("stat", "bonus_damage"),
             spell_bonus: symbol("trait", "spell_damage_bonus"),
             local_damage_bonus: symbol("counter", "local_damage_bonus"),
-            damage: BTreeMap::new(),
-            stats: BTreeMap::new(),
-            restrictions: BTreeMap::new(),
+            damage_buf: vec![Vec::new(); card_count],
+            stats_buf: vec![Vec::new(); card_count],
+            restrictions_buf: vec![Vec::new(); card_count],
+            damage: CardRuleTable::default(),
+            stats: CardRuleTable::default(),
+            restrictions: CardRuleTable::default(),
         }
     }
 
     pub(super) fn register(&mut self, spec: StaticSpecRef<'p>) {
         let table = match spec.layer.name {
-            "damage_policy" => &mut self.damage,
-            "combat_stats" => &mut self.stats,
-            "combat_restrictions" => &mut self.restrictions,
+            "damage_policy" => &mut self.damage_buf,
+            "combat_stats" => &mut self.stats_buf,
+            "combat_restrictions" => &mut self.restrictions_buf,
             _ => return,
         };
-        table.entry(spec.card).or_default().push(spec);
+        if let Some(bucket) = table.get_mut(spec.card.0 as usize) {
+            bucket.push(spec);
+        }
+    }
+
+    pub(super) fn finish(&mut self, card_count: usize) {
+        let build = |buf: &mut Vec<Vec<StaticSpecRef<'p>>>| {
+            CardRuleTable::from_grouped(card_count, std::mem::take(buf), |spec| {
+                zone_kind_mask(&spec.active_zones)
+            })
+        };
+        self.damage = build(&mut self.damage_buf);
+        self.stats = build(&mut self.stats_buf);
+        self.restrictions = build(&mut self.restrictions_buf);
+    }
+
+    pub(super) fn record_flags(
+        &self,
+        card_rule_flags: &mut [u64],
+        non_public_table_flags: &mut u64,
+        public_zone_mask: u128,
+    ) {
+        let mut record = |table: &CardRuleTable<StaticSpecRef<'p>>, bit: u64| {
+            if table.is_empty() {
+                return;
+            }
+            if (table.active_zone_mask() & !public_zone_mask) != 0 {
+                *non_public_table_flags |= bit;
+            }
+            for (idx, slot) in card_rule_flags.iter_mut().enumerate() {
+                if table.contains_key(CardDefId(idx as u32)) {
+                    *slot |= bit;
+                }
+            }
+        };
+        record(&self.damage, RULE_COMBAT_DAMAGE);
+        record(&self.stats, RULE_COMBAT_STATS);
+        record(&self.restrictions, RULE_COMBAT_RESTRICTIONS);
     }
 }
 
@@ -82,6 +125,9 @@ impl<'p> BoardView<'_, 'p> {
         let Some(stat_id) = self.model.catalog.combat.bonus_stat else {
             return Some(0);
         };
+        if (self.board_rule_flags() & RULE_COMBAT_DAMAGE) == 0 {
+            return Some(0);
+        }
         let mut bonus = 0u32;
         // Global bonuses affect each damage action, including a split budget
         // exactly once. Attachment-only filters do not match their own source.
@@ -91,7 +137,7 @@ impl<'p> BoardView<'_, 'p> {
         {
             for rule in self
                 .text_definitions(source, self.card_definition(source)?)
-                .filter_map(|card| self.model.catalog.combat.damage.get(&card))
+                .filter_map(|card| self.model.catalog.combat.damage.get(card))
                 .flatten()
             {
                 for modifier in rule.modifiers_for(self, source, source).ok()? {
@@ -109,7 +155,7 @@ impl<'p> BoardView<'_, 'p> {
             }
             let Some(rules) = self
                 .card_definition(gear)
-                .and_then(|definition| self.model.catalog.combat.damage.get(&definition))
+                .and_then(|definition| self.model.catalog.combat.damage.get(definition))
             else {
                 continue;
             };
@@ -134,7 +180,7 @@ impl<'p> BoardView<'_, 'p> {
     ) -> Option<u32> {
         let rules = &self.model.catalog.combat;
         let mut bonus = 0;
-        if let Some(declarations) = rules.damage.get(&self.card_definition(field)?) {
+        if let Some(declarations) = rules.damage.get(self.card_definition(field)?) {
             for rule in declarations {
                 for modifier in rule.modifiers_for_actor(self, field, target, actor).ok()? {
                     if matches!(modifier, VmModifier::AddTrait(id) if rules.spell_bonus == Some(id))
@@ -152,13 +198,15 @@ impl<'p> BoardView<'_, 'p> {
     pub(super) fn local_damage_bonus(&self, source: EntityRef) -> Option<i32> {
         let actor = self.controller(source)?;
         let mut attached = self.attached_damage_bonus(actor)?;
-        if crate::pack_symbol(self.model.catalog.pack, "card_type", "spell")
+        let symbols = &self.model.catalog.symbols;
+        if symbols
+            .card_type_spell
             .is_some_and(|ty| self.has_card_type(source, ty) == Some(true))
         {
             let bonus = if self
                 .entity_zone(source)
                 .and_then(|zone| self.zone_kind(zone))
-                == crate::pack_symbol(self.model.catalog.pack, "zone", "chain")
+                == symbols.zone_chain
             {
                 self.spell_damage_bonus(source)
             } else {
@@ -176,17 +224,18 @@ impl<'p> BoardView<'_, 'p> {
     /// Only public, live units at the currently contested site can supply
     /// combat cost modifiers. Reuse the same archived rules as the price path.
     pub(crate) fn combat_cost_rules(&self, source: EntityRef) -> &[StaticSpecRef<'p>] {
-        if !self
-            .services
-            .facts
-            .combat_site
-            .is_some_and(|(site, _)| self.entity_zone(source) == Some(site))
+        if self.model.catalog.combat_spell_cost_rules.is_empty()
+            || !self
+                .services
+                .facts
+                .combat_site
+                .is_some_and(|(site, _)| self.entity_zone(source) == Some(site))
         {
             return &[];
         }
         self.card_definition(source)
-            .and_then(|card| self.model.catalog.combat_spell_cost_rules.get(&card))
-            .map_or(&[], Vec::as_slice)
+            .and_then(|card| self.model.catalog.combat_spell_cost_rules.get(card))
+            .unwrap_or(&[])
     }
 
     pub(super) fn apply_combat_spell_cost(
@@ -198,15 +247,15 @@ impl<'p> BoardView<'_, 'p> {
         let catalog = &self.model.catalog;
         let site = self.services.facts.combat_site.map(|(site, _)| site);
         let showdown_tax = self.showdown_cost_increase(actor, spell)?;
-        if catalog.spell_cost_rules.is_empty()
+        let flags = self.board_rule_flags();
+        if (flags & RULE_SPELL_COST_RULES) == 0
             && showdown_tax == 0
-            && (site.is_none() || catalog.combat_spell_cost_rules.is_empty())
+            && (site.is_none() || (flags & RULE_COMBAT_SPELL_COST_RULES) == 0)
         {
             return Ok(());
         }
-        let pack = self.model.catalog.pack;
-        let energy = crate::pack_symbol(pack, "resource", "energy");
-        let rainbow = crate::pack_symbol(pack, "resource", "power_wild");
+        let energy = catalog.symbols.res_energy;
+        let rainbow = catalog.symbols.res_power_wild;
         let mut energy_increase = 0u32;
         let mut rainbow_increase = showdown_tax;
         let mut rainbow_discount = 0u32;
@@ -224,7 +273,7 @@ impl<'p> BoardView<'_, 'p> {
         {
             let global = self
                 .card_definition(source)
-                .and_then(|card| catalog.spell_cost_rules.get(&card))
+                .and_then(|card| catalog.spell_cost_rules.get(card))
                 .into_iter()
                 .flatten();
             for spec in global.chain(self.combat_cost_rules(source)) {
@@ -319,7 +368,7 @@ impl<'p> BoardView<'_, 'p> {
         result: &mut DerivedEntity,
     ) -> Option<()> {
         let layers = &self.model.catalog.combat;
-        if layers.stats.is_empty() {
+        if (self.board_rule_flags() & RULE_COMBAT_STATS) == 0 {
             return Some(());
         }
         let Some((site, attacker)) = self.services.facts.combat_site else {
@@ -328,15 +377,14 @@ impl<'p> BoardView<'_, 'p> {
         if self.entity_zone(target) != Some(site) {
             return Some(());
         }
-        for (id, state) in self.world.entities() {
-            let source = EntityRef {
-                entity: id,
-                incarnation: state.incarnation,
+        for source in self.entities_in_zone_mask(layers.stats.active_zone_mask()) {
+            let Some(def) = self.world.entity(source.entity).map(|s| s.definition) else {
+                continue;
             };
             let actor = self.controller(source).unwrap_or(attacker);
             for declaration in self
-                .text_definitions(source, state.definition)
-                .filter_map(|id| layers.stats.get(&id))
+                .text_definitions(source, def)
+                .filter_map(|id| layers.stats.get(id))
                 .flatten()
             {
                 for modifier in declaration
@@ -381,7 +429,7 @@ impl<'p> BoardView<'_, 'p> {
 
     pub(crate) fn combat_contribution_allowed(&self, unit: EntityRef) -> Option<bool> {
         let rules = &self.model.catalog.combat;
-        if rules.restrictions.is_empty() {
+        if (self.board_rule_flags() & RULE_COMBAT_RESTRICTIONS) == 0 {
             return Some(true);
         }
         let Some((site, _)) = self.services.facts.combat_site else {
@@ -393,7 +441,7 @@ impl<'p> BoardView<'_, 'p> {
         let action = rules.assign_damage?;
         for &id in self.world.members(site)? {
             let provider = self.world.bind_entity(id)?;
-            let Some(declarations) = rules.restrictions.get(&self.card_definition(provider)?)
+            let Some(declarations) = rules.restrictions.get(self.card_definition(provider)?)
             else {
                 continue;
             };

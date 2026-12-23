@@ -142,10 +142,66 @@ fn text(pack: &ArchivedGamePack, id: u32) -> Result<&str, Violation> {
         .ok_or_else(invalid_payload)
 }
 
-fn has_kind(pack: &ArchivedGamePack, card: &ArchivedCardDef, kinds: &[&str]) -> bool {
-    kinds.iter().any(|name| {
-        super::pack_symbol(pack, "card_type", name).is_some_and(|id| super::has_type(card, id))
-    })
+struct CardTypeIds {
+    legend: Option<u32>,
+    unit: Option<u32>,
+    gear: Option<u32>,
+    spell: Option<u32>,
+    rune: Option<u32>,
+    battlefield: Option<u32>,
+}
+
+impl CardTypeIds {
+    fn from_pack(pack: &ArchivedGamePack) -> Self {
+        let mut ids = Self {
+            legend: None,
+            unit: None,
+            gear: None,
+            spell: None,
+            rune: None,
+            battlefield: None,
+        };
+        for symbol in pack.schema.symbols.iter() {
+            let Some(kind) = pack.strings.get(symbol.kind.to_native() as usize) else {
+                continue;
+            };
+            if kind.as_str() != "card_type" {
+                continue;
+            }
+            let Some(name) = pack.strings.get(symbol.name.to_native() as usize) else {
+                continue;
+            };
+            let id = symbol.id.to_native();
+            match name.as_str() {
+                "legend" => {
+                    ids.legend.get_or_insert(id);
+                }
+                "unit" => {
+                    ids.unit.get_or_insert(id);
+                }
+                "gear" => {
+                    ids.gear.get_or_insert(id);
+                }
+                "spell" => {
+                    ids.spell.get_or_insert(id);
+                }
+                "rune" => {
+                    ids.rune.get_or_insert(id);
+                }
+                "battlefield" => {
+                    ids.battlefield.get_or_insert(id);
+                }
+                _ => {}
+            }
+        }
+        ids
+    }
+}
+
+fn has_any_type(card: &ArchivedCardDef, ids: &[Option<u32>]) -> bool {
+    ids.iter()
+        .flatten()
+        .any(|&id| super::has_type(card, id))
 }
 
 #[derive(Clone, Copy)]
@@ -265,9 +321,9 @@ fn allowed_section(
     pack: &ArchivedGamePack,
     card: &ArchivedCardDef,
     section: &str,
-    kinds: &[&str],
+    kinds: &[Option<u32>],
 ) -> Result<(), Violation> {
-    if has_kind(pack, card, kinds) {
+    if has_any_type(card, kinds) {
         Ok(())
     } else {
         Err(violation(
@@ -280,10 +336,11 @@ fn allowed_section(
 fn check_identity(context: &ConstraintContext<'_>) -> Result<(), Violation> {
     let pack = context.pack;
     let deck = context.deck;
+    let types = CardTypeIds::from_pack(pack);
     let legend = card(pack, pick(deck, LEGEND)?)?;
     let champion = card(pack, pick(deck, CHAMPION)?)?;
-    allowed_section(pack, legend, LEGEND, &[LEGEND])?;
-    allowed_section(pack, champion, CHAMPION, &["unit"])?;
+    allowed_section(pack, legend, LEGEND, &[types.legend])?;
+    allowed_section(pack, champion, CHAMPION, &[types.unit])?;
 
     let legend_tag = identity(pack, legend, false)?;
     let legend_domains =
@@ -301,11 +358,15 @@ fn check_identity(context: &ConstraintContext<'_>) -> Result<(), Violation> {
     let mut has_extra_permission = false;
     let mut battlefield_names = BTreeSet::new();
     for section in [CHAMPION, MAIN, SIDE, RUNE, BATTLEFIELD, EXTRA_LEGEND] {
-        let kinds: &[&str] = match section {
-            CHAMPION | MAIN | SIDE => &["unit", "gear", "spell"],
-            RUNE => &["rune"],
-            BATTLEFIELD => &["battlefield"],
-            EXTRA_LEGEND => &[LEGEND],
+        let main_kinds = [types.unit, types.gear, types.spell];
+        let rune_kinds = [types.rune];
+        let bf_kinds = [types.battlefield];
+        let legend_kinds = [types.legend];
+        let kinds: &[Option<u32>] = match section {
+            CHAMPION | MAIN | SIDE => &main_kinds,
+            RUNE => &rune_kinds,
+            BATTLEFIELD => &bf_kinds,
+            EXTRA_LEGEND => &legend_kinds,
             _ => unreachable!("the constructed sections are fixed"),
         };
         for entry in entries(deck, section) {

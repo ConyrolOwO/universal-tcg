@@ -40,9 +40,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     }
 
     pub(super) fn tag_choice_index(&self, tag: u32) -> Result<u16> {
+        let lookup = &self.rules.board_catalog.symbol_lookup;
         self.legal_tags()
             .iter()
-            .position(|name| pack_symbol(self.pack, "trait", name) == Some(tag))
+            .position(|name| lookup.get("trait", name) == Some(tag))
             .map(|i| i as u16)
             .ok_or_else(|| BallotError::InvalidOption.into())
     }
@@ -117,7 +118,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let Some(tag) = self.facts.named_tags.get(&source) else {
             return false;
         };
-        if let Some(id) = pack_symbol(self.pack, "trait", tag) {
+        if let Some(id) = self.rules.board_catalog.symbol_lookup.get("trait", tag) {
             return self.has_trait(target, id) == Some(true);
         }
         self.card_definition(target)

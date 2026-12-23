@@ -429,6 +429,12 @@ pub(super) enum ProjectedChoice {
         turn: u32,
         ballot: PriorityBallot,
         spell_gaps: Vec<SpellGap>,
+        standard: bool,
+    },
+    ExhaustedPriority {
+        turn: u32,
+        ballot: PriorityBallot,
+        spell_gaps: Vec<SpellGap>,
     },
     DeploymentPayment {
         request: NonZeroU32,
@@ -675,11 +681,15 @@ pub(super) struct ObserverVisibility<'a, 'p> {
 }
 
 impl ObserverVisibility<'_, '_> {
-    pub(super) fn overrides_zone_visibility(&self) -> bool {
-        self.show_off.has_private_prediction()
-            || self.inspection.is_some()
-            || self.information.overrides_zone_visibility()
-            || self.predict.has_known_cards()
+    pub(super) fn override_zone_mask(&self) -> u128 {
+        if self.show_off.has_private_prediction() {
+            return u128::MAX;
+        }
+        let mut mask = self.information.override_zone_mask() | self.predict.override_zone_mask();
+        if let Some(inspection) = self.inspection {
+            mask |= 1u128 << inspection.zone().0;
+        }
+        mask
     }
 
     pub(super) fn for_entity(

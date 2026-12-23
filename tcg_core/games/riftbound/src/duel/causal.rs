@@ -763,9 +763,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     pub(super) fn find_static_might_cause(&self, unit: EntityRef) -> Option<(SeatId, EntityRef)> {
         let view = self.view();
         let active_seat = self.turn.active();
-        let might_stat = crate::pack_symbol(self.pack, "stat", "might");
-        let combat_might_stat = crate::pack_symbol(self.pack, "stat", "combat_might");
-        let assault_kw = crate::pack_symbol(self.pack, "keyword", "Assault");
+        let might_stat = self.rules.symbols.stat_might;
+        let combat_might_stat = self.rules.symbols.stat_combat_might;
+        let assault_kw = self.rules.symbols.kw_assault;
         for (id, _) in self.entry.world.entities() {
             let Some(source) = self.entry.world.bind_entity(id) else {
                 continue;

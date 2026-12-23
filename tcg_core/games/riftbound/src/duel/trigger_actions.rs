@@ -122,14 +122,16 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .ok_or(TriggerTargetError::WrongSeat)?;
         let view = self.view();
         let context = self.trigger_target_context(&view);
-        let deflect = pack_symbol(self.pack, "keyword", "Deflect");
+        let deflect = self.rules.symbols.kw_deflect;
         let funds = DeflectFunds {
             runes: &self.rules.runes,
             pools: &self.resources,
             effective_amount: &|_, target| view.effective_deflect(target, deflect?),
         };
         let destination = ballot.destination(response.option);
-        match ballot.bind(&self.rules.triggers, &context, observer, chooser, response)? {
+        let (choice, pre_prepared) =
+            ballot.bind_prepared(&self.rules.triggers, &context, observer, chooser, response)?;
+        match choice {
             TriggerTargetChoice::Accepted(accepted) => {
                 let next = accepted.target_ballot(
                     &self.rules.triggers,
@@ -207,17 +209,24 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     return self.continue_trigger_fee(request.index, announcement, 0);
                 }
                 let chain = if let Some(zone) = destination {
-                    let mut prepared = self
-                        .rules
-                        .triggers
-                        .prepare(
-                            self.pending_triggers[request.index].clone(),
-                            &view,
-                            announcement,
-                        )?
-                        .ok_or(TriggerTargetError::StaleRequest)?;
+                    let mut prepared = match pre_prepared {
+                        Some(prepared) => prepared,
+                        None => self
+                            .rules
+                            .triggers
+                            .prepare(
+                                self.pending_triggers[request.index].clone(),
+                                &view,
+                                announcement,
+                            )?
+                            .ok_or(TriggerTargetError::StaleRequest)?,
+                    };
                     prepared.move_destination = Some(zone);
                     self.finish_prepared_trigger(request.index, Some(prepared))?
+                } else if let Some(prepared) = pre_prepared {
+                    self.finish_prepared_trigger(request.index, Some(prepared))?
+                } else if !announcement.accepted {
+                    self.finish_prepared_trigger(request.index, None)?
                 } else {
                     self.place_trigger(chooser, request.index, announcement)?
                 };

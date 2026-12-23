@@ -105,7 +105,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             &live,
             event,
             casualty,
-            pack_symbol(self.pack, "counter", "buff"),
+            self.rules.symbols.ctr_buff,
         );
         let captured = queue.observe_with_captures(
             event,

@@ -182,12 +182,221 @@ struct HiddenEntry {
     back: HiddenBackHandle,
 }
 
+#[derive(Clone, Copy)]
+struct CoverSpec {
+    private_kind: u8,
+    locked_kind: u8,
+    origin_kinds: [u8; 4],
+    origin_len: u8,
+}
+
+impl CoverSpec {
+    #[inline]
+    fn has_origin(self, origin: u8) -> bool {
+        self.origin_kinds[..usize::from(self.origin_len)].contains(&origin)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct RevealSpec {
+    pub(super) kind: crate::deployment::DeploymentKind,
+    pub(super) private_kind: u8,
+    pub(super) locked_kind: u8,
+    pub(super) reveal_timing: u16,
+}
+
+#[derive(Clone)]
+pub(crate) struct HiddenTemplate {
+    timing: u16,
+    keyword: Option<u32>,
+    cover_specs: std::sync::Arc<[Option<CoverSpec>]>,
+    reveal_specs: std::sync::Arc<[Option<RevealSpec>]>,
+}
+
+impl HiddenTemplate {
+    pub(crate) fn from_pack(
+        pack: &ArchivedGamePack,
+        runes: &RuneRules,
+    ) -> Result<Self, HideError> {
+        let timing = pack_symbol(pack, "timing", "own_main_priority")
+            .and_then(|id| u16::try_from(id).ok())
+            .ok_or(HideError::MissingSymbol("own_main_priority"))?;
+        let keyword = pack_symbol(pack, "keyword", "Hidden");
+        let unit_type = pack_symbol(pack, "card_type", "unit");
+        let gear_type = pack_symbol(pack, "card_type", "gear");
+        let mut cover_specs = vec![None; pack.cards.len()];
+        let mut reveal_specs = vec![None; pack.cards.len()];
+        if let Some(kw) = keyword {
+            let domains = RuneDomain::ALL;
+            let dummy_ref = EntityRef {
+                entity: tcg_core::EntityId(0),
+                incarnation: tcg_core::Incarnation(0),
+            };
+            let dummy_actor = SeatId::new(0).expect("seat 0");
+            for (index, card) in pack.cards.iter().enumerate() {
+                if !card
+                    .keyword_mask
+                    .get((kw / 64) as usize)
+                    .is_some_and(|word| word.to_native() & (1u64 << (kw % 64)) != 0)
+                {
+                    continue;
+                }
+                let def = tcg_core::CardDefId(index as u32);
+                let Ok(Some(spec)) = read_play_spec(pack, def) else {
+                    continue;
+                };
+                let Some(concealed) = spec.concealed.as_ref() else {
+                    continue;
+                };
+                if let (Some(ut), Some(gt)) = (unit_type, gear_type) {
+                    let is_unit = crate::has_type(card, ut);
+                    let is_gear = crate::has_type(card, gt);
+                    let perm_kind = match (is_unit, is_gear) {
+                        (true, false) => Some(crate::deployment::DeploymentKind::Unit),
+                        (false, true) => Some(crate::deployment::DeploymentKind::Gear),
+                        _ => None,
+                    };
+                    if let Some(kind) = perm_kind {
+                        let start = card.slots.start.to_native();
+                        let len = card.slots.len.to_native();
+                        let gear_slots_ok = kind != crate::deployment::DeploymentKind::Gear
+                            || crate::deployment::Deployments::check_slots(pack, def, start, len)
+                                .is_ok();
+                        let slots_ok = pack
+                            .bytecode
+                            .slots
+                            .get(start as usize..(start + len) as usize)
+                            .is_some_and(|slots| {
+                                !slots.iter().any(|slot| {
+                                    matches!(
+                                        slot.status,
+                                        tcg_pack::ArchivedSlotStatus::Unimplemented
+                                    )
+                                })
+                            });
+                        if gear_slots_ok
+                            && slots_ok
+                            && let tcg_ir::play_spec::TimingRef::Named(t) = concealed.reveal_timing
+                            && t.name == "reaction"
+                            && let Ok(reveal_timing) = u16::try_from(t.id)
+                            && matches!(
+                                concealed.reveal_base_cost,
+                                tcg_ir::play_spec::CostOverrideRef::Free
+                            )
+                            && !concealed.reveal_requires_target_candidate
+                            && spec.alt_routes.is_empty()
+                            && spec.additional_cost.is_none()
+                            && spec.repeat_costs.is_empty()
+                            && spec.entry_after_cost.is_none()
+                            && spec.entry_orientation.is_none()
+                            && spec.targets.is_empty()
+                            && spec.declared_zone.is_none()
+                            && spec.chain_target.is_none()
+                            && spec.ordered_pair.is_none()
+                            && spec.modes.is_none()
+                            && let (Ok(pk), Ok(lk)) = (
+                                u8::try_from(concealed.private_zone.id),
+                                u8::try_from(concealed.locked_zone.id),
+                            )
+                        {
+                            reveal_specs[index] = Some(RevealSpec {
+                                kind,
+                                private_kind: pk,
+                                locked_kind: lk,
+                                reveal_timing,
+                            });
+                        }
+                    }
+                }
+                let cover_timing = match concealed.cover_timing {
+                    tcg_ir::play_spec::TimingRef::Inherit => Some(timing),
+                    tcg_ir::play_spec::TimingRef::Named(sym) => u16::try_from(sym.id).ok(),
+                    _ => None,
+                };
+                if cover_timing != Some(timing) {
+                    continue;
+                }
+                let (Ok(private_kind), Ok(locked_kind)) = (
+                    u8::try_from(concealed.private_zone.id),
+                    u8::try_from(concealed.locked_zone.id),
+                ) else {
+                    continue;
+                };
+                let [stage] = concealed.cover_cost.stages.as_slice() else {
+                    continue;
+                };
+                let [
+                    PaymentRef::AnyResource {
+                        payer: None,
+                        resources,
+                        amount,
+                    },
+                ] = stage.payments.as_slice()
+                else {
+                    continue;
+                };
+                if resources.len() != domains.len()
+                    || !domains.iter().all(|&domain| {
+                        resources
+                            .iter()
+                            .any(|resource| resource.id == u32::from(runes.power(domain).0))
+                    })
+                {
+                    continue;
+                }
+                let eval = EvalContext {
+                    program: spec.program(),
+                    pack,
+                    host: &CoverFee,
+                    registers: &Bindings::new(),
+                    inputs: &Bindings::new(),
+                    targets: &TargetBindings::new(),
+                    actor: dummy_actor,
+                    source: dummy_ref,
+                };
+                if !matches!(eval.int(amount.index), Ok(1)) {
+                    continue;
+                }
+                if concealed.origin_zones.len() > 4 {
+                    continue;
+                }
+                let mut origin_kinds = [0u8; 4];
+                let mut ok = true;
+                for (i, z) in concealed.origin_zones.iter().enumerate() {
+                    if let Ok(k) = u8::try_from(z.id) {
+                        origin_kinds[i] = k;
+                    } else {
+                        ok = false;
+                        break;
+                    }
+                }
+                if ok {
+                    cover_specs[index] = Some(CoverSpec {
+                        private_kind,
+                        locked_kind,
+                        origin_kinds,
+                        origin_len: concealed.origin_zones.len() as u8,
+                    });
+                }
+            }
+        }
+        Ok(Self {
+            timing,
+            keyword,
+            cover_specs: cover_specs.into(),
+            reveal_specs: reveal_specs.into(),
+        })
+    }
+}
+
 #[derive(Clone)]
 pub struct HiddenCards<'p> {
     pack: &'p ArchivedGamePack,
     zones: Zones,
     timing: u16,
     keyword: Option<u32>,
+    cover_specs: Option<std::sync::Arc<[Option<CoverSpec>]>>,
+    reveal_specs: Option<std::sync::Arc<[Option<RevealSpec>]>>,
     entries: Vec<HiddenEntry>,
     sequence: u32,
 }
@@ -202,9 +411,28 @@ impl<'p> HiddenCards<'p> {
             zones,
             timing,
             keyword: pack_symbol(pack, "keyword", "Hidden"),
+            cover_specs: None,
+            reveal_specs: None,
             entries: Vec::new(),
             sequence: 0,
         })
+    }
+
+    pub(crate) fn from_template(
+        pack: &'p ArchivedGamePack,
+        template: &HiddenTemplate,
+        zones: Zones,
+    ) -> Self {
+        Self {
+            pack,
+            zones,
+            timing: template.timing,
+            keyword: template.keyword,
+            cover_specs: Some(std::sync::Arc::clone(&template.cover_specs)),
+            reveal_specs: Some(std::sync::Arc::clone(&template.reveal_specs)),
+            entries: Vec::new(),
+            sequence: 0,
+        }
     }
 
     /// V136 lists sites first, then Hand and chosen Champion in physical order.
@@ -229,10 +457,69 @@ impl<'p> HiddenCards<'p> {
         }
         let mut options = Vec::new();
         for site in self.zones.active_battlefields(context.world) {
-            if self
-                .available_site(context.world, window, viewer, site)
-                .is_err()
-            {
+            let Ok((private_zone, _)) = self.available_site(context.world, window, viewer, site)
+            else {
+                continue;
+            };
+            if let Some(cover_specs) = &self.cover_specs {
+                let price = window.price(site);
+                let site_cost = BoxCost {
+                    energy: if energy { price } else { 0 },
+                    power: PowerRequirement::OneOf {
+                        amount: if energy { 0 } else { price },
+                        domains: crate::resources::DomainList::ALL,
+                    },
+                };
+                if !context
+                    .runes
+                    .can_afford_box(context.world, context.pools, viewer, &site_cost)
+                {
+                    continue;
+                }
+                let (Some(private_spec), Some(site_spec)) = (
+                    context.world.zone(private_zone),
+                    context.world.zone(site),
+                ) else {
+                    continue;
+                };
+                let private_kind = private_spec.kind;
+                let locked_kind = site_spec.kind;
+                for role in [SeatZone::Hand, SeatZone::Champion] {
+                    let Some(origin_zone) = self.zones.owned(viewer, role) else {
+                        continue;
+                    };
+                    let Some(origin_kind) = context.world.zone(origin_zone).map(|z| z.kind) else {
+                        continue;
+                    };
+                    let Some(cards) = context.world.members(origin_zone) else {
+                        continue;
+                    };
+                    for &id in cards {
+                        let Some(state) = context.world.entity(id) else {
+                            continue;
+                        };
+                        let Some(spec) = cover_specs.get(state.definition.0 as usize).copied().flatten() else {
+                            continue;
+                        };
+                        if spec.private_kind == private_kind
+                            && spec.locked_kind == locked_kind
+                            && spec.has_origin(origin_kind)
+                        {
+                            let choice = HideChoice {
+                                actor: viewer,
+                                source: EntityRef {
+                                    entity: id,
+                                    incarnation: state.incarnation,
+                                },
+                                site,
+                            };
+                            options.push(HideOption {
+                                choice,
+                                power: if energy { 0 } else { price },
+                            });
+                        }
+                    }
+                }
                 continue;
             }
             for role in [SeatZone::Hand, SeatZone::Champion] {
@@ -445,8 +732,41 @@ impl<'p> HiddenCards<'p> {
         self.entries.iter().any(|entry| entry.record.actor == actor)
     }
 
-    pub(crate) fn has_hidden_cards(&self) -> bool {
-        !self.entries.is_empty()
+    pub(crate) fn override_zone_mask(&self) -> u128 {
+        self.entries
+            .iter()
+            .fold(0u128, |mask, entry| mask | (1u128 << entry.record.private_zone.0))
+    }
+
+    pub(crate) fn has_hideable_card(&self, world: &WorldState, actor: SeatId) -> bool {
+        let Some(keyword) = self.keyword else {
+            return false;
+        };
+        let word_idx = (keyword / 64) as usize;
+        let bit = 1u64 << (keyword % 64);
+        for role in [SeatZone::Hand, SeatZone::Champion] {
+            let Some(cards) = self
+                .zones
+                .owned(actor, role)
+                .and_then(|zone| world.members(zone))
+            else {
+                continue;
+            };
+            for &id in cards {
+                let Some(state) = world.entity(id) else {
+                    continue;
+                };
+                if let Some(printed) = self.pack.cards.get(state.definition.0 as usize)
+                    && printed
+                        .keyword_mask
+                        .get(word_idx)
+                        .is_some_and(|word| word.to_native() & bit != 0)
+                {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     /// Consume only records whose physical card already left the facedown zone.
@@ -541,7 +861,7 @@ impl<'p> HiddenCards<'p> {
                     energy: if energy { window.price(site) } else { 0 },
                     power: PowerRequirement::OneOf {
                         amount: if energy { 0 } else { window.price(site) },
-                        domains: domains.to_vec(),
+                        domains: crate::resources::DomainList::from_slice(&domains),
                     },
                 },
                 Some(source),

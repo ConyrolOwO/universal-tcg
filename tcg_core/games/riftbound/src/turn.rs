@@ -125,15 +125,51 @@ pub struct TurnFlow<C> {
     phase: TurnPhase,
     turn: u32,
     winner: Option<SeatId>,
-    temporary_resources: Vec<ResourceId>,
+    temporary_resources: [ResourceId; 8],
     unit_type: u32,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) struct TurnFlowTemplate {
+    temporary_resources: [ResourceId; 8],
+    unit_type: u32,
+    history: crate::history::TurnHistoryTemplate,
+}
+
+impl TurnFlowTemplate {
+    pub(crate) fn from_pack(pack: &ArchivedGamePack) -> Result<Self, TurnError> {
+        let temporary_resources = [
+            "energy",
+            "power_body",
+            "power_calm",
+            "power_chaos",
+            "power_fury",
+            "power_mind",
+            "power_order",
+            "power_wild",
+        ]
+        .into_iter()
+        .map(|name| {
+            pack_symbol(pack, "resource", name)
+                .and_then(|id| u8::try_from(id).ok())
+                .map(ResourceId)
+                .ok_or(TurnError::MissingSymbol(name))
+        })
+        .collect::<Result<Vec<_>, _>>()?
+        .try_into()
+        .expect("8 temporary resources");
+        Ok(Self {
+            temporary_resources,
+            unit_type: pack_symbol(pack, "card_type", "unit")
+                .ok_or(TurnError::MissingSymbol("unit"))?,
+            history: crate::history::TurnHistoryTemplate::from_pack(pack)?,
+        })
+    }
+}
+
 impl<C> TurnFlow<C> {
-    /// Resume the opening's Beginning or first Main. World, aliases and RNG
-    /// remain with the trusted caller after the handoff.
-    pub fn from_opening(
-        pack: &ArchivedGamePack,
+    pub(crate) fn from_opening_with_template(
+        template: &TurnFlowTemplate,
         entry: &DuelEntry<impl Sized>,
     ) -> Result<Self, TurnError> {
         let first = entry.first;
@@ -154,29 +190,11 @@ impl<C> TurnFlow<C> {
         if phase == TurnPhase::Beginning {
             priority.finish_main(first)?;
         }
-        let temporary_resources = [
-            "energy",
-            "power_body",
-            "power_calm",
-            "power_chaos",
-            "power_fury",
-            "power_mind",
-            "power_order",
-            "power_wild",
-        ]
-        .into_iter()
-        .map(|name| {
-            pack_symbol(pack, "resource", name)
-                .and_then(|id| u8::try_from(id).ok())
-                .map(ResourceId)
-                .ok_or(TurnError::MissingSymbol(name))
-        })
-        .collect::<Result<_, _>>()?;
         Ok(Self {
             zones: entry.zones,
             order: TurnOrder::new(2, first, other)?,
             priority,
-            history: TurnHistory::from_pack(pack, 2)?.with_match(
+            history: TurnHistory::from_template(&template.history, 2)?.with_match(
                 ScoreTrack::new(2, &entry.zones.fields)?,
                 entry.turns_started,
                 first,
@@ -184,10 +202,19 @@ impl<C> TurnFlow<C> {
             phase,
             turn: 1,
             winner: None,
-            temporary_resources,
-            unit_type: pack_symbol(pack, "card_type", "unit")
-                .ok_or(TurnError::MissingSymbol("unit"))?,
+            temporary_resources: template.temporary_resources,
+            unit_type: template.unit_type,
         })
+    }
+
+    /// Resume the opening's Beginning or first Main. World, aliases and RNG
+    /// remain with the trusted caller after the handoff.
+    pub fn from_opening(
+        pack: &ArchivedGamePack,
+        entry: &DuelEntry<impl Sized>,
+    ) -> Result<Self, TurnError> {
+        let template = TurnFlowTemplate::from_pack(pack)?;
+        Self::from_opening_with_template(&template, entry)
     }
 
     pub const fn phase(&self) -> TurnPhase {

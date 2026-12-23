@@ -122,6 +122,38 @@ pub trait SpellState {
         true
     }
 
+    fn has_named_plays(&self) -> bool {
+        true
+    }
+
+    fn has_copy_layer(&self) -> bool {
+        true
+    }
+
+    fn has_local_play_costs(&self, _world: &WorldState) -> bool {
+        true
+    }
+
+    fn has_chosen_spell_costs(&self, _world: &WorldState) -> bool {
+        true
+    }
+
+    fn has_unhandled_payment_sources(&self, _world: &WorldState) -> bool {
+        true
+    }
+
+    fn has_legend_resources(&self, _world: &WorldState) -> bool {
+        true
+    }
+
+    fn has_spell_cost_modifiers(&self, _world: &WorldState, _actor: SeatId) -> bool {
+        true
+    }
+
+    fn may_upgrade_timing(&self, _world: &WorldState) -> bool {
+        true
+    }
+
     fn may_play_spell(&self, _actor: SeatId) -> bool {
         true
     }
@@ -158,8 +190,16 @@ pub trait SpellState {
         false
     }
 
+    fn has_banished_permissions(&self) -> bool {
+        true
+    }
+
     fn has_temporary_flow(&self, _actor: SeatId, _source: EntityRef) -> bool {
         false
+    }
+
+    fn has_any_temporary_flow(&self) -> bool {
+        true
     }
 
     fn effective_timing(
@@ -793,6 +833,9 @@ impl From<WorldError> for SpellError {
     }
 }
 
+static EMPTY_BINDINGS: Bindings = Bindings::new();
+static EMPTY_TARGETS: TargetBindings = TargetBindings::new();
+
 #[derive(Clone)]
 pub struct Spells<'p> {
     pack: &'p ArchivedGamePack,
@@ -807,16 +850,49 @@ pub struct Spells<'p> {
     reaction_keyword: u8,
     deflect_keyword: u8,
     energy: u32,
+    site_relation: Option<u32>,
+    battlefield_kind: Option<u32>,
+    object_disclosed: Option<u32>,
+    local_damage_bonus: Option<u32>,
     payment_sources: BTreeMap<CardDefId, Vec<ActivationSpecRef<'p>>>,
     has_unhandled_payment_sources: bool,
     legends: LegendResources<'p>,
     local_costs: LocalPlayCosts<'p>,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct DiscoverHints<'a> {
+    pub(super) funding: &'a std::cell::OnceCell<Vec<crate::legend_resources::LegendResourceAction>>,
+    pub(super) has_local_rules: bool,
+    pub(super) has_chosen_discounts: bool,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct SpellCardMeta {
+    pub(super) has_trash_route: bool,
+    /// Bit 0 = Main, bit 1 = Action, bit 2 = Reaction, bit 7 = Inherit/dynamic.
+    pub(super) trash_route_timing_mask: u8,
+    pub(super) program_uses_target: bool,
+    pub(super) has_in_zone_filter: bool,
+    pub(super) target_zone_mask: u128,
+    pub(super) count_power_index: Option<u32>,
+    /// Pre-validated default route timing for Hand fast-skip when non-main:
+    /// `Some(None)` = valid Hand default route with `TimingRef::Inherit`,
+    /// `Some(Some(t))` = valid Hand default route with fixed `TimingRef::Named(t)`,
+    /// `None` = route might return `Unsupported` or fail static checks.
+    pub(super) hand_default_timing: Option<Option<Timing>>,
+    pub(super) has_free_buff_clause: bool,
+    pub(super) base_cost_floor: bool,
+    pub(super) simple_hand_route: bool,
+    pub(super) simple_has_target: bool,
+    pub(super) simple_target_min: u16,
+}
+
 #[derive(Default)]
 struct SpellCardCache<'p> {
     play: OnceLock<Result<Option<Arc<PlaySpecRef<'p>>>, PlaySpecError>>,
-    effect: OnceLock<(u32, bool)>,
+    meta: OnceLock<Option<SpellCardMeta>>,
+    effect: OnceLock<(u32, bool, bool)>,
     printed: OnceLock<BoxCost>,
 }
 
@@ -846,6 +922,10 @@ impl<'p> Spells<'p> {
             reaction_keyword: narrow("keyword", "Reaction")?,
             deflect_keyword: narrow("keyword", "Deflect")?,
             energy: symbol("resource", "energy")?,
+            site_relation: pack_symbol(pack, "relation", "site"),
+            battlefield_kind: pack_symbol(pack, "zone", "battlefield"),
+            object_disclosed: pack_symbol(pack, "counter", "object_disclosed"),
+            local_damage_bonus: pack_symbol(pack, "counter", "local_damage_bonus"),
             payment_sources: signed_payment_sources(pack)?,
             has_unhandled_payment_sources: false,
             legends: LegendResources::from_archive(pack, zones)?,
@@ -860,6 +940,16 @@ impl<'p> Spells<'p> {
             })
         });
         Ok(rules)
+    }
+
+    pub(crate) fn unhandled_payment_source_cards(&self) -> impl Iterator<Item = CardDefId> + '_ {
+        self.payment_sources
+            .iter()
+            .filter_map(|(&card, rows)| {
+                rows.iter()
+                    .any(|activation| !self.legends.handles_activation(card, activation.slot_index))
+                    .then_some(card)
+            })
     }
 
     fn cached_card(&self, card: CardDefId) -> Result<&SpellCardCache<'p>, PlaySpecError> {
@@ -877,12 +967,255 @@ impl<'p> Spells<'p> {
             .map_err(|error| (*error).into())
     }
 
+    fn cached_meta(&self, card: CardDefId) -> Result<Option<SpellCardMeta>, SpellError> {
+        let slot = self.cached_card(card)?;
+        if let Some(&meta) = slot.meta.get() {
+            return Ok(meta);
+        }
+        let meta = if let Some(spec) = self.cached_play(card)? {
+            let program = spec.program();
+            let mut has_trash_route = false;
+            let mut trash_route_timing_mask = 0u8;
+            for route in &spec.alt_routes {
+                if route
+                    .origin_zones
+                    .iter()
+                    .any(|z| z.id == u32::from(self.trash_kind))
+                {
+                    has_trash_route = true;
+                    trash_route_timing_mask |= match route.timing {
+                        TimingRef::Named(name) => match name.name {
+                            "own_main_priority" => 1 << 0,
+                            "action" => 1 << 1,
+                            "reaction" => 1 << 2,
+                            _ => 1 << 7,
+                        },
+                        TimingRef::Inherit => 1 << 7,
+                        _ => 1 << 7,
+                    };
+                }
+            }
+            let program_uses_target = tcg_ir::eval::program_references_target(program);
+            let has_in_zone_filter = program.has_node_tag(symbol_tag("in_zone"));
+            let target_zone_mask = spec.targets.first().map_or(u128::MAX, |rule| {
+                tcg_ir::eval::filter_zone_kind_mask(self.pack, program, rule.item_filter.index)
+            });
+            let count_power_index = target_payment::count_power(spec);
+            let hand_default_timing = self.compute_hand_default_timing(spec);
+            let has_free_buff_clause = buff_payment::free_buff_clause(spec).is_some();
+            let base_cost_floor = self.compute_base_cost_floor(
+                card,
+                spec,
+                hand_default_timing,
+                count_power_index,
+                has_free_buff_clause,
+            );
+            let (simple_hand_route, simple_has_target, simple_target_min) = self
+                .compute_simple_hand_route(
+                    card,
+                    spec,
+                    hand_default_timing,
+                    count_power_index,
+                    has_free_buff_clause,
+                );
+            Some(SpellCardMeta {
+                has_trash_route,
+                trash_route_timing_mask,
+                program_uses_target,
+                has_in_zone_filter,
+                target_zone_mask,
+                count_power_index,
+                hand_default_timing,
+                has_free_buff_clause,
+                base_cost_floor,
+                simple_hand_route,
+                simple_has_target,
+                simple_target_min,
+            })
+        } else {
+            None
+        };
+        let _ = slot.meta.set(meta);
+        Ok(meta)
+    }
+
+    fn compute_hand_default_timing(&self, spec: &PlaySpecRef<'_>) -> Option<Option<Timing>> {
+        let route = spec.default.as_ref()?;
+        if route.condition.is_some()
+            || !matches!(
+                route.cost_override,
+                CostOverrideRef::Base | CostOverrideRef::Discount(_)
+            )
+            || route.exit_replacement.is_some()
+        {
+            return None;
+        }
+        let modal = spec.modes.is_some();
+        if (spec.declared_zone.is_some() && !ordered_strikes::has_ordered_targets(spec))
+            || (modal
+                && (!spec.targets.is_empty()
+                    || !spec.alt_routes.is_empty()
+                    || spec.additional_cost.is_some()
+                    || spec.chain_target.is_some()
+                    || spec.ordered_pair.is_some()
+                    || !matches!(route.cost_override, CostOverrideRef::Base)))
+            || (spec.ordered_pair.is_some()
+                && (!ordered_strikes::has_ordered_targets(spec)
+                    || !matches!(route.cost_override, CostOverrideRef::Base)))
+            || route.target_filter.is_some()
+            || !matches!(route.duration, GrantDurationRef::Static)
+            || !route
+                .origin_zones
+                .iter()
+                .any(|zone| zone.id == u32::from(self.hand_kind))
+            || (spec
+                .targets
+                .iter()
+                .any(|target| target.stat_budget.is_some())
+                && stat_budget::ordinary_budget(spec).is_none())
+        {
+            return None;
+        }
+        if self.object_clause(spec, SpellOrigin::Hand).is_err() {
+            return None;
+        }
+        match route.timing {
+            TimingRef::Inherit => Some(None),
+            TimingRef::Named(name) => match name.name {
+                "own_main_priority" => Some(Some(Timing::Main)),
+                "action" => Some(Some(Timing::Action)),
+                "reaction" => Some(Some(Timing::Reaction)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    fn compute_base_cost_floor(
+        &self,
+        card: CardDefId,
+        spec: &PlaySpecRef<'_>,
+        hand_default_timing: Option<Option<Timing>>,
+        count_power_index: Option<u32>,
+        has_free_buff_clause: bool,
+    ) -> bool {
+        let Some(_) = hand_default_timing else {
+            return false;
+        };
+        let Some(route) = spec.default.as_ref() else {
+            return false;
+        };
+        if !matches!(route.cost_override, CostOverrideRef::Base)
+            || has_free_buff_clause
+            || spec.additional_cost.is_some()
+            || count_power_index.is_some()
+            || spec.alt_routes.iter().any(|alt| {
+                alt.origin_zones
+                    .iter()
+                    .any(|zone| zone.id == u32::from(self.hand_kind))
+            })
+            || (spec.chain_target.is_some() && !chain_choice::supports_chain_declaration(spec))
+        {
+            return false;
+        }
+        let ordered = ordered_strikes::has_ordered_targets(spec);
+        let valid_targets = match spec.targets.as_slice() {
+            [] => true,
+            [target] => {
+                matches!(target.count, [0, 1..=u16::MAX] | [1, 1])
+                    || target_payment::is_constrained_pair(target)
+                    || ordered
+            }
+            _ => ordered,
+        };
+        if !valid_targets {
+            return false;
+        }
+        let Some(definition) = self.pack.cards.get(card.0 as usize) else {
+            return false;
+        };
+        if !self
+            .spell_effect(card, definition, spec.modes.is_some())
+            .is_ok_and(|(_, _, uses_alloc)| !uses_alloc)
+        {
+            return false;
+        }
+        self.printed_cost_ref(card).is_ok()
+    }
+
+    fn compute_simple_hand_route(
+        &self,
+        card: CardDefId,
+        spec: &PlaySpecRef<'_>,
+        hand_default_timing: Option<Option<Timing>>,
+        count_power_index: Option<u32>,
+        has_free_buff_clause: bool,
+    ) -> (bool, bool, u16) {
+        let Some(_) = hand_default_timing else {
+            return (false, false, 0);
+        };
+        let Some(route) = spec.default.as_ref() else {
+            return (false, false, 0);
+        };
+        if !matches!(route.cost_override, CostOverrideRef::Base)
+            || route.condition.is_some()
+            || spec.additional_cost.is_some()
+            || !spec.repeat_costs.is_empty()
+            || spec.modes.is_some()
+            || spec.chain_target.is_some()
+            || spec.declared_zone.is_some()
+            || spec.zone_first.is_some()
+            || spec.ordered_pair.is_some()
+            || ordered_strikes::has_ordered_targets(spec)
+            || stat_budget::ordinary_budget(spec).is_some()
+            || count_power_index.is_some()
+            || has_free_buff_clause
+            || spec.alt_routes.iter().any(|alt| {
+                alt.origin_zones
+                    .iter()
+                    .any(|zone| zone.id == u32::from(self.hand_kind))
+            })
+            || self
+                .object_clause(spec, SpellOrigin::Hand)
+                .ok()
+                .flatten()
+                .is_some()
+        {
+            return (false, false, 0);
+        }
+        let Some(definition) = self.pack.cards.get(card.0 as usize) else {
+            return (false, false, 0);
+        };
+        let Ok((_, opponent, uses_alloc)) = self.spell_effect(card, definition, false) else {
+            return (false, false, 0);
+        };
+        if uses_alloc {
+            return (false, false, 0);
+        }
+        if opponent && (!spec.targets.is_empty() || !spec.repeat_costs.is_empty()) {
+            return (false, false, 0);
+        }
+        if self.printed_cost_ref(card).is_err() {
+            return (false, false, 0);
+        }
+        match spec.targets.as_slice() {
+            [] => (true, opponent, 0),
+            [target]
+                if target.stat_budget.is_none()
+                    && matches!(target.count, [0, 1..=u16::MAX] | [1, 1]) =>
+            {
+                (true, true, target.count[0])
+            }
+            _ => (false, false, 0),
+        }
+    }
+
     fn spell_effect(
         &self,
         card: CardDefId,
         definition: &ArchivedCardDef,
         modal: bool,
-    ) -> Result<(u32, bool), SpellError> {
+    ) -> Result<(u32, bool, bool), SpellError> {
         let cached = &self.cached_card(card)?.effect;
         if let Some(&effect) = cached.get() {
             return Ok(effect);
@@ -892,7 +1225,8 @@ impl<'p> Spells<'p> {
                 .play_slot
                 .as_ref()
                 .ok_or(SpellError::Unsupported(card))?;
-            (slot.to_native(), false)
+            let slot = slot.to_native();
+            (slot, false, uses_allocation(self.pack, slot))
         } else {
             let start = definition.slots.start.to_native();
             let end = start
@@ -901,20 +1235,24 @@ impl<'p> Spells<'p> {
             let slot = self.effect_slot(card, start..end)?;
             let program = RuleProgram::new(self.pack, slot).map_err(VmError::from)?;
             let opponent = tcg_ir::trigger_spec::read_player_target(self.pack, program)?.is_some();
-            (slot, opponent)
+            (slot, opponent, uses_allocation(self.pack, slot))
         };
         let _ = cached.set(effect);
         Ok(effect)
     }
 
-    fn printed_cost(&self, card: CardDefId) -> Result<BoxCost, SpellError> {
+    fn printed_cost_ref(&self, card: CardDefId) -> Result<&BoxCost, SpellError> {
         let cached = &self.cached_card(card)?.printed;
         if let Some(cost) = cached.get() {
-            return Ok(cost.clone());
+            return Ok(cost);
         }
         let cost = printed_box(self.pack, card)?;
-        let _ = cached.set(cost.clone());
-        Ok(cost)
+        let _ = cached.set(cost);
+        Ok(cached.get().expect("initialized printed cost"))
+    }
+
+    fn printed_cost(&self, card: CardDefId) -> Result<BoxCost, SpellError> {
+        Ok(self.printed_cost_ref(card)?.clone())
     }
 
     /// Quote the acting Hand, followed by authorized alternate Trash routes,
@@ -926,34 +1264,261 @@ impl<'p> Spells<'p> {
         actor: SeatId,
     ) -> Result<SpellDiscovery, SpellError> {
         let mut discovery = SpellDiscovery::default();
-        if priority.window().seat() != Some(actor) || !context.board.may_play_spell(actor) {
+        if priority.window().seat() != Some(actor)
+            || !context.board.may_play_spell(actor)
+            || !priority.allows(actor, Timing::Reaction)
+        {
             return Ok(discovery);
         }
         let world = &*context.world;
+        let allows_main = priority.allows(actor, Timing::Main);
+        let allows_action = priority.allows(actor, Timing::Action);
+        let allows_mask: u8 = u8::from(allows_main) | (u8::from(allows_action) << 1) | (1 << 2);
+        let can_upgrade_timing = !allows_main && context.board.may_upgrade_timing(world);
+        let has_named_plays = context.board.has_named_plays();
+        let has_copy = context.board.has_copy_layer();
+        let has_local_rules = has_copy
+            || (context.board.has_local_play_costs(world)
+                && self.local_costs.has_active_site_rules(world));
+        let has_chosen_discounts = has_copy
+            || (context.board.has_chosen_spell_costs(world)
+                && self
+                    .local_costs
+                    .has_active_chosen_sources(world, self.zones, actor));
+        let has_any_temp_flow = context.board.has_any_temporary_flow();
+        let has_banished_perms = context.board.has_banished_permissions();
+        let permits_trash_base = std::cell::OnceCell::new();
+        let has_unhandled_payment = self.has_unhandled_payment_sources
+            && context.board.has_unhandled_payment_sources(world);
+        let has_legend_sources = context.board.has_legend_resources(world);
+        let no_cost_mods = !has_local_rules
+            && !has_chosen_discounts
+            && !has_unhandled_payment
+            && !context.board.has_spell_cost_modifiers(world, actor)
+            && !self.legends.has_scoped_balance(context.pools, actor);
+        let rune_summary = std::cell::OnceCell::new();
+        let funding_cache = std::cell::OnceCell::new();
+        let hints = DiscoverHints {
+            funding: &funding_cache,
+            has_local_rules,
+            has_chosen_discounts,
+        };
         for origin in [SeatZone::Hand, SeatZone::Trash, SeatZone::Banish] {
+            if origin == SeatZone::Banish && !has_banished_perms {
+                continue;
+            }
             let zone = self
                 .zones
                 .owned(actor, origin)
                 .ok_or(SpellError::InvalidSource)?;
             let members = world.members(zone).ok_or(WorldError::NoZone(zone))?;
+            if members.is_empty() {
+                continue;
+            }
             for &id in members {
                 let entity = world.entity(id).ok_or(WorldError::NoEntity(id))?;
+                if entity.controller != actor {
+                    continue;
+                }
                 let definition = self
                     .pack
                     .cards
                     .get(entity.definition.0 as usize)
                     .ok_or(SpellError::InvalidSource)?;
-                if entity.controller != actor || !has_type(definition, self.spell_type) {
+                if !has_type(definition, self.spell_type) {
                     continue;
                 }
-                let source = world.bind_entity(id).ok_or(SpellError::InvalidSource)?;
-                if !context.board.permits_name(world, actor, source) {
-                    continue;
-                }
+                let source = EntityRef {
+                    entity: id,
+                    incarnation: entity.incarnation,
+                };
                 if origin == SeatZone::Banish && !context.board.permits_banished(actor, source) {
                     continue;
                 }
-                match self.preview_spell(context, priority, actor, source) {
+                let meta = self.cached_meta(entity.definition).ok().flatten();
+                if origin == SeatZone::Trash
+                    && !*permits_trash_base
+                        .get_or_init(|| context.board.permits_trash(world, actor))
+                    && !(has_any_temp_flow && context.board.has_temporary_flow(actor, source))
+                {
+                    let Some(m) = meta.filter(|m| m.has_trash_route) else {
+                        continue;
+                    };
+                    if !allows_main && !can_upgrade_timing {
+                        let route_mask = m.trash_route_timing_mask;
+                        let card_timing = if entity.keywords.contains(self.reaction_keyword) {
+                            1u8 << 2
+                        } else if entity.keywords.contains(self.action_keyword) {
+                            1u8 << 1
+                        } else {
+                            1u8 << 0
+                        };
+                        let effective_mask = (route_mask & 0x07)
+                            | if (route_mask & 0x80) != 0 {
+                                card_timing
+                            } else {
+                                0
+                            };
+                        if (effective_mask & allows_mask) == 0 {
+                            continue;
+                        }
+                    }
+                }
+                let hand_timing = if origin == SeatZone::Hand
+                    && !can_upgrade_timing
+                    && let Some(default_timing) = meta.and_then(|m| m.hand_default_timing)
+                {
+                    let timing = default_timing.unwrap_or_else(|| {
+                        if entity.keywords.contains(self.reaction_keyword) {
+                            Timing::Reaction
+                        } else if entity.keywords.contains(self.action_keyword) {
+                            Timing::Action
+                        } else {
+                            Timing::Main
+                        }
+                    });
+                    if !allows_main && (timing == Timing::Main || (timing == Timing::Action && !allows_action)) {
+                        continue;
+                    }
+                    Some(timing)
+                } else {
+                    None
+                };
+                if has_named_plays && !context.board.permits_name(world, actor, source) {
+                    continue;
+                }
+                if origin == SeatZone::Hand
+                    && no_cost_mods
+                    && let Some(timing) = hand_timing
+                    && let Some(m) = meta
+                    && (m.simple_hand_route || m.base_cost_floor)
+                    && let Ok(cost) = self.printed_cost_ref(entity.definition)
+                    && !context.board.needs_payment_choice(
+                        world,
+                        actor,
+                        source,
+                        cost,
+                        if m.simple_hand_route {
+                            m.simple_has_target
+                        } else {
+                            true
+                        },
+                    )
+                {
+                    let summary = *rune_summary.get_or_init(|| {
+                        crate::resources::RuneSummary::read(
+                            context.rune_rules,
+                            world,
+                            context.pools,
+                            actor,
+                        )
+                    });
+                    let base_payable = summary.can_afford(cost, 0);
+                    if !base_payable {
+                        if !has_legend_sources {
+                            continue;
+                        }
+                        let funding = funding_cache.get_or_init(|| {
+                            self.legends
+                                .funded_options(
+                                    world,
+                                    context.pools,
+                                    priority,
+                                    actor,
+                                    &resource_choice::ScopedSpellBoardRef(context.board),
+                                    Some(SpendContext::from_priority(SpendPurpose::Spell, priority)),
+                                )
+                                .unwrap_or_default()
+                        });
+                        if funding.is_empty() {
+                            continue;
+                        }
+                    } else if m.simple_hand_route && m.simple_target_min == 0 {
+                        discovery.options.push(SpellOption {
+                            actor,
+                            source,
+                            origin: SpellOrigin::Hand,
+                            timing,
+                            energy: cost.energy,
+                            power: power_amount(&cost.power),
+                        });
+                        continue;
+                    } else if m.simple_hand_route
+                        && m.simple_target_min == 1
+                        && let Ok(Some(spec)) = self.cached_play(entity.definition)
+                        && let Some(rule) = spec.targets.first()
+                    {
+                        let view = context.board.expressions(world);
+                        let owned_unbound;
+                        let unbound: &TargetBindings = if !m.program_uses_target {
+                            &EMPTY_TARGETS
+                        } else {
+                            owned_unbound = TargetBindings::from([(rule.bind.index, Vec::new())]);
+                            &owned_unbound
+                        };
+                        let eval = EvalContext {
+                            program: spec.program(),
+                            pack: self.pack,
+                            host: &view,
+                            registers: &EMPTY_BINDINGS,
+                            inputs: &EMPTY_BINDINGS,
+                            targets: unbound,
+                            actor,
+                            source,
+                        };
+                        let trash = if !m.has_in_zone_filter {
+                            None
+                        } else {
+                            self.fixed_trash(&eval, rule)
+                        };
+                        let from_trash = trash.is_some();
+                        let zone_mask = if trash.is_none() {
+                            m.target_zone_mask
+                        } else {
+                            u128::MAX
+                        };
+                        let mut saw_any = false;
+                        let mut found = false;
+                        let scan = self.visit_matching_targets_with(
+                            world,
+                            &eval,
+                            rule,
+                            trash,
+                            m.program_uses_target,
+                            zone_mask,
+                            |target| {
+                                saw_any = true;
+                                let tax = if from_trash {
+                                    0
+                                } else {
+                                    self.target_deflect(context, &eval, target)?.0
+                                };
+                                if tax == 0 || summary.can_afford(cost, u32::from(tax)) {
+                                    found = true;
+                                    return Ok(false);
+                                }
+                                Ok(true)
+                            },
+                        );
+                        if let Ok(()) = scan {
+                            if found {
+                                discovery.options.push(SpellOption {
+                                    actor,
+                                    source,
+                                    origin: SpellOrigin::Hand,
+                                    timing,
+                                    energy: cost.energy,
+                                    power: power_amount(&cost.power),
+                                });
+                                continue;
+                            }
+                            if !saw_any {
+                                continue;
+                            }
+                        }
+                    }
+                }
+                match self.preview_spell_with(context, priority, actor, source, Some(hints)) {
                     Ok(preview) => {
                         let play = resource_choice::SpellResourcePlay::new(preview.option, None);
                         if self.can_finish_payment(context, priority, play, &preview.payment)? {
@@ -964,8 +1529,8 @@ impl<'p> Spells<'p> {
                         SpellError::WrongTargetShape
                         | SpellError::Unaffordable
                         | SpellError::Priority(PriorityError::IllegalTiming(_)),
-                    ) => (),
-                    Err(SpellError::InvalidSource) if origin == SeatZone::Trash => (),
+                    ) => {}
+                    Err(SpellError::InvalidSource) if origin == SeatZone::Trash => {}
                     Err(SpellError::Unsupported(_)) => discovery.gaps.push(SpellGap {
                         source,
                         reason: SpellGapReason::Declaration,
@@ -1113,8 +1678,19 @@ impl<'p> Spells<'p> {
         actor: SeatId,
         source: EntityRef,
     ) -> Result<SpellPreview, SpellError> {
+        self.preview_spell_with(context, priority, actor, source, None)
+    }
+
+    fn preview_spell_with(
+        &self,
+        context: &SpellContext<'_, impl SpellState>,
+        priority: &Priority<impl SpellChainItem>,
+        actor: SeatId,
+        source: EntityRef,
+        discover: Option<DiscoverHints<'_>>,
+    ) -> Result<SpellPreview, SpellError> {
         let selected = self.select_spell(context, priority, actor, source)?;
-        self.preview_selected(context, priority, actor, source, &selected)
+        self.preview_selected_with(context, priority, actor, source, &selected, discover)
     }
 
     fn preview_selected(
@@ -1125,8 +1701,21 @@ impl<'p> Spells<'p> {
         source: EntityRef,
         selected: &SelectedSpell<'p>,
     ) -> Result<SpellPreview, SpellError> {
+        self.preview_selected_with(context, priority, actor, source, selected, None)
+    }
+
+    fn preview_selected_with(
+        &self,
+        context: &SpellContext<'_, impl SpellState>,
+        priority: &Priority<impl SpellChainItem>,
+        actor: SeatId,
+        source: EntityRef,
+        selected: &SelectedSpell<'p>,
+        discover: Option<DiscoverHints<'_>>,
+    ) -> Result<SpellPreview, SpellError> {
         if !context.board.may_play_spell(actor)
-            || !context.board.permits_name(context.world, actor, source)
+            || (context.board.has_named_plays()
+                && !context.board.permits_name(context.world, actor, source))
         {
             return Err(SpellError::InvalidSource);
         }
@@ -1138,18 +1727,33 @@ impl<'p> Spells<'p> {
             source,
             selected,
             election.flatten().is_some(),
+            discover,
         );
         if preview.is_err()
             && election.is_none()
+            && self
+                .cached_meta(selected.spec.card)
+                .ok()
+                .flatten()
+                .is_none_or(|m| m.has_free_buff_clause)
             && !self
                 .buff_donors(context, actor, source, &selected.spec)?
                 .is_empty()
         {
-            return self.preview_selected_cost(context, priority, actor, source, selected, true);
+            return self.preview_selected_cost(
+                context,
+                priority,
+                actor,
+                source,
+                selected,
+                true,
+                discover,
+            );
         }
         preview
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn preview_selected_cost(
         &self,
         context: &SpellContext<'_, impl SpellState>,
@@ -1158,6 +1762,7 @@ impl<'p> Spells<'p> {
         source: EntityRef,
         selected: &SelectedSpell<'p>,
         waived: bool,
+        discover: Option<DiscoverHints<'_>>,
     ) -> Result<SpellPreview, SpellError> {
         let spec = &selected.spec;
         let cost_override = selected.cost_override();
@@ -1186,19 +1791,26 @@ impl<'p> Spells<'p> {
         }
         let world = &*context.world;
         let view = context.board.expressions(world);
-        let empty = Bindings::new();
-        let unbound = spec
-            .targets
-            .iter()
-            .map(|rule| (rule.bind.index, Vec::new()))
-            .collect::<TargetBindings>();
+        let meta = self.cached_meta(spec.card)?;
+        let owned_unbound;
+        let unbound: &TargetBindings =
+            if spec.targets.is_empty() || meta.is_some_and(|m| !m.program_uses_target) {
+                &EMPTY_TARGETS
+            } else {
+                owned_unbound = spec
+                    .targets
+                    .iter()
+                    .map(|rule| (rule.bind.index, Vec::new()))
+                    .collect::<TargetBindings>();
+                &owned_unbound
+            };
         let eval = EvalContext {
             program: spec.program(),
             pack: self.pack,
             host: &view,
-            registers: &empty,
-            inputs: &empty,
-            targets: &unbound,
+            registers: &EMPTY_BINDINGS,
+            inputs: &EMPTY_BINDINGS,
+            targets: unbound,
             actor,
             source,
         };
@@ -1258,8 +1870,7 @@ impl<'p> Spells<'p> {
                 }
                 let payable = |pools: &ResourcePools, price: &BoxCost| {
                     self.deflect_quote(context, priority, actor, price)
-                        .plan(pools, 0)
-                        .is_some()
+                        .can_pay(pools, 0)
                 };
                 let payment =
                     self.preview_payment(context, priority, actor, &cost, true, |pools| {
@@ -1281,7 +1892,8 @@ impl<'p> Spells<'p> {
                     payment,
                 });
             }
-            let mut preview = self.preview_target_group(
+            let object_clause = self.object_clause(spec, selected.origin)?;
+            let mut preview = self.preview_target_group_with(
                 context,
                 priority,
                 &eval,
@@ -1293,8 +1905,11 @@ impl<'p> Spells<'p> {
                     declared: &[],
                     remaining: usize::from(context.board.paid_base_repeats(source)),
                 },
+                discover,
+                object_clause.is_some(),
+                meta,
             )?;
-            if let Some(clause) = self.object_clause(spec, selected.origin)? {
+            if let Some(clause) = object_clause {
                 let PreviewStep::Target(group) = preview.step else {
                     return Err(SpellError::WrongTargetShape);
                 };
@@ -1334,12 +1949,18 @@ impl<'p> Spells<'p> {
             )?
             .payment
         } else {
-            self.preview_payment(context, priority, actor, &cost, power_decision, |pools| {
-                let executions = 1 + u32::from(context.board.paid_base_repeats(source));
-                quote
-                    .plan(pools, minimum_tax.saturating_mul(executions))
-                    .is_some()
-            })?
+            self.preview_payment_with(
+                context,
+                priority,
+                actor,
+                &cost,
+                power_decision,
+                discover.map(|d| d.funding),
+                |pools| {
+                    let executions = 1 + u32::from(context.board.paid_base_repeats(source));
+                    quote.can_pay(pools, minimum_tax.saturating_mul(executions))
+                },
+            )?
         };
         let step = match (&spec.repeat_costs[..], target) {
             ([], None) if selected.opponent => PreviewStep::Opponent(
@@ -1471,7 +2092,7 @@ impl<'p> Spells<'p> {
         has_target: bool,
     ) -> Result<(), SpellError> {
         let world = &*context.world;
-        if self.available_payment_source(world, eval, cost, has_target)?
+        if self.available_payment_source(context, world, eval, cost, has_target)?
             || context
                 .board
                 .needs_payment_choice(world, eval.actor, eval.source, cost, has_target)
@@ -1483,13 +2104,17 @@ impl<'p> Spells<'p> {
 
     fn available_payment_source(
         &self,
+        context: &SpellContext<'_, impl SpellState>,
         world: &WorldState,
         eval: &EvalContext<'_, '_, impl ExprHost>,
         cost: &BoxCost,
         has_target: bool,
     ) -> Result<bool, SpellError> {
         let uses_power = has_target || cost.power.total() != 0;
-        if !self.has_unhandled_payment_sources || (cost.energy == 0 && !uses_power) {
+        if !self.has_unhandled_payment_sources
+            || (cost.energy == 0 && !uses_power)
+            || !context.board.has_unhandled_payment_sources(world)
+        {
             return Ok(false);
         }
         let actor_zones = [SeatZone::Base, SeatZone::Legend]
@@ -1607,6 +2232,9 @@ impl<'p> Spells<'p> {
         eval: &EvalContext<'_, '_, impl ExprHost>,
         rule: &tcg_ir::play_spec::TargetSpecRef<'_>,
     ) -> Option<ZoneId> {
+        if !eval.program.has_node_tag(symbol_tag("in_zone")) {
+            return None;
+        }
         [Some(eval.actor), eval.host.opponent(eval.actor)]
             .into_iter()
             .flatten()
@@ -1617,20 +2245,48 @@ impl<'p> Spells<'p> {
     fn at_site(&self, host: &impl ExprHost, object: EntityRef, site: ZoneId) -> bool {
         host.entity_zone(object) == Some(site)
             || (host.entity_zone(object) == Some(self.zones.battlefield_cards)
-                && pack_symbol(self.pack, "relation", "site")
+                && self
+                    .site_relation
                     .and_then(|relation| host.associated_zone(relation, object))
                     == Some(site))
     }
 
-    fn matching_targets(
+    pub(super) fn visit_matching_targets(
         &self,
         world: &WorldState,
         eval: &EvalContext<'_, '_, impl ExprHost>,
         rule: &tcg_ir::play_spec::TargetSpecRef<'_>,
         explicit_zone: Option<ZoneId>,
-    ) -> Result<Vec<EntityRef>, SpellError> {
-        // V136 scans Bases before Battlefields and keeps the committed order
-        // within each location. A signed fixed Trash filter has its own roster.
+        visit: impl FnMut(EntityRef) -> Result<bool, SpellError>,
+    ) -> Result<(), SpellError> {
+        let uses_target = tcg_ir::eval::program_references_target(eval.program);
+        let zone_mask = if explicit_zone.is_none() {
+            tcg_ir::eval::filter_zone_kind_mask(self.pack, eval.program, rule.item_filter.index)
+        } else {
+            u128::MAX
+        };
+        self.visit_matching_targets_with(
+            world,
+            eval,
+            rule,
+            explicit_zone,
+            uses_target,
+            zone_mask,
+            visit,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn visit_matching_targets_with(
+        &self,
+        world: &WorldState,
+        eval: &EvalContext<'_, '_, impl ExprHost>,
+        rule: &tcg_ir::play_spec::TargetSpecRef<'_>,
+        explicit_zone: Option<ZoneId>,
+        uses_target: bool,
+        zone_mask: u128,
+        mut visit: impl FnMut(EntityRef) -> Result<bool, SpellError>,
+    ) -> Result<(), SpellError> {
         let board_zones = (0..world.seat_count())
             .filter_map(SeatId::new)
             .filter_map(|seat| self.zones.owned(seat, SeatZone::Base))
@@ -1641,11 +2297,23 @@ impl<'p> Spells<'p> {
                     || (z == self.zones.battlefield_cards
                         && explicit_zone.is_some_and(|site| self.zones.is_battlefield(world, site)))
             });
-        let mut targets = Vec::new();
-        // A later role may constrain its candidates by an earlier selection.
-        let mut bound = eval.targets.clone();
+        let need_bind = uses_target || rule.group_constraint.is_some();
+        let mut bound = if !need_bind || eval.targets.is_empty() {
+            TargetBindings::new()
+        } else {
+            eval.targets.clone()
+        };
         for zone in explicit_zone.into_iter().chain(board_zones) {
+            if explicit_zone.is_none() && zone_mask != u128::MAX {
+                let kind = u32::from(world.zone(zone).ok_or(WorldError::NoZone(zone))?.kind);
+                if kind < 128 && (zone_mask & (1u128 << kind)) == 0 {
+                    continue;
+                }
+            }
             let members = world.members(zone).ok_or(WorldError::NoZone(zone))?;
+            if members.is_empty() {
+                continue;
+            }
             for &id in members {
                 let object = world.bind_entity(id).ok_or(WorldError::NoEntity(id))?;
                 if !entity_visible_to(world, eval.actor, object, |_, _, _, _| None) {
@@ -1657,31 +2325,55 @@ impl<'p> Spells<'p> {
                 {
                     continue;
                 }
-                let selected = [object];
-                let binding = bound.entry(rule.bind.index).or_default();
-                binding.clear();
-                binding.push(object);
-                let candidate = EvalContext {
-                    targets: &bound,
-                    ..*eval
-                };
-                if !rule
-                    .matches_announcement(&candidate, object)
+                if need_bind {
+                    let selected = [object];
+                    let binding = bound.entry(rule.bind.index).or_default();
+                    binding.clear();
+                    binding.push(object);
+                    let candidate = EvalContext {
+                        targets: &bound,
+                        ..*eval
+                    };
+                    if !rule
+                        .matches_announcement(&candidate, object)
+                        .map_err(VmError::from)?
+                    {
+                        continue;
+                    }
+                    if let Some(group) = rule.group_constraint
+                        && rule.count_at_most_stat.is_none()
+                        && !candidate
+                            .group(group.index, &selected)
+                            .map_err(VmError::from)?
+                    {
+                        continue;
+                    }
+                } else if !rule
+                    .matches_announcement(eval, object)
                     .map_err(VmError::from)?
                 {
                     continue;
                 }
-                if let Some(group) = rule.group_constraint
-                    && rule.count_at_most_stat.is_none()
-                    && !candidate
-                        .group(group.index, &selected)
-                        .map_err(VmError::from)?
-                {
-                    continue;
+                if !visit(object)? {
+                    return Ok(());
                 }
-                targets.push(object);
             }
         }
+        Ok(())
+    }
+
+    fn matching_targets(
+        &self,
+        world: &WorldState,
+        eval: &EvalContext<'_, '_, impl ExprHost>,
+        rule: &tcg_ir::play_spec::TargetSpecRef<'_>,
+        explicit_zone: Option<ZoneId>,
+    ) -> Result<Vec<EntityRef>, SpellError> {
+        let mut targets = Vec::new();
+        self.visit_matching_targets(world, eval, rule, explicit_zone, |object| {
+            targets.push(object);
+            Ok(true)
+        })?;
         Ok(targets)
     }
 
@@ -2744,7 +3436,8 @@ impl<'p> Spells<'p> {
             .zones
             .owned(actor, SeatZone::Chain)
             .ok_or(SpellError::InvalidSource)?;
-        let (resolve_slot, opponent) = self.spell_effect(card, definition, modal)?;
+        let (resolve_slot, opponent, slot_uses_allocation) =
+            self.spell_effect(card, definition, modal)?;
         if opponent
             && (!matches!(origin, SpellOrigin::Hand | SpellOrigin::Banish)
                 || !spec.targets.is_empty()
@@ -2758,9 +3451,9 @@ impl<'p> Spells<'p> {
         let mut spec = Arc::clone(spec);
         // CR 355.14 / 715.3. Bonus damage extends the announcement ceiling
         // of a split. The VM recalculates the budget after the response window.
-        if matches!(spec.targets.as_slice(),[target] if target.count[0]==0 && target.group_constraint.is_some())
-            && uses_allocation(self.pack, resolve_slot)
-            && let Some(counter) = pack_symbol(self.pack, "counter", "local_damage_bonus")
+        if slot_uses_allocation
+            && matches!(spec.targets.as_slice(),[target] if target.count[0]==0 && target.group_constraint.is_some())
+            && let Some(counter) = self.local_damage_bonus
         {
             let bonus = context
                 .board

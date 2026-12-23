@@ -11,7 +11,9 @@ use tcg_ir::{eval::ExprHost, trigger_spec::TriggerCapture, vm::TargetBindings};
 
 use crate::priority::Window;
 
-use super::{Announcement, CapturedTrigger, TriggerError, Triggers, placement_options};
+use super::{
+    Announcement, CapturedTrigger, PreparedTrigger, TriggerError, Triggers, placement_options,
+};
 
 #[cfg(test)]
 #[path = "target_ballot_tests.rs"]
@@ -323,6 +325,18 @@ impl TriggerTargetBallot {
         chooser: SeatId,
         response: TriggerTargetResponse,
     ) -> Result<TriggerTargetChoice, TriggerTargetError> {
+        self.bind_prepared(triggers, context, cache, chooser, response)
+            .map(|(choice, _)| choice)
+    }
+
+    pub(crate) fn bind_prepared(
+        &self,
+        triggers: &Triggers<'_>,
+        context: &TriggerTargetContext<'_, impl ExprHost>,
+        cache: &ObservationCache,
+        chooser: SeatId,
+        response: TriggerTargetResponse,
+    ) -> Result<(TriggerTargetChoice, Option<PreparedTrigger>), TriggerTargetError> {
         let view = cache.observe_view();
         if chooser != self.request.chooser || view.viewer != chooser {
             return Err(TriggerTargetError::WrongSeat);
@@ -359,27 +373,30 @@ impl TriggerTargetBallot {
                 return Err(TriggerTargetError::StaleProjection);
             }
             return if index == 0 {
-                Ok(TriggerTargetChoice::PayDeflect {
-                    announcement: (**announcement).clone(),
-                    amount: expected.cost_ref,
-                })
+                Ok((
+                    TriggerTargetChoice::PayDeflect {
+                        announcement: (**announcement).clone(),
+                        amount: expected.cost_ref,
+                    },
+                    None,
+                ))
             } else {
-                Ok(TriggerTargetChoice::DeclineDeflect)
+                Ok((TriggerTargetChoice::DeclineDeflect, None))
             };
         }
         match (selected.subject, expected.subject) {
             (Some(handle), Some(target))
-                if cache.resolve_handle(context.world, handle) == Some(target) =>
+                if cache.projected_handle(context.world, target) == Some(handle) =>
             {
                 if let Some((announcement, _)) = &self.destinations {
-                    return Ok(TriggerTargetChoice::Announce((**announcement).clone()));
+                    return Ok((TriggerTargetChoice::Announce((**announcement).clone()), None));
                 }
                 let spec = triggers.declaration(&self.capture)?;
                 let [role] = spec.targets.as_slice() else {
                     return Err(TriggerTargetError::StaleRequest);
                 };
                 let announcement = single_target(role.bind.index, target);
-                if self.capture.payment_required {
+                let prepared = if self.capture.payment_required {
                     let offered = triggers.target_offers(
                         &self.capture,
                         context.host,
@@ -390,10 +407,11 @@ impl TriggerTargetBallot {
                     }) {
                         return Err(TriggerTargetError::StaleRequest);
                     }
+                    None
                 } else {
-                    triggers.prepare(self.capture.clone(), context.host, announcement.clone())?;
-                }
-                Ok(TriggerTargetChoice::Announce(announcement))
+                    triggers.prepare(self.capture.clone(), context.host, announcement.clone())?
+                };
+                Ok((TriggerTargetChoice::Announce(announcement), prepared))
             }
             (None, None) if expected.kind == TriggerActionKind::Accept as u16 => {
                 if !self.capture.has_declaration()
@@ -404,13 +422,20 @@ impl TriggerTargetBallot {
                         targets: TargetBindings::new(),
                         payment: None,
                     };
-                    triggers.prepare(self.capture.clone(), context.host, announcement.clone())?;
-                    return Ok(TriggerTargetChoice::Announce(announcement));
+                    let prepared = triggers.prepare(
+                        self.capture.clone(),
+                        context.host,
+                        announcement.clone(),
+                    )?;
+                    return Ok((TriggerTargetChoice::Announce(announcement), prepared));
                 }
-                Ok(TriggerTargetChoice::Accepted(AcceptedTriggerTarget {
-                    request: self.request,
-                    capture: self.capture.clone(),
-                }))
+                Ok((
+                    TriggerTargetChoice::Accepted(AcceptedTriggerTarget {
+                        request: self.request,
+                        capture: self.capture.clone(),
+                    }),
+                    None,
+                ))
             }
             (None, None) if expected.kind == TriggerActionKind::Decline as u16 => {
                 let announcement = Announcement {
@@ -418,8 +443,9 @@ impl TriggerTargetBallot {
                     targets: TargetBindings::new(),
                     payment: None,
                 };
-                triggers.prepare(self.capture.clone(), context.host, announcement.clone())?;
-                Ok(TriggerTargetChoice::Announce(announcement))
+                let prepared =
+                    triggers.prepare(self.capture.clone(), context.host, announcement.clone())?;
+                Ok((TriggerTargetChoice::Announce(announcement), prepared))
             }
             _ => Err(TriggerTargetError::StaleProjection),
         }

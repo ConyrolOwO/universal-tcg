@@ -254,6 +254,7 @@ pub struct BattlefieldEffects<'p> {
     hand: u32,
     unit_dies: EventKind,
     gear_dies: Option<EventKind>,
+    destroy_intent: Option<IntentKind>,
     local_recall: std::sync::Arc<std::collections::BTreeMap<tcg_core::CardDefId, u32>>,
     paid_recall: std::sync::Arc<std::collections::BTreeMap<tcg_core::CardDefId, u32>>,
     legend_recall: std::sync::Arc<std::collections::BTreeMap<tcg_core::CardDefId, u32>>,
@@ -298,6 +299,9 @@ impl<'p> BattlefieldEffects<'p> {
             unit_dies: event(get("event", "unit_dies")?)
                 .ok_or(BattlefieldEffectError::MissingSymbol("unit_dies"))?,
             gear_dies: pack_symbol(pack, "event", "gear_dies").and_then(event),
+            destroy_intent: pack_symbol(pack, "intent", "destroy")
+                .and_then(|id| u16::try_from(id).ok())
+                .map(IntentKind),
             local_recall: death::replacement_slots(pack, death::LOCAL_RECALL).into(),
             paid_recall: paid_recall.into(),
             legend_recall: legend_recall.into(),

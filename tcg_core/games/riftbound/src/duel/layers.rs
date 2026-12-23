@@ -131,7 +131,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     ) -> Option<tcg_core::play::CostBundle> {
         use crate::{
             legend_resources::{SpendContext, SpendPurpose},
-            resources::{BoxCost, PowerRequirement, RuneDomain},
+            resources::{BoxCost, PowerRequirement},
         };
         self.rules.deployment.legend_resources().quote_box(
             &self.rules.runes,
@@ -145,7 +145,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 } else {
                     PowerRequirement::OneOf {
                         amount: charge.power,
-                        domains: RuneDomain::ALL.to_vec(),
+                        domains: crate::resources::DomainList::ALL,
                     }
                 },
             },
@@ -154,30 +154,51 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     }
 
     pub(super) fn base_move_routes(&self, actor: SeatId) -> Result<MoveLimits> {
+        let base = self.zones().owned(actor, SeatZone::Base);
+        let rule_flags = self.board.rule_flags(self.world(), &self.facts);
+        let has_target_restrictions = (rule_flags
+            & (crate::board_view::RULE_BOARD_TARGET_RESTRICTIONS
+                | crate::board_view::RULE_RETREAT_BLOCKER))
+            != 0;
+        let has_move_charges = (rule_flags & crate::board_view::RULE_MOVEMENT_CHARGES) != 0;
+        if !has_target_restrictions && !has_move_charges {
+            return Ok(MoveLimits {
+                base,
+                ..MoveLimits::default()
+            });
+        }
         let view = self.view();
         let fields = self.battlefield_control();
-        let blocked = std::array::from_fn(|index| {
-            let site = fields.get(index)?.site;
-            view.restricts_site_action(actor, site, "move_to_base")
-                .then_some(site)
-        });
+        let blocked = if has_target_restrictions {
+            std::array::from_fn(|index| {
+                let site = fields.get(index)?.site;
+                view.restricts_site_action(actor, site, "move_to_base")
+                    .then_some(site)
+            })
+        } else {
+            [None; 3]
+        };
         let mut limits = MoveLimits {
-            base: self.zones().owned(actor, SeatZone::Base),
+            base,
             origin_locks: blocked,
             ..MoveLimits::default()
         };
         for field in fields {
-            let mut charge = MoveCharge::default();
-            charge.accumulate(view.charges_for_move(actor, field.site)?, 1);
-            if !charge.free() && self.quote_move_charge(actor, charge).is_none() {
-                limits.closed.push(field.site);
+            if has_move_charges {
+                let mut charge = MoveCharge::default();
+                charge.accumulate(view.charges_for_move(actor, field.site)?, 1);
+                if !charge.free() && self.quote_move_charge(actor, charge).is_none() {
+                    limits.closed.push(field.site);
+                }
             }
-            for &id in self.world().members(field.site).unwrap_or_default() {
-                if let Some(unit) = self.world().bind_entity(id)
-                    && view.controller(unit) == Some(actor)
-                    && view.blocks_retreat(actor, unit)
-                {
-                    limits.anchored.push(unit);
+            if has_target_restrictions {
+                for &id in self.world().members(field.site).unwrap_or_default() {
+                    if let Some(unit) = self.world().bind_entity(id)
+                        && view.controller(unit) == Some(actor)
+                        && view.blocks_retreat(actor, unit)
+                    {
+                        limits.anchored.push(unit);
+                    }
                 }
             }
         }
@@ -186,9 +207,22 @@ impl<R: RngSource + Clone> Duel<'_, R> {
 
     pub(super) fn extra_gankers(&self) -> Vec<EntityRef> {
         let mut result = Vec::new();
-        let Some(keyword) = pack_symbol(self.pack, "keyword", "Ganking") else {
+        let Some(keyword) = self.rules.symbols.kw_ganking else {
             return result;
         };
+        let rule_flags = self.board.rule_flags(self.world(), &self.facts);
+        const KEYWORD_RULES: u64 = crate::board_view::RULE_UNIT_KEYWORDS
+            | crate::board_view::RULE_SELF_KEYWORDS
+            | crate::board_view::RULE_LOCAL_KEYWORDS
+            | crate::board_view::RULE_SITE_KEYWORDS
+            | crate::board_view::RULE_LEGEND_KEYWORDS;
+        if !self.board.has_keyword_layer()
+            && !self.facts.has_keyword_grants()
+            && self.facts.text_copies.is_empty()
+            && (rule_flags & KEYWORD_RULES) == 0
+        {
+            return result;
+        }
         let view = self.view();
         let include_static = !crate::compat::packs::is_pre_wave_three(self.rules.pack_sha256);
         for site in self.battlefield_control() {
@@ -219,11 +253,14 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let open = priority
             .showdown()
             .ok_or(MatchError::Window(priority.window()))?;
-        let symbol =
-            |kind, name| pack_symbol(self.pack, kind, name).ok_or(MatchError::MissingSymbol(name));
-        let unit_type = symbol("card_type", "unit")?;
-        let tank = symbol("keyword", "Tank")?;
-        let backline = symbol("keyword", "Backline")?;
+        let symbols = &self.rules.symbols;
+        let unit_type = symbols
+            .card_type_unit
+            .ok_or(MatchError::MissingSymbol("unit"))?;
+        let tank = symbols.kw_tank.ok_or(MatchError::MissingSymbol("Tank"))?;
+        let backline = symbols
+            .kw_backline
+            .ok_or(MatchError::MissingSymbol("Backline"))?;
         let damage = self.rules.combat.damage_counter();
         let view = self.view();
         let missing = || VmError::HostFailure("invalid combatant characteristics".into());
@@ -326,7 +363,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             }
             count += 1;
         }
-        if let Some(temporary) = pack_symbol(self.pack, "keyword", "Temporary") {
+        if let Some(temporary) = self.rules.symbols.kw_temporary {
             let mut targets = additions
                 .iter()
                 .filter(|grant| grant.keyword == temporary)
@@ -400,11 +437,12 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         }) else {
             return Ok(false);
         };
+        let symbols = &self.rules.symbols;
         let modifier_kind = |modifier: &VmModifier| match modifier {
             VmModifier::AddStat { stat, amount }
-                if *amount < 0 && Some(*stat) == pack_symbol(self.pack, "stat", "might") =>
+                if *amount < 0 && Some(*stat) == symbols.stat_might =>
             {
-                Some("reduce_might")
+                symbols.intent_reduce_might
             }
             VmModifier::Restriction(reference)
                 if tcg_ir::static_spec::unconditional_action_restriction(self.pack, *reference)
@@ -412,22 +450,22 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                         action.is_some_and(|a| a.name == "assign_combat_damage")
                     }) =>
             {
-                Some("stun")
+                symbols.intent_stun
             }
             _ => None,
         };
-        let stun = pack_symbol(self.pack, "keyword", "Stun");
-        let (action, targets, marker) = match &*intent {
+        let stun = symbols.kw_stun;
+        let (intent_id, targets, marker) = match &*intent {
             VmIntent::GrantKeywords {
                 targets, grants, ..
             } if grants.iter().any(|g| Some(g.keyword) == stun) => {
-                ("stun", targets.as_slice(), true)
+                (symbols.intent_stun, targets.as_slice(), true)
             }
             VmIntent::ReturnToOwner { cards, zone_kind }
             | VmIntent::MoveToOwner { cards, zone_kind }
-                if Some(*zone_kind) == pack_symbol(self.pack, "zone", "hand") =>
+                if Some(*zone_kind) == symbols.zone_hand =>
             {
-                ("return_to_hand", cards.as_slice(), false)
+                (symbols.intent_return_to_hand, cards.as_slice(), false)
             }
             VmIntent::AddModifier {
                 target, modifier, ..
@@ -435,7 +473,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 let Some(action) = modifier_kind(modifier) else {
                     return Ok(false);
                 };
-                (action, std::slice::from_ref(target), false)
+                (Some(action), std::slice::from_ref(target), false)
             }
             VmIntent::AddGroupModifier {
                 targets, modifier, ..
@@ -443,11 +481,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 let Some(action) = modifier_kind(modifier) else {
                     return Ok(false);
                 };
-                (action, targets.as_slice(), false)
+                (Some(action), targets.as_slice(), false)
             }
             _ => return Ok(false),
         };
-        let Some(kind) = pack_symbol(self.pack, "intent", action)
+        let Some(kind) = intent_id
             .and_then(|id| u16::try_from(id).ok())
             .map(IntentKind)
         else {
@@ -468,6 +506,15 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             let Some(definition) = view.card_definition(target) else {
                 continue;
             };
+            if !self
+                .rules
+                .replacement_cards
+                .get(definition.0 as usize)
+                .copied()
+                .unwrap_or(false)
+            {
+                continue;
+            }
             let card = &self.pack.cards[definition.0 as usize];
             let start = card.slots.start.to_native();
             for slot in start..start + card.slots.len.to_native() {
@@ -565,7 +612,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let LayerOp::AddStat { index, amount } = op else {
             return op;
         };
-        if amount >= 0 || Some(u32::from(index)) != pack_symbol(self.pack, "stat", "might") {
+        if amount >= 0 || Some(u32::from(index)) != self.rules.symbols.stat_might {
             return op;
         }
         let Some(item) = self.turn.priority().chain().last() else {
@@ -576,7 +623,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 .payload
                 .finalized(item.id, item.controller)
                 .is_some_and(|entry| entry.declared_objects.contains(&target))
-            || !pack_symbol(self.pack, "card_type", "unit")
+            || !self
+                .rules
+                .symbols
+                .card_type_unit
                 .is_some_and(|unit| self.has_card_type(target, unit) == Some(true))
         {
             return op;
@@ -597,8 +647,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         modifier: VmModifier,
         duration: Duration,
     ) -> Result<VmOutcome> {
-        let linked = pack_symbol(self.pack, "layer", "linked_types") == Some(layer)
-            || pack_symbol(self.pack, "layer", "linked_might") == Some(layer);
+        let symbols = &self.rules.symbols;
+        let linked = symbols.layer_linked_types == Some(layer)
+            || symbols.layer_linked_might == Some(layer);
         if !linked {
             return self.add_board_modifiers(&[target], layer, modifier, duration);
         }
@@ -618,7 +669,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let was_unit = self.is_unit(target);
         let becomes_unit = matches!(
             modifier,
-            VmModifier::AddType(kind) if pack_symbol(self.pack, "card_type", "unit") == Some(kind)
+            VmModifier::AddType(kind) if symbols.card_type_unit == Some(kind)
         );
         let is_set_stat = matches!(modifier, VmModifier::SetStat { .. });
         let operation = layer_operation(self.pack, modifier)?;
@@ -626,7 +677,8 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         rules.push(LayerRule {
             layer: if is_set_stat {
                 u8::try_from(
-                    pack_symbol(self.pack, "layer", "set_might")
+                    symbols
+                        .layer_set_might
                         .ok_or(MatchError::MissingSymbol("set_might"))?,
                 )?
             } else {
@@ -682,9 +734,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         duration: Duration,
     ) -> Result<VmOutcome> {
         let layer = u8::try_from(layer)?;
+        let symbols = &self.rules.symbols;
         if let VmModifier::SetController(player) = modifier
             && duration == Duration::Static
-            && pack_symbol(self.pack, "layer", "control") == Some(u32::from(layer))
+            && symbols.layer_control == Some(u32::from(layer))
         {
             let mut count = 0;
             for &object in targets {
@@ -720,7 +773,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         }
         if let VmModifier::GrantActivation { slot, ability } = modifier {
             if duration != Duration::UntilEndOfTurn
-                || pack_symbol(self.pack, "layer", "activation_policy") != Some(u32::from(layer))
+                || symbols.layer_activation_policy != Some(u32::from(layer))
             {
                 return Err(VmError::Malformed("unsupported activated ability grant").into());
             }
@@ -741,7 +794,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             return Ok(applied(i32::try_from(granted.len())?, None));
         }
         if let VmModifier::AddTrait(id) = modifier
-            && pack_symbol(self.pack, "trait", "assault_equals_shield") == Some(id)
+            && symbols.trait_assault_equals_shield == Some(id)
             && duration == Duration::UntilEndOfTurn
         {
             let mut granted = Vec::new();
@@ -826,7 +879,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             // continuous effect keeps the resulting Might unchanged.
             let reductions = if let LayerOp::AddStat { index, amount } = operation
                 && amount < 0
-                && Some(u32::from(index)) == pack_symbol(self.pack, "stat", "might")
+                && Some(u32::from(index)) == self.rules.symbols.stat_might
                 && let Some(kind) = self.event_kind("might_reduced")
                 && let Some(cause) = self.current_event_cause()
             {
@@ -852,8 +905,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             // Older definitions encode Stun by its effective restriction alone.
             // Observe that committed operation once, never both representations.
             if let Some(cause) = self.current_event_cause()
-                && let Some(stun) = pack_symbol(self.pack, "action", "assign_combat_damage")
-                    .and_then(|index| 1u128.checked_shl(index))
+                && let Some(stun) = self.rules.symbols.action_assign_combat_damage_bit
                 && matches!(operation, LayerOp::Restrictions { add, .. } if add & stun != 0)
             {
                 let stunned = rules
@@ -899,6 +951,19 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     }
 
     pub(super) fn refresh_witness_layers(&self) -> Result<()> {
+        if self.runtime_layers.is_empty()
+            && !self.equipment_copies.has_copies()
+            && !self.board.has_rules()
+            && self.facts.buff_bonus == [0; 2]
+            && (self.board.rule_flags(self.world(), &self.facts)
+                & (crate::board_view::RULE_WITNESS_MIGHT
+                    | crate::board_view::RULE_GEAR_AURA
+                    | crate::board_view::RULE_EXCHANGE_MIGHT
+                    | crate::board_view::RULE_DYNBF_AURA))
+                == 0
+        {
+            return Ok(());
+        }
         self.install_board_layers(self.runtime_layers.iter().cloned())
     }
 
@@ -907,22 +972,43 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         if self.equipment_copies.has_copies() {
             self.board.replace_rules(rules.clone())?;
         }
-        rules.extend(
+        let view = self.view();
+        let has_copy = view.has_copy_layer();
+        let board_flags = view.board_rule_flags();
+        if (board_flags & crate::board_view::RULE_WITNESS_MIGHT) != 0 {
             self.rules
                 .showdown_members
-                .witness_might_layers(&self.view())?,
-        );
-        rules.extend(self.rules.gear_activations.aura_layers(&self.view())?);
-        rules.extend(self.exchange_might_layers()?);
-        rules.extend(self.rules.dynamic_battlefield.might_layers(&self.view())?);
+                .append_witness_might_layers(self.world(), &view, has_copy, &mut rules)?;
+        }
+        if (board_flags & crate::board_view::RULE_GEAR_AURA) != 0 {
+            self.rules.gear_activations.append_aura_layers(
+                self.world(),
+                &view,
+                has_copy,
+                &self.facts,
+                self.rules.symbols.rel_attached,
+                &mut rules,
+            )?;
+        }
+        if (board_flags & crate::board_view::RULE_EXCHANGE_MIGHT) != 0 {
+            self.append_exchange_might_layers(&view, has_copy, &mut rules)?;
+        }
+        if (board_flags & crate::board_view::RULE_DYNBF_AURA) != 0 {
+            self.rules
+                .dynamic_battlefield
+                .append_might_layers(self.world(), &view, has_copy, &mut rules)?;
+        }
         if self.facts.buff_bonus != [0; 2] {
-            let view = self.view();
             let layer = u8::try_from(
-                pack_symbol(self.pack, "layer", "add_might")
+                self.rules
+                    .symbols
+                    .layer_add_might
                     .ok_or(MatchError::MissingSymbol("add_might"))?,
             )?;
             let index = u8::try_from(
-                pack_symbol(self.pack, "stat", "might")
+                self.rules
+                    .symbols
+                    .stat_might
                     .ok_or(MatchError::MissingSymbol("might"))?,
             )?;
             for (&target, &timestamp) in self
@@ -948,6 +1034,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             }
         }
         rules.extend(runtime);
-        Ok(self.board.replace_rules(rules)?)
+        if !rules.is_empty() || self.board.has_rules() {
+            self.board.replace_rules(rules)?;
+        }
+        Ok(())
     }
 }

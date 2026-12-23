@@ -369,7 +369,7 @@ impl StrikePrices<'_> {
         );
         let mut options = Vec::new();
         if later > 0 {
-            roles.find_price(&[], self, |price| {
+            roles.find_price(&[], self, |price| -> Option<()> {
                 options.push(price);
                 None
             });
@@ -377,47 +377,50 @@ impl StrikePrices<'_> {
         completions(prior, &options, later)
     }
 
-    fn plan(
+    fn can_pay_price(
         &self,
         quote: &OrderedCost<'_, '_>,
         pools: &ResourcePools,
+        summary: Option<&crate::resources::RuneSummary>,
         price: TargetPrice,
-    ) -> Option<CostBundle> {
+    ) -> bool {
         self.rebates
             .payment(price.mask, 0, price.tax, self.source, None, |cost| {
-                quote.plan_for_base(pools, cost, price.tax)
+                quote
+                    .can_pay_with_summary(pools, summary, cost, price.tax)
+                    .then_some(())
             })
-            .ok()
+            .is_ok()
     }
 
-    fn repeat_quote(
+    #[allow(clippy::too_many_arguments)]
+    fn repeat_can_pay(
         &self,
         roles: &StrikeRoles<'_>,
         chosen: &[StrikePick],
         quote: &OrderedCost<'_, '_>,
         pools: &ResourcePools,
+        summary: Option<&crate::resources::RuneSummary>,
         earlier: &[StrikeExecution],
         later: usize,
-    ) -> Option<CostBundle> {
+    ) -> bool {
         if earlier.is_empty() && later == 0 {
-            return self.quote(roles, chosen, quote, pools);
+            return roles
+                .find_price(chosen, self, |price| {
+                    self.can_pay_price(quote, pools, summary, price)
+                        .then_some(())
+                })
+                .is_some();
         }
         let reserve = self.repeat_reserve(roles, earlier, later);
-        roles.find_price(chosen, self, |price| {
-            reserve
-                .iter()
-                .find_map(|other| self.plan(quote, pools, price.combine(*other)))
-        })
-    }
-
-    fn quote(
-        &self,
-        roles: &StrikeRoles<'_>,
-        chosen: &[StrikePick],
-        quote: &OrderedCost<'_, '_>,
-        pools: &ResourcePools,
-    ) -> Option<CostBundle> {
-        roles.find_price(chosen, self, |price| self.plan(quote, pools, price))
+        roles
+            .find_price(chosen, self, |price| {
+                reserve
+                    .iter()
+                    .any(|other| self.can_pay_price(quote, pools, summary, price.combine(*other)))
+                    .then_some(())
+            })
+            .is_some()
     }
 }
 
@@ -557,12 +560,12 @@ impl StrikeRoles<'_> {
         Some(chosen.chain(remaining).sum())
     }
 
-    fn find_price(
+    fn find_price<T>(
         &self,
         chosen: &[StrikePick],
         prices: &StrikePrices<'_>,
-        mut quote: impl FnMut(TargetPrice) -> Option<CostBundle>,
-    ) -> Option<CostBundle> {
+        mut quote: impl FnMut(TargetPrice) -> Option<T>,
+    ) -> Option<T> {
         if !self.triples.is_empty() {
             return self
                 .triples
@@ -857,9 +860,7 @@ impl<'p> Spells<'p> {
             };
             let later = usize::from(context.board.paid_base_repeats(ballot.spell.source));
             match self.preview_payment(context, priority, actor, &combined, true, |pools| {
-                prices
-                    .repeat_quote(&roles, &[], &quote, pools, &[], later)
-                    .is_some()
+                prices.repeat_can_pay(&roles, &[], &quote, pools, None, &[], later)
             }) {
                 Ok(payment) => {
                     let mut play = resource_choice::SpellResourcePlay::new(
@@ -938,16 +939,34 @@ impl<'p> Spells<'p> {
         };
         let prices = self.strike_prices(context, (priority.active(), spell), &roles, &cost)?;
         let later = usize::from(context.board.paid_base_repeats(spell.source));
+        let base_summary = (!self
+            .legends
+            .has_any_restricted_credit(context.pools, spell.actor))
+        .then(|| {
+            crate::resources::RuneSummary::read(
+                context.rune_rules,
+                context.world,
+                context.pools,
+                spell.actor,
+            )
+        });
         let payment =
             self.preview_payment(context, priority, spell.actor, &cost, true, |pools| {
-                prices
-                    .repeat_quote(&roles, &[], &quote, pools, &[], later)
-                    .is_some()
+                let summary = std::ptr::eq(pools, context.pools)
+                    .then_some(base_summary.as_ref())
+                    .flatten();
+                prices.repeat_can_pay(&roles, &[], &quote, pools, summary, &[], later)
             })?;
         let targets = roles.step(&[], |chosen| {
-            prices
-                .repeat_quote(&roles, chosen, &quote, context.pools, &[], later)
-                .is_some()
+            prices.repeat_can_pay(
+                &roles,
+                chosen,
+                &quote,
+                context.pools,
+                base_summary.as_ref(),
+                &[],
+                later,
+            )
         });
         Ok((
             payment,
@@ -983,17 +1002,35 @@ impl<'p> Spells<'p> {
         }
         let prices = self.strike_prices(context, (priority.active(), option), &roles, cost)?;
         let later = usize::from(context.board.paid_base_repeats(option.source));
+        let base_summary = (!self
+            .legends
+            .has_any_restricted_credit(context.pools, option.actor))
+        .then(|| {
+            crate::resources::RuneSummary::read(
+                context.rune_rules,
+                context.world,
+                context.pools,
+                option.actor,
+            )
+        });
         let payment =
             self.preview_payment(context, priority, option.actor, cost, true, |pools| {
-                prices
-                    .repeat_quote(&roles, &[], &quote, pools, &[], later)
-                    .is_some()
+                let summary = std::ptr::eq(pools, context.pools)
+                    .then_some(base_summary.as_ref())
+                    .flatten();
+                prices.repeat_can_pay(&roles, &[], &quote, pools, summary, &[], later)
             })?;
         let mut step = roles
             .step(&[], |prefix| {
-                prices
-                    .repeat_quote(&roles, prefix, &quote, context.pools, &[], later)
-                    .is_some()
+                prices.repeat_can_pay(
+                    &roles,
+                    prefix,
+                    &quote,
+                    context.pools,
+                    base_summary.as_ref(),
+                    &[],
+                    later,
+                )
             })
             .ok_or(SpellError::WrongTargetShape)?;
         step.optional_cost = optional_component(spec).is_some();
@@ -1064,18 +1101,28 @@ impl<'p> Spells<'p> {
         let prices =
             self.strike_prices(context, (priority.active(), ballot.spell), &roles, &cost)?;
         let quote = self.deflect_quote(context, priority, ballot.spell.actor, &cost);
+        let base_summary = (!self
+            .legends
+            .has_any_restricted_credit(context.pools, ballot.spell.actor))
+        .then(|| {
+            crate::resources::RuneSummary::read(
+                context.rune_rules,
+                context.world,
+                context.pools,
+                ballot.spell.actor,
+            )
+        });
         let step = roles
             .step(&[], |prefix| {
-                prices
-                    .repeat_quote(
-                        &roles,
-                        prefix,
-                        &quote,
-                        context.pools,
-                        &prepared.earlier,
-                        later,
-                    )
-                    .is_some()
+                prices.repeat_can_pay(
+                    &roles,
+                    prefix,
+                    &quote,
+                    context.pools,
+                    base_summary.as_ref(),
+                    &prepared.earlier,
+                    later,
+                )
             })
             .ok_or(SpellError::WrongTargetShape)?;
         let mut next =
@@ -1180,17 +1227,27 @@ impl<'p> Spells<'p> {
         let later = usize::from(context.board.paid_base_repeats(ballot.spell.source))
             .checked_sub(ballot.earlier.len())
             .ok_or(SpellError::StaleDeclaration)?;
+        let base_summary = (!self
+            .legends
+            .has_any_restricted_credit(context.pools, ballot.spell.actor))
+        .then(|| {
+            crate::resources::RuneSummary::read(
+                context.rune_rules,
+                context.world,
+                context.pools,
+                ballot.spell.actor,
+            )
+        });
         let payable = |prefix: &[StrikePick]| {
-            prices
-                .repeat_quote(
-                    &roles,
-                    prefix,
-                    &quote,
-                    context.pools,
-                    &ballot.earlier,
-                    later,
-                )
-                .is_some()
+            prices.repeat_can_pay(
+                &roles,
+                prefix,
+                &quote,
+                context.pools,
+                base_summary.as_ref(),
+                &ballot.earlier,
+                later,
+            )
         };
         let can_complete = if roles.group_caps.is_some() && chosen.len() >= 2 {
             // A submitted set is complete. Only a later execution may still
@@ -1200,9 +1257,12 @@ impl<'p> Spells<'p> {
                 .repeat_reserve(&roles, &ballot.earlier, later)
                 .into_iter()
                 .any(|other| {
-                    prices
-                        .plan(&quote, context.pools, current.combine(other))
-                        .is_some()
+                    prices.can_pay_price(
+                        &quote,
+                        context.pools,
+                        base_summary.as_ref(),
+                        current.combine(other),
+                    )
                 })
         } else {
             payable(&chosen)
@@ -1703,35 +1763,38 @@ impl<'p> Spells<'p> {
             .resolve_entity(object)
             .ok_or(SpellError::StaleDeclaration)?;
         let enemy = eval.host.controller(object).unwrap_or(state.controller) != eval.actor;
-        let keyword = u32::from(self.deflect_keyword);
-        let active = eval
-            .host
-            .has_keyword(object, keyword)
-            .unwrap_or_else(|| state.keywords.contains(self.deflect_keyword));
         let waives = context.board.waives_ordered_deflect(world, object)
             || context
                 .board
                 .waives_source_deflect(world, eval.actor, eval.source);
-        let deflect = if !enemy || waives {
-            0
-        } else if let Some(value) =
+        if !enemy || waives {
+            return Ok((0, waives));
+        }
+        let keyword = u32::from(self.deflect_keyword);
+        let deflect = if let Some(value) =
             context
                 .board
                 .effective_deflect_with_pools(world, context.pools, object, keyword)
         {
             value
-        } else if active {
-            let card = self
-                .pack
-                .cards
-                .get(state.definition.0 as usize)
-                .ok_or(SpellError::InvalidSource)?;
-            printed_deflect(self.pack, card)
-                .ok_or(SpellError::NeedsRule(SpellGapReason::TargetTax))?
         } else {
-            0
+            let active = eval
+                .host
+                .has_keyword(object, keyword)
+                .unwrap_or_else(|| state.keywords.contains(self.deflect_keyword));
+            if active {
+                let card = self
+                    .pack
+                    .cards
+                    .get(state.definition.0 as usize)
+                    .ok_or(SpellError::InvalidSource)?;
+                printed_deflect(self.pack, card)
+                    .ok_or(SpellError::NeedsRule(SpellGapReason::TargetTax))?
+            } else {
+                0
+            }
         };
-        Ok((deflect, waives))
+        Ok((deflect, false))
     }
 }
 
@@ -1758,6 +1821,42 @@ pub(super) struct OrderedCost<'a, 'p> {
 }
 
 impl OrderedCost<'_, '_> {
+    pub(super) fn can_pay(&self, pools: &ResourcePools, tax: u32) -> bool {
+        self.can_pay_for_base(pools, self.base, tax)
+    }
+
+    pub(super) fn can_pay_for_base(&self, pools: &ResourcePools, base: &BoxCost, tax: u32) -> bool {
+        let effective_tax = tax.saturating_sub(base.power.deflect_credit());
+        if effective_tax == 0 {
+            self.spells.legends.can_afford_box_for(
+                self.runes,
+                self.world,
+                pools,
+                self.actor,
+                base,
+                self.spending,
+            )
+        } else if !self.spells.legends.has_any_restricted_credit(pools, self.actor) {
+            crate::resources::RuneSummary::read(self.runes, self.world, pools, self.actor)
+                .can_afford_with_tax(base, tax)
+        } else {
+            self.plan_for_base(pools, base, tax).is_some()
+        }
+    }
+
+    pub(super) fn can_pay_with_summary(
+        &self,
+        pools: &ResourcePools,
+        summary: Option<&crate::resources::RuneSummary>,
+        base: &BoxCost,
+        tax: u32,
+    ) -> bool {
+        if let Some(summary) = summary {
+            return summary.can_afford_with_tax(base, tax);
+        }
+        self.can_pay_for_base(pools, base, tax)
+    }
+
     pub(super) fn plan(&self, pools: &ResourcePools, tax: u32) -> Option<CostBundle> {
         self.plan_for_base(pools, self.base, tax)
     }

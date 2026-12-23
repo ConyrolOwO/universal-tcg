@@ -198,7 +198,7 @@ impl<'p> Spells<'p> {
         let [origin_kind] = grant.origin_kinds.as_slice() else {
             return Err(unsupported());
         };
-        let (resolve_slot, opponent) = self.spell_effect(card, definition, false)?;
+        let (resolve_slot, opponent, _) = self.spell_effect(card, definition, false)?;
         if opponent {
             return Err(unsupported());
         }

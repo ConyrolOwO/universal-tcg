@@ -216,9 +216,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                     ..captured
                 };
                 let pending_start = self.pending_triggers.len();
-                let observers = self.rules.triggers.capture_death(
+                let observers = self.rules.triggers.capture_death_board(
                     &self.entry.world,
-                    self,
+                    &self.view(),
                     &killed,
                     death.before,
                     self.turn.active(),

@@ -154,11 +154,42 @@ impl PriorityBallot {
         self.buffers
     }
 
+    #[inline]
+    pub(crate) fn set_request(&mut self, request: NonZeroU32) {
+        self.request = request;
+    }
+
+    pub(crate) fn remove_exhaust_rune(&mut self, source: EntityRef) -> bool {
+        let target = PriorityAction::Rune(RuneAction {
+            source,
+            kind: crate::resources::RuneActionKind::Exhaust,
+        });
+        let Some(pos) = self.buffers.actions.iter().position(|&a| a == target) else {
+            return false;
+        };
+        self.buffers.actions.remove(pos);
+        self.buffers.projected.remove(pos);
+        true
+    }
+
     pub(crate) fn amount_page(&self) -> bool {
         use crate::legend_resources::{ActivationCredit, DIRECT_AMOUNTS};
         matches!(self.buffers.actions.first(), Some(PriorityAction::LegendResource(action))
             if matches!(action.value(), ActivationCredit::Exchange(n) if n >= DIRECT_AMOUNTS)
             || matches!(action.value(), ActivationCredit::AmountRange { .. }))
+    }
+
+    #[inline]
+    fn push_unpriced(
+        &mut self,
+        action: PriorityAction,
+        projected: ActionSpec,
+    ) -> Result<(), BallotError> {
+        let buffers = &mut self.buffers;
+        u16::try_from(buffers.actions.len()).map_err(|_| BallotError::TooManyChoices)?;
+        buffers.actions.push(action);
+        buffers.projected.push(projected);
+        Ok(())
     }
 
     pub(crate) fn push(&mut self, action: PriorityAction) -> Result<(), BallotError> {
@@ -390,7 +421,7 @@ fn matches_projection(
         |handle: Option<OpaqueHandle>, reference: Option<EntityRef>| match (handle, reference) {
             (None, None) => true,
             (Some(handle), Some(reference)) => {
-                cache.resolve_handle(world, handle) == Some(reference)
+                cache.projected_handle(world, reference) == Some(handle)
             }
             _ => false,
         };
@@ -536,7 +567,14 @@ impl PriorityChoices<'_, '_> {
                 .destinations(deployment.world, flow, self.fields, actor, route_rules)
                 .map_err(BallotError::Move)?;
             for destination in destinations {
-                ballot.push(PriorityAction::Move(MoveCommand { actor, destination }))?;
+                ballot.push_unpriced(
+                    PriorityAction::Move(MoveCommand { actor, destination }),
+                    ActionSpec {
+                        kind: PriorityActionKind::Move as u16,
+                        aux: u16::from(destination.0),
+                        ..ActionSpec::default()
+                    },
+                )?;
             }
         }
         if !main {
@@ -566,7 +604,14 @@ impl PriorityChoices<'_, '_> {
             .runes
             .priority_actions(deployment.world, priority, actor)
         {
-            ballot.push(PriorityAction::Rune(rune))?;
+            ballot.push_unpriced(
+                PriorityAction::Rune(rune),
+                ActionSpec {
+                    kind: rune.kind as u16,
+                    subject: Some(rune.source),
+                    ..ActionSpec::default()
+                },
+            )?;
         }
         if main {
             push_revealed_units(&mut ballot, private.revealed_units)?;
@@ -589,18 +634,21 @@ impl PriorityChoices<'_, '_> {
                 ballot.push(PriorityAction::Unsupported(action))?;
             }
         }
-        let legend_actions = self
-            .deployments
-            .legend_resources()
-            .funded_options(
-                deployment.world,
-                deployment.pools,
-                priority,
-                actor,
-                deployment.board,
-                None,
-            )
-            .map_err(|error| BallotError::Resource(error.to_string()))?;
+        let legend_actions = if deployment.board.has_legend_resources(deployment.world) {
+            self.deployments
+                .legend_resources()
+                .funded_options(
+                    deployment.world,
+                    deployment.pools,
+                    priority,
+                    actor,
+                    deployment.board,
+                    None,
+                )
+                .map_err(|error| BallotError::Resource(error.to_string()))?
+        } else {
+            Vec::new()
+        };
         for action in legend_actions {
             ballot.push(PriorityAction::LegendResource(action))?;
         }
@@ -614,9 +662,21 @@ impl PriorityChoices<'_, '_> {
             ballot.push(PriorityAction::ActivateGear(option))?;
         }
         if main {
-            ballot.push(PriorityAction::EndTurn)?;
+            ballot.push_unpriced(
+                PriorityAction::EndTurn,
+                ActionSpec {
+                    kind: PriorityActionKind::EndTurn as u16,
+                    ..ActionSpec::default()
+                },
+            )?;
         } else {
-            ballot.push(PriorityAction::Pass)?;
+            ballot.push_unpriced(
+                PriorityAction::Pass,
+                ActionSpec {
+                    kind: PriorityActionKind::Pass as u16,
+                    ..ActionSpec::default()
+                },
+            )?;
         }
         Ok(ballot)
     }

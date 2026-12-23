@@ -139,8 +139,10 @@ pub struct Predict {
 }
 
 impl Predict {
-    pub(crate) fn has_known_cards(&self) -> bool {
-        !self.known.is_empty()
+    pub(crate) fn override_zone_mask(&self) -> u128 {
+        self.known
+            .iter()
+            .fold(0u128, |mask, entry| mask | (1u128 << entry.zone.0))
     }
 
     pub(crate) fn mark_private_deck_card(

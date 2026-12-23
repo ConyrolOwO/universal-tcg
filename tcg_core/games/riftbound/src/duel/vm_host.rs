@@ -10,7 +10,7 @@ macro_rules! delegate_view {
 
 impl<R: RngSource + Clone> ExprHost for Duel<'_, R> {
     fn associated_zone(&self, relation: u32, entity: EntityRef) -> Option<ZoneId> {
-        if pack_symbol(self.pack, "relation", "declared_move_destination") == Some(relation) {
+        if self.rules.symbols.rel_declared_move_destination == Some(relation) {
             let entry = self.turn.priority().chain().last()?;
             if self.turn.priority().window() != Window::Resolving(entry.id) {
                 return None;
@@ -36,10 +36,27 @@ impl<R: RngSource + Clone> ExprHost for Duel<'_, R> {
     }
 
     fn counter_at_snapshot(&self, snapshot: &LkiSnapshot, counter: u32) -> Option<i32> {
-        if pack_symbol(self.pack, "counter", "in_combat") == Some(counter) {
+        if self.rules.symbols.ctr_in_combat == Some(counter) {
             return Some(i32::from(self.was_combat_member(snapshot)));
         }
         self.view().counter_at_snapshot(snapshot, counter)
+    }
+
+    fn visit_entities(
+        &self,
+        zone_kind_mask: u128,
+        ordered: bool,
+        visit: &mut dyn FnMut(EntityRef) -> bool,
+    ) {
+        self.view().visit_entities(zone_kind_mask, ordered, visit);
+    }
+
+    fn visit_zone_members(
+        &self,
+        zone: ZoneId,
+        visit: &mut dyn FnMut(EntityRef) -> bool,
+    ) -> Option<()> {
+        self.view().visit_zone_members(zone, visit)
     }
 
     delegate_view! {
@@ -131,7 +148,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .checked_add_signed(count)
             .ok_or(MatchError::MissingSymbol("resource balance"))?;
         self.resources.set(player, id, next)?;
-        if count > 0 && Some(resource) == pack_symbol(self.pack, "resource", "experience") {
+        if count > 0 && Some(resource) == self.rules.symbols.res_experience {
             self.turn.history_mut().record_experience(player, count)?;
         }
         Ok(applied(count, None))
@@ -202,10 +219,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     ) -> Result<VmOutcome> {
         let world = &self.entry.world;
         let view = self.view();
-        let recycle = pack_symbol(self.pack, "zone", "deck") == Some(zone_kind);
+        let recycle = self.rules.symbols.zone_deck == Some(zone_kind);
         // CR 186.1。回手作为费用时仍算一次完整移区，衍生物到手后立即消失。
         // 保留历史包原有的手牌投影及移动轨迹。
-        let return_to_hand = pack_symbol(self.pack, "zone", "hand") == Some(zone_kind)
+        let return_to_hand = self.rules.symbols.zone_hand == Some(zone_kind)
             && !crate::compat::packs::is_pre_wave_three(self.rules.pack_sha256);
         let mut moves = targets
             .iter()
@@ -642,7 +659,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         payload: ResumePayload,
         answer: &ChoiceAnswer,
     ) -> std::result::Result<HostStep<()>, VmError> {
-        if pack_symbol(self.pack, "dialect_op", named_play::OP) == Some(u32::from(op)) {
+        if self.rules.symbols.op_restrict_named_play == Some(op) {
             return self.accept_name(origin, payload, answer);
         }
         if payload == inspection_replacements::INSPECTION {
@@ -694,7 +711,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         op: u16,
         arguments: &[tcg_ir::vm::Immediate],
     ) -> std::result::Result<HostStep<()>, VmError> {
-        if pack_symbol(self.pack, "dialect_op", named_play::OP) == Some(u32::from(op)) {
+        if self.rules.symbols.op_restrict_named_play == Some(op) {
             return self.name_for_play(origin, arguments);
         }
         if self.rules.temporary_control_op == Some(op) {
@@ -891,7 +908,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 .map_err(|error| VmError::HostFailure(error.to_string()));
         }
         if let VmIntent::MoveToOwner { cards, zone_kind } = &intent
-            && pack_symbol(self.pack, "zone", "rune_deck") == Some(*zone_kind)
+            && self.rules.symbols.zone_rune_deck == Some(*zone_kind)
             && cards.len() > 1
             && let Some(owner) = self.owner(cards[0])
             && cards.iter().all(|&card| {
@@ -907,7 +924,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 self.zones().is_concealed(self.world(), zone)
                     || self.zones().owned(origin.actor, SeatZone::Champion) == Some(zone)
             })
-            && pack_symbol(self.pack, "zone", "hand") == Some(*zone_kind)
+            && self.rules.symbols.zone_hand == Some(*zone_kind)
         {
             if let Some(target_card) = self.entity_card_def(*card)
                 && let Some(owner) = self.owner(*card)
@@ -988,7 +1005,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 self.apply_information(origin, &intent)
             }
             VmIntent::MoveToOwner { cards, zone_kind }
-                if pack_symbol(self.pack, "zone", "deck") == Some(zone_kind)
+                if self.rules.symbols.zone_deck == Some(zone_kind)
                     && cards.iter().all(|&card| {
                         let owner = cards
                             .first()
@@ -1035,7 +1052,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     == Some(to) =>
             {
                 let owner = self.owner(cards[0]).ok_or(VmError::InvalidChoice)?;
-                let deck = pack_symbol(self.pack, "zone", "deck").ok_or(VmError::InvalidChoice)?;
+                let deck = self.rules.symbols.zone_deck.ok_or(VmError::InvalidChoice)?;
                 self.place_with_owners(owner, &cards, deck, Some(position))
             }
             VmIntent::Move {
@@ -1089,7 +1106,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 modifier,
             } => self.grant_play_modifier(player, card_type, next_only, modifier),
             VmIntent::GrantNextPlayRepeatUntilTurnEnd { player, card_type }
-                if pack_symbol(self.pack, "card_type", "spell") == Some(card_type) =>
+                if self.rules.symbols.card_type_spell == Some(card_type) =>
             {
                 let repeats = self
                     .facts
@@ -1138,7 +1155,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 present,
                 duration,
             } => {
-                let layer = pack_symbol(self.pack, "layer", "keywords")
+                let layer = self.rules.symbols.layer_keywords
                     .ok_or(MatchError::MissingSymbol("keyword layer"))?;
                 let modifier = if present {
                     tcg_ir::vm::VmModifier::AddKeyword {
@@ -1156,8 +1173,8 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 modifier: tcg_ir::vm::VmModifier::PlayCostIncrease { resource, amount },
                 duration: tcg_ir::vm::Duration::UntilEndOfTurn,
             } if origin.source == target
-                && pack_symbol(self.pack, "layer", "unit_cost") == Some(layer)
-                && pack_symbol(self.pack, "resource", "energy") == Some(resource) =>
+                && self.rules.symbols.layer_unit_cost == Some(layer)
+                && self.rules.symbols.res_energy == Some(resource) =>
             {
                 let tax = &mut self.facts.unit_cost_increase[usize::from(origin.actor.index())];
                 *tax = tax

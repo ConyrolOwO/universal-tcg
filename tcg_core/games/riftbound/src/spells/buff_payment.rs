@@ -72,6 +72,7 @@ impl Spells<'_> {
                 option.source,
                 &selected,
                 false,
+                None,
             )
             .is_ok();
         if !can_skip
@@ -83,6 +84,7 @@ impl Spells<'_> {
                     option.source,
                     &selected,
                     true,
+                    None,
                 )
                 .is_err()
         {

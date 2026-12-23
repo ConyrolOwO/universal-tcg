@@ -33,6 +33,14 @@ pub(super) struct SpellPaymentPreview {
 }
 
 impl SpellPaymentPreview {
+    pub(super) const fn payable_fast() -> Self {
+        Self {
+            relevant: false,
+            payable: true,
+            activations: Vec::new(),
+        }
+    }
+
     pub const fn can_continue(&self) -> bool {
         self.payable
     }
@@ -168,13 +176,16 @@ impl SpellResourceBallot {
             })
             .and_then(|options| options.get(index))
             .is_some_and(|selected| {
-                let source = selected
-                    .subject
-                    .and_then(|handle| cache.resolve_handle(world, handle));
+                let subject_ok = match (selected.subject, expected.subject) {
+                    (None, None) => true,
+                    (Some(handle), Some(reference)) => {
+                        cache.projected_handle(world, reference) == Some(handle)
+                    }
+                    _ => false,
+                };
                 selected.kind == expected.kind
                     && selected.aux == expected.aux
-                    && source == expected.subject
-                    && selected.subject.is_some() == expected.subject.is_some()
+                    && subject_ok
                     && selected.target.is_none()
                     && selected.cost_ref == expected.cost_ref
                     && selected.flags == expected.flags
@@ -186,11 +197,31 @@ impl SpellResourceBallot {
     }
 }
 
+pub(super) struct ScopedSpellBoardRef<'a, B>(pub(super) &'a B);
+
+impl<B: SpellState> DeploymentState for ScopedSpellBoardRef<'_, B> {
+    fn expressions<'a>(&'a self, world: &'a WorldState) -> impl ExprHost + 'a {
+        self.0.expressions(world)
+    }
+
+    fn has_legend_resources(&self, world: &WorldState) -> bool {
+        self.0.has_legend_resources(world)
+    }
+
+    fn battlefield_controller(&self, _: &WorldState, _: ZoneId) -> Option<SeatId> {
+        None
+    }
+}
+
 struct ScopedSpellBoard<'a, B>(&'a B);
 
 impl<B: SpellState> DeploymentState for ScopedSpellBoard<'_, B> {
     fn expressions<'a>(&'a self, world: &'a WorldState) -> impl ExprHost + 'a {
         self.0.expressions(world)
+    }
+
+    fn has_legend_resources(&self, world: &WorldState) -> bool {
+        self.0.has_legend_resources(world)
     }
 
     fn battlefield_controller(&self, _: &WorldState, _: ZoneId) -> Option<SeatId> {
@@ -414,7 +445,75 @@ impl Spells<'_> {
         power_decision: bool,
         can_quote: impl Fn(&ResourcePools) -> bool,
     ) -> Result<SpellPaymentPreview, SpellError> {
+        self.preview_payment_with(context, priority, actor, cost, power_decision, None, can_quote)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn preview_payment_with(
+        &self,
+        context: &SpellContext<'_, impl SpellState>,
+        priority: &Priority<impl SpellChainItem>,
+        actor: SeatId,
+        cost: &BoxCost,
+        power_decision: bool,
+        discover_funding: Option<&std::cell::OnceCell<Vec<LegendResourceAction>>>,
+        can_quote: impl Fn(&ResourcePools) -> bool,
+    ) -> Result<SpellPaymentPreview, SpellError> {
         let spending = SpendContext::from_priority(SpendPurpose::Spell, priority);
+        if let Some(cache) = discover_funding {
+            if can_quote(context.pools) {
+                return Ok(SpellPaymentPreview::payable_fast());
+            }
+            let activations = if let Some(cached) = cache.get() {
+                cached.as_slice()
+            } else {
+                let computed = self.legends.funded_options(
+                    context.world,
+                    context.pools,
+                    priority,
+                    actor,
+                    &ScopedSpellBoard(context.board),
+                    Some(spending),
+                )?;
+                let _ = cache.set(computed);
+                cache.get().map_or(&[][..], Vec::as_slice)
+            };
+            if activations.is_empty() {
+                return Err(SpellError::Unaffordable);
+            }
+            let relevant = activations.iter().any(|&action| {
+                self.legends
+                    .useful(context.world, action, cost.energy > 0, power_decision)
+            });
+            if !relevant {
+                return Err(SpellError::Unaffordable);
+            }
+            let preview = self
+                .legends
+                .preview_credits(context.world, context.pools, actor, activations)?
+                .ok_or(SpellError::Unaffordable)?;
+            if !can_quote(&preview)
+                && self
+                    .legends
+                    .preview_exchange(
+                        context.world,
+                        &preview,
+                        actor,
+                        &ScopedSpellBoard(context.board),
+                        spending.during_showdown,
+                        activations,
+                        |_, pools| can_quote(pools).then_some(()),
+                    )?
+                    .is_none()
+            {
+                return Err(SpellError::Unaffordable);
+            }
+            return Ok(SpellPaymentPreview {
+                relevant,
+                payable: false,
+                activations: activations.to_vec(),
+            });
+        }
         let activations = self.legends.funded_options(
             context.world,
             context.pools,

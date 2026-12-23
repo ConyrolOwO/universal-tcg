@@ -490,7 +490,7 @@ mod combat {
         let enemy = place(&mut g, "riftbound:amateur-demolitionist", B, site);
         let stun = put(&mut g, "rune-prison", A, SeatZone::Hand);
         let discipline = put(&mut g, "discipline", A, SeatZone::Hand);
-        g.mighty = mighty::Mighty::read(pack.body, g.world(), &g.rules.triggers);
+        g.mighty = mighty::Mighty::read(&g.rules.symbols, g.world(), &g.rules.triggers);
         let mut s = Session::new(g);
         for (spell, expected) in [(stun, 4), (discipline, 5)] {
             act(&mut s, spell, PriorityActionKind::PlaySpell, None);

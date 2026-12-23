@@ -48,9 +48,12 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         selected: &[EntityRef],
         equipment: Option<EquipPrice>,
     ) -> Result<PrioritySubmission> {
-        if self.rules.gear_activations.profiles.iter().any(|profile| {
-            profile.slot == choice.slot
-                && (profile.caps.consumes_source != SourceConsumption::None
+        if self
+            .rules
+            .gear_activations
+            .profile_by_slot(choice.slot)
+            .is_some_and(|profile| {
+                profile.caps.consumes_source != SourceConsumption::None
                     || profile.spec.cost.stages[0].payments.iter().any(|payment| {
                         matches!(
                             payment,
@@ -59,8 +62,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                                 ..
                             }
                         )
-                    }))
-        }) {
+                    })
+            })
+        {
             let mut trial = self.clone();
             let id =
                 trial.commit_equipment_payment(choice, target, elected, selected, equipment)?;
@@ -81,9 +85,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let profile = self
             .rules
             .gear_activations
-            .profiles
-            .iter()
-            .find(|profile| profile.slot == choice.slot)
+            .profile_by_slot(choice.slot)
             .ok_or(BallotError::StaleRequest)?;
         let timing = profile.timing();
         self.turn
@@ -128,6 +130,53 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let declared = if pair { selected } else { target.as_slice() };
         match (profile.spec.targets.as_slice(), target) {
             ([], None) => {}
+            ([rule], Some(host)) if !pair && !profile.caps.is_orient_group => {
+                let board = self.view();
+                let in_mask = self
+                    .entity_zone(host)
+                    .and_then(|z| board.zone_kind(z))
+                    .is_some_and(|kind| {
+                        profile.target_zone_mask == u128::MAX
+                            || (kind < 128 && (profile.target_zone_mask & (1u128 << kind)) != 0)
+                    });
+                if !in_mask
+                    || !self.activation_target_in_scope(&board, profile.caps, choice.source, host)
+                {
+                    return Err(BallotError::InvalidOption.into());
+                }
+                let eval = EvalContext {
+                    pack: self.pack,
+                    program: profile.spec.program(),
+                    host: &board,
+                    actor: choice.actor,
+                    source: choice.source,
+                    registers: &EMPTY_BINDINGS,
+                    inputs: &EMPTY_BINDINGS,
+                    targets: &EMPTY_TARGETS,
+                };
+                if !rule
+                    .matches_announcement(&eval, host)
+                    .map_err(VmError::from)?
+                {
+                    return Err(BallotError::InvalidOption.into());
+                }
+                if profile.caps.move_route == ActivationMoveRoute::DistinctDonor
+                    && !exhaust
+                        .as_ref()
+                        .is_some_and(|e| e.candidates.iter().any(|&d| d != host))
+                {
+                    return Err(BallotError::InvalidOption.into());
+                }
+                request.targets.push(TargetSelection {
+                    spec: rule.into(),
+                    objects: vec![host],
+                });
+                targets.insert(rule.bind.index, vec![host]);
+                let (_, cost) = self
+                    .activation_group_tax(choice.actor, &[host])?
+                    .ok_or(BallotError::InvalidOption)?;
+                request.costs.stages[0].splice(0..0, cost.stages.into_iter().flatten());
+            }
             ([rule], _)
                 if (!pair || target.is_none())
                     && declared.len() == usize::from(rule.count[0])
@@ -248,7 +297,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             usage.record(
                 self.world(),
                 limit,
-                self.available_activation_attempt(choice.source, choice.actor, profile)?
+                self.available_activation_attempt(&self.view(), choice.source, choice.actor, profile)?
                     .ok_or(BallotError::StaleRequest)?,
             )?;
             Some(usage)
@@ -470,9 +519,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let Some(profile) = self
             .rules
             .gear_activations
-            .profiles
+            .profiles_for(definition)
             .iter()
-            .find(|profile| profile.spec.card == definition && profile.caps.is_equip)
+            .find(|profile| profile.caps.is_equip)
         else {
             return Ok(None);
         };

@@ -65,7 +65,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         price: ControlPrice,
     ) -> std::result::Result<HostStep<VmOutcome>, VmError> {
         if let ControlPrice::Pay(resource) = price
-            && pack_symbol(self.pack, "resource", "power_wild") != Some(resource)
+            && self.rules.symbols.res_power_wild != Some(resource)
         {
             return Err(VmError::Malformed("unsupported chain control price"));
         }

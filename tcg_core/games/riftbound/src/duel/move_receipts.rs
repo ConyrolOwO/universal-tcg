@@ -102,13 +102,13 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         receipt.payload.subject = event.payload.subject;
         receipt.payload.from = event.payload.from;
         receipt.payload.to = event.payload.to;
-        let captures = self.rules.triggers.capture_filtered(
+        let captures = self.rules.triggers.capture_board_donor(
             self.world(),
             &self.view(),
             &receipt,
             self.turn.active(),
             |_, _| 0,
-            |donor| donor == unit,
+            unit,
         )?;
         self.apply_immediate_adds(captures)
     }

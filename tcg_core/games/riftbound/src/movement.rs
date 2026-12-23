@@ -432,10 +432,9 @@ impl<'p> Movement<'p> {
             field.site == command.destination && field.controller != Some(command.actor)
         });
 
-        // Stage history before payment. Only the receipt can raise observers.
-        let mut history = state.turn.history().clone();
+        let payment = self.pay_and_place(state.world, state.resources, request, &units)?;
         for unit in &units {
-            history.record_move(
+            state.turn.history_mut().record_move(
                 self.pack,
                 state.world,
                 MovedUnitCandidate {
@@ -445,8 +444,6 @@ impl<'p> Movement<'p> {
                 },
             )?;
         }
-        let payment = self.pay_and_place(state.world, state.resources, request, &units)?;
-        *state.turn.history_mut() = history;
         for field in state
             .fields
             .iter_mut()

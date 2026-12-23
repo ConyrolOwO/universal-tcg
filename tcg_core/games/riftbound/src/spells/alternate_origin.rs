@@ -114,14 +114,14 @@ impl Spells<'_> {
             }
             let runes = context.rune_rules;
             let domains = if resource.id == u32::from(runes.wild().0) {
-                RuneDomain::ALL.to_vec()
+                crate::resources::DomainList::ALL
             } else {
-                vec![
+                crate::resources::DomainList::single(
                     RuneDomain::ALL
                         .into_iter()
                         .find(|&domain| u32::from(runes.power(domain).0) == resource.id)
                         .ok_or_else(unsupported)?,
-                ]
+                )
             };
             if power
                 .replace(PowerRequirement::OneOf { amount, domains })

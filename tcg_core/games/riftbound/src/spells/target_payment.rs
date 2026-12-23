@@ -198,26 +198,60 @@ impl<'p> Spells<'p> {
         (actor, active, spell): (SeatId, SeatId, EntityRef),
         base: &'a BoxCost,
     ) -> Result<TargetedCosts<'a>, SpellError> {
+        self.targeted_costs_with(context, host, (actor, active, spell), base, None)
+    }
+
+    pub(super) fn targeted_costs_with<'a>(
+        &self,
+        context: &SpellContext<'_, impl SpellState>,
+        host: &impl ExprHost,
+        (actor, active, spell): (SeatId, SeatId, EntityRef),
+        base: &'a BoxCost,
+        hints: Option<(bool, bool)>,
+    ) -> Result<TargetedCosts<'a>, SpellError> {
+        let (has_local_rules, has_chosen_discounts) = hints.unwrap_or_else(|| {
+            let copy = context.board.has_copy_layer();
+            (
+                copy || self.local_costs.has_active_site_rules(context.world),
+                copy || self
+                    .local_costs
+                    .has_active_chosen_sources(context.world, self.zones, actor),
+            )
+        });
+        if !has_chosen_discounts && !has_local_rules {
+            return Ok(TargetedCosts {
+                base,
+                sites: Vec::new(),
+                chosen: Vec::new(),
+                prices: Vec::new(),
+            });
+        }
         let mut costs = TargetedCosts {
             base,
             sites: Vec::new(),
-            chosen: self
-                .local_costs
-                .chosen_discounts(
-                    host,
-                    self.zones
-                        .owned(actor, SeatZone::Base)
-                        .into_iter()
-                        .chain(self.zones.active_battlefields(context.world)),
-                    actor,
-                    spell,
-                    [self.energy, u32::from(context.rune_rules.wild().0)],
-                )
-                .map_err(SpellError::LocalPlayCost)?,
+            chosen: if has_chosen_discounts {
+                self.local_costs
+                    .chosen_discounts(
+                        host,
+                        self.zones
+                            .owned(actor, SeatZone::Base)
+                            .into_iter()
+                            .chain(self.zones.active_battlefields(context.world)),
+                        actor,
+                        spell,
+                        [self.energy, u32::from(context.rune_rules.wild().0)],
+                    )
+                    .map_err(SpellError::LocalPlayCost)?
+            } else {
+                Vec::new()
+            },
             prices: Vec::new(),
         };
         if costs.chosen.len() + 3 >= usize::BITS as usize {
             return Err(SpellError::WrongTargetShape);
+        }
+        if !has_local_rules {
+            return Ok(costs);
         }
         let amount = base.power.total();
         if amount == 0 {
@@ -285,20 +319,148 @@ impl<'p> Spells<'p> {
         eval: &EvalContext<'_, '_, impl ExprHost>,
         option: SpellOption,
         rule: &TargetSpecRef<'_>,
+        payment: TargetPayment<'_>,
+    ) -> Result<SpellPreview, SpellError> {
+        self.preview_target_group_with(
+            context, priority, eval, option, rule, payment, None, true, None,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn preview_target_group_with(
+        &self,
+        context: &SpellContext<'_, impl SpellState>,
+        priority: &Priority<impl SpellChainItem>,
+        eval: &EvalContext<'_, '_, impl ExprHost>,
+        option: SpellOption,
+        rule: &TargetSpecRef<'_>,
         TargetPayment {
             cost,
             locked,
             declared,
             remaining,
         }: TargetPayment<'_>,
+        discover: Option<DiscoverHints<'_>>,
+        needs_group: bool,
+        meta: Option<SpellCardMeta>,
     ) -> Result<SpellPreview, SpellError> {
-        let trash = self.fixed_trash(eval, rule);
-        let targets = self.taxed_targets(context, eval, rule, locked.or(trash))?;
-        let targeted = self.targeted_costs(
+        let targeted = self.targeted_costs_with(
             context,
             eval.host,
             (option.actor, priority.active(), option.source),
             cost,
+            discover.map(|d| (d.has_local_rules, d.has_chosen_discounts)),
+        )?;
+        let quote = self.deflect_quote(context, priority, option.actor, cost);
+        if let Some(discover) = discover
+            && !targeted.is_active()
+        {
+            let can_pay_zero = quote.can_pay(context.pools, 0);
+            if !can_pay_zero {
+                self.preview_payment_with(
+                    context,
+                    priority,
+                    option.actor,
+                    cost,
+                    true,
+                    Some(discover.funding),
+                    |pools| quote.can_pay(pools, 0),
+                )?;
+            } else if !needs_group && rule.count != [2, 2] && remaining == 0 && declared.is_empty() {
+                let count_power_idx = match meta {
+                    Some(m) => m.count_power_index,
+                    None => {
+                        let card = eval
+                            .host
+                            .card_definition(option.source)
+                            .ok_or(SpellError::InvalidSource)?;
+                        self.cached_meta(card)?.and_then(|m| m.count_power_index)
+                    }
+                };
+                if count_power_idx.is_none() {
+                    if rule.count[0] == 0 {
+                        return Ok(SpellPreview {
+                            option,
+                            step: PreviewStep::Ready,
+                            payment: super::resource_choice::SpellPaymentPreview::payable_fast(),
+                        });
+                    }
+                    if rule.count[0] == 1 {
+                        let trash = if meta.is_some_and(|m| !m.has_in_zone_filter) {
+                            None
+                        } else {
+                            self.fixed_trash(eval, rule)
+                        };
+                        let from_trash = trash.is_some();
+                        let explicit = locked.or(trash);
+                        let uses_target = meta.map_or_else(
+                            || tcg_ir::eval::program_references_target(eval.program),
+                            |m| m.program_uses_target,
+                        );
+                        let zone_mask = if explicit.is_none() {
+                            meta.map_or_else(
+                                || {
+                                    tcg_ir::eval::filter_zone_kind_mask(
+                                        self.pack,
+                                        eval.program,
+                                        rule.item_filter.index,
+                                    )
+                                },
+                                |m| m.target_zone_mask,
+                            )
+                        } else {
+                            u128::MAX
+                        };
+                        let mut saw_any_target = false;
+                        let mut found = false;
+                        self.visit_matching_targets_with(
+                            context.world,
+                            eval,
+                            rule,
+                            explicit,
+                            uses_target,
+                            zone_mask,
+                            |target| {
+                                saw_any_target = true;
+                                let tax = if from_trash {
+                                    0
+                                } else if rule.stat_budget.is_some() {
+                                    self.budget_target_deflect(context, eval, target)?
+                                } else {
+                                    self.target_deflect(context, eval, target)?.0
+                                };
+                                if tax == 0 || quote.can_pay(context.pools, u32::from(tax)) {
+                                    found = true;
+                                    return Ok(false);
+                                }
+                                Ok(true)
+                            },
+                        )?;
+                        if found {
+                            return Ok(SpellPreview {
+                                option,
+                                step: PreviewStep::Ready,
+                                payment: super::resource_choice::SpellPaymentPreview::payable_fast(),
+                            });
+                        }
+                        if !saw_any_target {
+                            return Err(SpellError::WrongTargetShape);
+                        }
+                    }
+                }
+            }
+        }
+        let trash = if meta.is_some_and(|m| !m.has_in_zone_filter) {
+            None
+        } else {
+            self.fixed_trash(eval, rule)
+        };
+        let targets = self.taxed_targets_known_trash(
+            context,
+            eval,
+            rule,
+            locked.or(trash),
+            trash.is_some(),
         )?;
         let card = eval
             .host
@@ -332,7 +494,8 @@ impl<'p> Spells<'p> {
                 if targeted
                     .payment(mask, extra as u32, 0, option.source, None, |cost| {
                         self.deflect_quote(context, priority, option.actor, cost)
-                            .plan(context.pools, 0)
+                            .can_pay(context.pools, 0)
+                            .then_some(())
                     })
                     .is_ok()
                 {
@@ -342,8 +505,7 @@ impl<'p> Spells<'p> {
             let payment =
                 self.preview_payment(context, priority, option.actor, cost, true, |pools| {
                     self.deflect_quote(context, priority, option.actor, cost)
-                        .plan(pools, 0)
-                        .is_some()
+                        .can_pay(pools, 0)
                         || max > 0
                 })?;
             let mut group = payable_group_with_waivers(
@@ -413,7 +575,8 @@ impl<'p> Spells<'p> {
                     targeted
                         .payment(total.mask, 0, total.tax, option.source, None, |cost| {
                             self.deflect_quote(context, priority, option.actor, cost)
-                                .plan(pools, total.tax)
+                                .can_pay(pools, total.tax)
+                                .then_some(())
                         })
                         .is_ok()
                 })
@@ -505,13 +668,14 @@ impl<'p> Spells<'p> {
                 targeted
                     .payment(available, 0, tax, option.source, None, |cost| {
                         self.deflect_quote(context, priority, option.actor, cost)
-                            .plan(pools, tax)
+                            .can_pay(pools, tax)
+                            .then_some(())
                     })
                     .is_ok()
             };
             let payment =
                 self.preview_payment(context, priority, option.actor, cost, true, |pools| {
-                    quote(pools, 0) || (!waivers.is_empty() && funding.plan(pools, 0).is_some())
+                    quote(pools, 0) || (!waivers.is_empty() && funding.can_pay(pools, 0))
                 })?;
             let mut count = rule.count;
             if !quote(context.pools, 0) {
@@ -526,13 +690,18 @@ impl<'p> Spells<'p> {
                 payment,
             });
         }
-        let quote = self.deflect_quote(context, priority, option.actor, cost);
         let payment =
-            self.preview_payment(context, priority, option.actor, cost, true, |pools| {
-                quote.plan(pools, minimum).is_some()
-            })?;
+            self.preview_payment_with(
+                context,
+                priority,
+                option.actor,
+                cost,
+                true,
+                discover.map(|d| d.funding),
+                |pools| quote.can_pay(pools, minimum),
+            )?;
         let group = payable_group_with_waivers(targets, rule.count, waivers, |tax| {
-            payment.can_continue() && quote.plan(context.pools, tax).is_some()
+            payment.can_continue() && quote.can_pay(context.pools, tax)
         });
         Ok(SpellPreview {
             option,
@@ -593,6 +762,17 @@ impl<'p> Spells<'p> {
         zone: Option<ZoneId>,
     ) -> Result<Vec<(EntityRef, u16)>, SpellError> {
         let from_trash = self.fixed_trash(eval, rule).is_some();
+        self.taxed_targets_known_trash(context, eval, rule, zone, from_trash)
+    }
+
+    fn taxed_targets_known_trash(
+        &self,
+        context: &SpellContext<'_, impl SpellState>,
+        eval: &EvalContext<'_, '_, impl ExprHost>,
+        rule: &TargetSpecRef<'_>,
+        zone: Option<ZoneId>,
+        from_trash: bool,
+    ) -> Result<Vec<(EntityRef, u16)>, SpellError> {
         self.matching_targets(context.world, eval, rule, zone)?
             .into_iter()
             .map(|target| {

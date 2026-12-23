@@ -152,6 +152,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             turn: self.turn.turn(),
             ballot,
             spell_gaps: Vec::new(),
+            standard: false,
         });
         Ok(PrioritySubmission::ResourceAmount(request))
     }
@@ -276,7 +277,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         before: Option<LkiSnapshot>,
     ) -> Result<()> {
         if let Some(kind) = self.event_kind("gear_activated")
-            && let Some(gear) = pack_symbol(self.pack, "card_type", "gear")
+            && let Some(gear) = self.rules.symbols.card_type_gear
             && let Some(state) = before
                 .as_ref()
                 .map(|s| &s.state)
@@ -304,7 +305,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let Some(kind) = self.event_kind("exhaust_three_allies") else {
             return Ok(());
         };
-        let Some(unit) = pack_symbol(self.pack, "card_type", "unit") else {
+        let Some(unit) = self.rules.symbols.card_type_unit else {
             return Ok(());
         };
         let mut seen = Vec::new();
@@ -369,44 +370,75 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         choice: DeploymentChoice,
         acceleration: Option<DeploymentAcceleration>,
     ) -> Result<PrioritySubmission> {
-        if let Some(request) = self.prepare_deployment_resources(choice, acceleration)? {
-            return Ok(PrioritySubmission::DeploymentResources(request));
+        let selected = {
+            let board = DeploymentBoard {
+                board: &self.board,
+                fields: &self.fields[..2 + usize::from(self.additional_battlefield.is_some())],
+                services: BoardServices {
+                    history: self.turn.history(),
+                    resources: None,
+                    facts: &self.facts,
+                },
+            };
+            let context = DeploymentContext {
+                world: &mut self.entry.world,
+                pools: &mut self.resources,
+                runes: &self.rules.runes,
+                board: &board,
+            };
+            self.rules.deployment.begin_selected_deployment(
+                &context,
+                self.turn.priority(),
+                choice,
+                acceleration,
+            )?
+        };
+        match selected {
+            crate::deployment::SelectedDeployment::Resources(pending) => {
+                let request = self.next_priority_request()?;
+                self.project_deployment_resources(PendingPermanentResources::Deploy(pending), request)?;
+                Ok(PrioritySubmission::DeploymentResources(request))
+            }
+            crate::deployment::SelectedDeployment::ObjectCost => {
+                self.complete_deployment_selection(choice, acceleration)
+            }
+            crate::deployment::SelectedDeployment::OptionalPayment(pending) => {
+                let request = self.next_priority_request()?;
+                self.rebuild_observers(None)?;
+                self.priority_sequence = request.get();
+                self.projected_choice = ProjectedChoice::DeploymentPayment { request, pending };
+                Ok(PrioritySubmission::DeploymentPayment(request))
+            }
+            crate::deployment::SelectedDeployment::Ready(plan) => {
+                self.require_no_pending_triggers()?;
+                let actor = choice.actor;
+                let ordinal = self.next_ordinal(actor)?;
+                let (history, priority) = self.turn.history_and_priority();
+                let board = DeploymentBoard {
+                    board: &self.board,
+                    fields: &self.fields[..2 + usize::from(self.additional_battlefield.is_some())],
+                    services: BoardServices {
+                        history,
+                        resources: None,
+                        facts: &self.facts,
+                    },
+                };
+                let id = self.rules.deployment.commit_prepared(
+                    &mut DeploymentContext {
+                        world: &mut self.entry.world,
+                        pools: &mut self.resources,
+                        runes: &self.rules.runes,
+                        board: &board,
+                    },
+                    priority,
+                    choice,
+                    *plan,
+                )?;
+                self.record_announced(actor, id, ordinal)?;
+                self.invalidate_priority_ballot();
+                Ok(PrioritySubmission::Deployment(id))
+            }
         }
-        self.complete_deployment_selection(choice, acceleration)
-    }
-
-    fn prepare_deployment_resources(
-        &mut self,
-        choice: DeploymentChoice,
-        acceleration: Option<DeploymentAcceleration>,
-    ) -> Result<Option<NonZeroU32>> {
-        let board = DeploymentBoard {
-            board: &self.board,
-            fields: &self.fields[..2 + usize::from(self.additional_battlefield.is_some())],
-            services: BoardServices {
-                history: self.turn.history(),
-                resources: None,
-                facts: &self.facts,
-            },
-        };
-        let context = DeploymentContext {
-            world: &mut self.entry.world,
-            pools: &mut self.resources,
-            runes: &self.rules.runes,
-            board: &board,
-        };
-        let Some(pending) = self.rules.deployment.selected_resource_payment(
-            &context,
-            self.turn.priority(),
-            choice,
-            acceleration,
-        )?
-        else {
-            return Ok(None);
-        };
-        let request = self.next_priority_request()?;
-        self.project_deployment_resources(PendingPermanentResources::Deploy(pending), request)?;
-        Ok(Some(request))
     }
 
     pub(super) fn select_hide(

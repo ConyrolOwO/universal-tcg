@@ -23,7 +23,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         player: SeatId,
         zone_kind: u32,
     ) -> Result<VmOutcome> {
-        if pack_symbol(self.pack, "zone", "concealed") != Some(zone_kind) {
+        if self.rules.symbols.zone_concealed != Some(zone_kind) {
             return Err(VmError::HostFailure("unsupported placement zone".into()).into());
         }
         self.facts.free_hiding[usize::from(player.index())] = true;
@@ -101,42 +101,74 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         actor: SeatId,
         energy: bool,
     ) -> Result<Vec<HideOption>> {
+        if energy
+            && (self.facts.free_hiding[usize::from(actor.index())]
+                || (self.board.rule_flags(self.world(), &self.facts)
+                    & crate::board_view::RULE_RESOURCE_RULES)
+                    == 0)
+        {
+            return Ok(Vec::new());
+        }
         if !placement_window(self.turn.priority(), actor)
-            || energy
-                && (self.facts.free_hiding[usize::from(actor.index())]
-                    || !self.view().permits_energy_hide(actor))
             || !self
                 .battlefield_control()
                 .iter()
                 .any(|field| field.controller == Some(actor))
+            || !self.hidden.has_hideable_card(self.world(), actor)
+            || (energy && !self.view().permits_energy_hide(actor))
         {
             return Ok(Vec::new());
         }
         let sites = self.hidden_sites();
         let sites = &sites[..self.field_count()];
-        let legends = self.rules.deployment.legend_resources();
-        let actions = self.hide_resource_activations(actor, energy)?;
-        let mut preview =
-            legends.preview_credits(self.world(), &self.resources, actor, &actions)?;
-        if let Some(pools) = &mut preview
-            && actions.iter().any(|a| {
-                matches!(
-                    a.value(),
-                    crate::legend_resources::ActivationCredit::Exchange(1)
+        let needs_legend_funding = sites.iter().any(|site| {
+            site.control.controller == Some(actor)
+                && !site.waive_cost
+                && !self.rules.runes.can_afford_box(
+                    self.world(),
+                    &self.resources,
+                    actor,
+                    &crate::resources::BoxCost {
+                        energy: u32::from(energy),
+                        power: if energy {
+                            crate::resources::PowerRequirement::None
+                        } else {
+                            crate::resources::PowerRequirement::OneOf {
+                                amount: 1,
+                                domains: crate::resources::DomainList::ALL,
+                            }
+                        },
+                    },
                 )
-            })
-        {
-            // The placement requires one flexible resource. A quoted one-unit
-            // conversion witnesses affordability, but still needs election.
-            let wild = if energy {
-                self.rules.runes.energy()
-            } else {
-                self.rules.runes.wild()
-            };
-            if pools.amount(actor, wild) == Some(0) {
-                pools.set(actor, wild, 1)?;
+        });
+        let mut preview = if needs_legend_funding {
+            let legends = self.rules.deployment.legend_resources();
+            let actions = self.hide_resource_activations(actor, energy)?;
+            let mut preview =
+                legends.preview_credits(self.world(), &self.resources, actor, &actions)?;
+            if let Some(pools) = &mut preview
+                && actions.iter().any(|a| {
+                    matches!(
+                        a.value(),
+                        crate::legend_resources::ActivationCredit::Exchange(1)
+                    )
+                })
+            {
+                // The placement requires one flexible resource. A quoted one-unit
+                // conversion witnesses affordability, but still needs election.
+                let wild = if energy {
+                    self.rules.runes.energy()
+                } else {
+                    self.rules.runes.wild()
+                };
+                if pools.amount(actor, wild) == Some(0) {
+                    pools.set(actor, wild, 1)?;
+                }
             }
-        }
+            preview
+        } else {
+            None
+        };
         Ok(self.hidden.priced_options(
             &HideContext {
                 world: &mut self.entry.world,
@@ -525,8 +557,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         if displaced.is_empty() {
             return Ok(());
         }
-        let trash =
-            pack_symbol(self.pack, "zone", "trash").ok_or(MatchError::MissingSymbol("trash"))?;
+        let trash = self
+            .rules
+            .symbols
+            .zone_trash
+            .ok_or(MatchError::MissingSymbol("trash"))?;
         self.return_to_owners(self.turn.active(), &displaced, trash)?;
         for card in displaced {
             self.entry.world.set_orientation(card.entity, READY)?;

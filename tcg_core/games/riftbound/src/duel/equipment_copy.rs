@@ -78,7 +78,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         host: EntityRef,
         eligibility: AttachmentEligibility,
     ) -> Result<HostStep<VmOutcome>> {
-        if pack_symbol(self.pack, "relation", "bound_card") == Some(relation) {
+        if self.rules.symbols.rel_bound_card == Some(relation) {
             let legend = self.entity_zone(host)
                 == self.zones().owned(origin.actor, SeatZone::Legend)
                 && host == origin.source;
@@ -134,7 +134,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     // never itself a donor, so attaching several copies stays linear.
     pub(super) fn snapshot_host_text(&mut self, gear: EntityRef, host: EntityRef) -> Result<()> {
         self.facts.text_copies.retain(|copy| copy.gear != gear);
-        let Some(marker) = pack_symbol(self.pack, "trait", "copy_host_text") else {
+        let Some(marker) = self.rules.symbols.trait_copy_host_text else {
             return Ok(());
         };
         let Some(id) = self.card_definition(gear) else {
@@ -184,7 +184,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     }
 
     fn copy_donor_eligible(&self, actor: SeatId, host: EntityRef, donor: EntityRef) -> bool {
-        let unit = pack_symbol(self.pack, "card_type", "unit");
+        let unit = self.rules.symbols.card_type_unit;
         donor != host
             && self.controller(donor) == Some(actor)
             && unit.is_some_and(|unit| self.has_card_type(donor, unit) == Some(true))
@@ -284,7 +284,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         if !self.equipment_copies.has_copies() {
             return Ok(Vec::new());
         }
-        let layer = pack_symbol(self.pack, "layer", "set_might")
+        let layer = self.rules.symbols.layer_set_might
             .ok_or(MatchError::MissingSymbol("set_might"))?;
         let layer = u8::try_from(layer)?;
         let mut layers = Vec::new();
@@ -299,7 +299,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 continue;
             };
             if self.facts.is_copied_token(copy.host)
-                && let Some(temporary) = pack_symbol(self.pack, "keyword", "Temporary")
+                && let Some(temporary) = self.rules.symbols.kw_temporary
             {
                 keywords = keywords
                     .with(u8::try_from(temporary)?, true)

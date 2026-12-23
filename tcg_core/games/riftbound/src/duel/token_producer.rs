@@ -275,7 +275,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                         energy: 0,
                         power: PowerRequirement::OneOf {
                             amount,
-                            domains: vec![domain],
+                            domains: crate::resources::DomainList::single(domain),
                         },
                     },
                     cards,

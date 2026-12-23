@@ -4,7 +4,7 @@ use tcg_core::observation::OpaqueHandle;
 use tcg_ir::vm::{ChoiceKind, ChoiceRequest, Immediate};
 use tcg_pack::ArchivedLegalityStatus;
 
-pub(super) const OP: &str = "restrict_opposing_named_play";
+pub(crate) const OP: &str = "restrict_opposing_named_play";
 
 impl DuelObservation<'_> {
     /// The public declaration survives relocation, but belongs to one incarnation.
@@ -48,7 +48,12 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .pack
             .strings
             .get(*name as usize)
-            .and_then(|s| pack_symbol(self.pack, "card_type", s.as_str()))
+            .and_then(|s| {
+                self.rules
+                    .board_catalog
+                    .symbol_lookup
+                    .get("card_type", s.as_str())
+            })
             .ok_or(VmError::InvalidChoice)?;
         let candidates = self.legal_names(category);
         if candidates.is_empty() {

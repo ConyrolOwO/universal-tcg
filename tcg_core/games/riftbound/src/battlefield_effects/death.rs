@@ -485,9 +485,8 @@ impl BattlefieldEffects<'_> {
         {
             return Ok(Vec::new());
         }
-        let destroy = pack_symbol(self.pack, "intent", "destroy")
-            .and_then(|id| u16::try_from(id).ok())
-            .map(IntentKind)
+        let destroy = self
+            .destroy_intent
             .ok_or(BattlefieldEffectError::MissingSymbol("destroy"))?;
         let source = match pending.origin {
             DeathOrigin::Destroy { source, .. } => source,
@@ -594,7 +593,7 @@ impl BattlefieldEffects<'_> {
                 resources,
                 amount,
             } => {
-                let domains: Vec<_> = RuneDomain::ALL
+                let domains: crate::resources::DomainList = RuneDomain::ALL
                     .into_iter()
                     .filter(|&domain| {
                         resources
@@ -633,7 +632,7 @@ impl BattlefieldEffects<'_> {
                     energy: 0,
                     power: PowerRequirement::OneOf {
                         amount,
-                        domains: vec![domain],
+                        domains: crate::resources::DomainList::single(domain),
                     },
                 })
             }
@@ -1291,7 +1290,7 @@ fn recall_price(amount: u32) -> BoxCost {
         energy: 0,
         power: PowerRequirement::OneOf {
             amount,
-            domains: RuneDomain::ALL.to_vec(),
+            domains: crate::resources::DomainList::ALL,
         },
     }
 }

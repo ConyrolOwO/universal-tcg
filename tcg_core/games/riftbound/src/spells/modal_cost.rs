@@ -331,7 +331,7 @@ mod tests {
             energy: 2,
             power: PowerRequirement::OneOf {
                 amount: 1,
-                domains: vec![RuneDomain::Mind],
+                domains: crate::resources::DomainList::single(RuneDomain::Mind),
             },
         };
         let funding = OrderedCost {

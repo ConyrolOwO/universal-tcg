@@ -167,7 +167,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     fn is_live_unit(&self, object: EntityRef) -> bool {
         self.entity_zone(object)
             .is_some_and(|zone| self.is_board_zone(zone))
-            && pack_symbol(self.pack, "card_type", "unit")
+            && self.rules.symbols.card_type_unit
                 .is_some_and(|unit| self.view().has_card_type(object, unit) == Some(true))
     }
 
@@ -403,7 +403,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let keywords = donor
             .and_then(|donor| self.board.printed_keywords(donor))
             .unwrap_or(current.keywords);
-        let temporary = pack_symbol(self.pack, "keyword", "Temporary")
+        let temporary = self.rules.symbols.kw_temporary
             .ok_or(MatchError::MissingSymbol("Temporary"))?;
         let keywords = keywords
             .with(u8::try_from(temporary)?, true)
@@ -435,7 +435,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         if remaining.is_empty() {
             return;
         }
-        let temporary = pack_symbol(self.pack, "keyword", "Temporary");
+        let temporary = self.rules.symbols.kw_temporary;
         for expiry in &remaining {
             if self.controller(expiry.token) != Some(actor)
                 || self.has_keyword(expiry.token, temporary.unwrap_or(u32::MAX)) != Some(true)

@@ -10,7 +10,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         if !self.is_unit(object) || !self.is_board_zone(self.entity_zone(object)?) {
             return None;
         }
-        self.counter(object, pack_symbol(self.pack, "counter", "buff")?)
+        self.counter(object, self.rules.symbols.ctr_buff?)
     }
 
     pub(super) fn grant_counter_bonus(
@@ -20,8 +20,8 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         stat: u32,
         amount: u32,
     ) -> Result<VmOutcome> {
-        if Some(counter) != pack_symbol(self.pack, "counter", "buff")
-            || Some(stat) != pack_symbol(self.pack, "stat", "might")
+        if Some(counter) != self.rules.symbols.ctr_buff
+            || Some(stat) != self.rules.symbols.stat_might
         {
             return Err(VmError::HostFailure("unsupported counter bonus".into()).into());
         }
@@ -52,7 +52,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 self.set_board_counter(origin.actor, origin.source, counter, 1)
             };
         }
-        if Some(counter) == pack_symbol(self.pack, "counter", "double_damage") {
+        if Some(counter) == self.rules.symbols.ctr_double_damage {
             let mut added = 0;
             let mut modified = Vec::new();
             for &target in targets {
@@ -71,7 +71,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             self.observe_causal_modify_targets(&modified);
             return Ok(applied(added, None));
         }
-        if Some(counter) != pack_symbol(self.pack, "counter", "buff") {
+        if Some(counter) != self.rules.symbols.ctr_buff {
             return Err(
                 VmError::HostFailure(format!("unsupported board counter {counter}")).into(),
             );
@@ -79,13 +79,16 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         if amount == 0 {
             return Ok(applied(0, None));
         }
-        let symbol =
-            |kind, name| pack_symbol(self.pack, kind, name).ok_or(MatchError::MissingSymbol(name));
-        let unit = symbol("card_type", "unit")?;
-        let base = symbol("zone", "base")?;
-        let battlefield = symbol("zone", "battlefield")?;
-        let might = symbol("stat", "might")?;
-        let layer = symbol("layer", "add_might")?;
+        let symbols = &self.rules.symbols;
+        let unit = symbols.card_type_unit.ok_or(MatchError::MissingSymbol("unit"))?;
+        let base = symbols.zone_base.ok_or(MatchError::MissingSymbol("base"))?;
+        let battlefield = symbols
+            .zone_battlefield
+            .ok_or(MatchError::MissingSymbol("battlefield"))?;
+        let might = symbols.stat_might.ok_or(MatchError::MissingSymbol("might"))?;
+        let layer = symbols
+            .layer_add_might
+            .ok_or(MatchError::MissingSymbol("add_might"))?;
         let view = self.view();
         let fresh: Vec<_> = targets
             .iter()
@@ -153,7 +156,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
 
     pub(super) fn spend_unit_buff(&mut self, target: EntityRef) -> Result<()> {
         let buff =
-            pack_symbol(self.pack, "counter", "buff").ok_or(MatchError::MissingSymbol("buff"))?;
+            self.rules.symbols.ctr_buff.ok_or(MatchError::MissingSymbol("buff"))?;
         let remaining = self
             .view()
             .counter(target, buff)

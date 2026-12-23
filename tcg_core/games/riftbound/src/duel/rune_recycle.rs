@@ -36,7 +36,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let ChoiceAnswer::Entities(cards) = answer else {
             return Err(VmError::InvalidChoice);
         };
-        let deck = pack_symbol(self.pack, "zone", "rune_deck").ok_or(VmError::InvalidChoice)?;
+        let deck = self.rules.symbols.zone_rune_deck.ok_or(VmError::InvalidChoice)?;
         let result = self
             .return_to_owners(actor, cards, deck)
             .map_err(|err| VmError::HostFailure(err.to_string()))?;
@@ -48,23 +48,26 @@ impl<R: RngSource + Clone> Duel<'_, R> {
 
 impl<R: RngSource + Clone> Duel<'_, R> {
     pub(super) fn capture_recycled_runes(&mut self) -> Result<usize> {
-        let Some(kind) = self.event_kind("rune_recycled") else {
+        let Some(kind) = self.rules.event_rune_recycled else {
             return Ok(0);
         };
-        let mut watched = std::mem::take(&mut self.watched_runes);
         let mut count = 0;
-        for (actor, prior) in watched.drain(..) {
-            let Some(card) = self.world().bind_entity(prior.entity) else {
-                continue;
-            };
-            if self.world().same_object(card, prior)
-                && self.entity_zone(card) == self.zones().owned(actor, SeatZone::RuneDeck)
-            {
-                count += self.capture_event(
-                    &self.caused_board_event(kind, actor, Some(card), Some(card)),
-                    |_, _| 0,
-                )?;
+        if !self.watched_runes.is_empty() {
+            let mut watched = std::mem::take(&mut self.watched_runes);
+            for (actor, prior) in watched.drain(..) {
+                let Some(card) = self.world().bind_entity(prior.entity) else {
+                    continue;
+                };
+                if self.world().same_object(card, prior)
+                    && self.entity_zone(card) == self.zones().owned(actor, SeatZone::RuneDeck)
+                {
+                    count += self.capture_event(
+                        &self.caused_board_event(kind, actor, Some(card), Some(card)),
+                        |_, _| 0,
+                    )?;
+                }
             }
+            self.watched_runes = watched;
         }
         for actor in [SeatId::new(0).unwrap(), SeatId::new(1).unwrap()] {
             let observes = self
@@ -79,16 +82,16 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     })
                 });
             if observes && let Some(zone) = self.zones().owned(actor, SeatZone::Runes) {
-                watched.extend(
-                    self.world()
+                let world = &self.entry.world;
+                self.watched_runes.extend(
+                    world
                         .members(zone)
                         .unwrap_or_default()
                         .iter()
-                        .filter_map(|&id| self.world().bind_entity(id).map(|card| (actor, card))),
+                        .filter_map(|&id| world.bind_entity(id).map(|card| (actor, card))),
                 );
             }
         }
-        self.watched_runes = watched;
         Ok(count)
     }
 }

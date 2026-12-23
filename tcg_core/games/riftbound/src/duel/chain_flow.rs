@@ -233,7 +233,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 let named = self.facts.named_tags.get(&item.paid.source).cloned();
                 let entered = self.resolve_permanent_entry(id, &item)?;
                 if let Some(name) = named
-                    && let Some(tag) = pack_symbol(self.pack, "trait", &name)
+                    && let Some(tag) = self.rules.board_catalog.symbol_lookup.get("trait", &name)
                 {
                     self.facts.set_trait(entered.object, tag, Some(true));
                     self.facts.named_tags.insert(entered.object, name);
@@ -456,7 +456,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
 
     pub(super) fn clear_field_control_after_chain(&mut self) -> Result<()> {
         let unit =
-            pack_symbol(self.pack, "card_type", "unit").ok_or(MatchError::MissingSymbol("unit"))?;
+            self.rules.symbols.card_type_unit.ok_or(MatchError::MissingSymbol("unit"))?;
         let showdown = self.turn.priority().showdown().map(|open| open.battlefield);
         let mut changed = false;
         for (index, field) in self.fields.into_iter().take(self.field_count()).enumerate() {
@@ -489,8 +489,6 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
     }
 
     pub(super) fn drop_unannouncable_triggers(&mut self) -> Result<()> {
-        use tcg_ir::trigger_spec::read_trigger_spec;
-
         // Order a simultaneous wave before announcing its targets. An earlier
         // declaration can change what is legal for the next capture.
         let multiple = self.trigger_placement_options().nth(1).is_some();
@@ -507,10 +505,12 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             if !pending.has_declaration() || (multiple && pending.modal_wave.is_none()) {
                 continue;
             }
-            let spec = read_trigger_spec(self.pack, pending.donor_definition, pending.slot)?;
-            let Some(spec) = spec.filter(|spec| spec.targets.len() == 1) else {
+            let Ok(spec) = self.rules.triggers.declaration(pending) else {
                 continue;
             };
+            if spec.targets.len() != 1 {
+                continue;
+            }
             if spec.zone_target.is_some() {
                 if !self.zone_trigger_has_targets(pending)? {
                     unavailable.push(index);
@@ -723,7 +723,11 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         };
         self.show_off
             .attach_paid(&self.entry.world, id, played.object, actor);
-        if let Some((destination, kind)) = deployment {
+        if let Some((destination, kind)) = deployment
+            && (self.board.rule_flags(&self.entry.world, &self.facts)
+                & crate::board_view::RULE_LOCAL_PLAY_COST)
+                != 0
+        {
             let board = self
                 .board
                 .view(
@@ -767,12 +771,12 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             Item::Spell(spell) => {
                 spell.announcement_facts = announcement_facts;
                 if self.show_off.disclosed_on(id)
-                    && let Some(counter) = pack_symbol(self.pack, "counter", "object_disclosed")
+                    && let Some(counter) = self.rules.symbols.ctr_object_disclosed
                 {
                     self.facts.set_counter(source, counter, 1);
                 }
                 if let Some(might) = self.show_off.disclosed_might(id)
-                    && let Some(counter) = pack_symbol(self.pack, "counter", "disclosed_might")
+                    && let Some(counter) = self.rules.symbols.ctr_disclosed_might
                 {
                     self.facts.set_counter(source, counter, might);
                 }
@@ -785,7 +789,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 let prior = &mut self.facts.max_spell_energy[usize::from(actor.index())];
                 *prior = (*prior).max(spent);
                 if matches!(spell.origin(), crate::spells::SpellOrigin::Concealed { .. })
-                    && let Some(counter) = pack_symbol(self.pack, "counter", "played_face_down")
+                    && let Some(counter) = self.rules.symbols.ctr_played_face_down
                 {
                     self.facts.set_counter(source, counter, 1);
                 }

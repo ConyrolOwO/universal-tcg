@@ -63,7 +63,7 @@ mod legend_combat;
 mod linked_banish;
 mod mighty;
 mod move_receipts;
-mod named_play;
+pub(crate) mod named_play;
 mod named_tag;
 mod next_card_discount;
 mod resolution_payment;
@@ -278,13 +278,20 @@ pub struct DuelRules<'p> {
     pub(super) explicit_deflect: bool,
     // 历史归档回放兼容开关位集合；新建对局恒为 CURRENT（全零）。
     pub(crate) compat: crate::compat::ReplayCompatEra,
+    pub(super) symbols: crate::symbols::ResolvedSymbols,
+    battlefield_might_auras:
+        crate::symbols::CardRuleTable<tcg_ir::static_spec::StaticSpecRef<'p>>,
     pack_sha256: [u8; 32],
     zones: Zones,
     events: std::collections::BTreeMap<&'p str, EventKind>,
     event_names: std::collections::BTreeMap<EventKind, &'p str>,
+    event_rune_recycled: Option<EventKind>,
     redirects: Arc<[tcg_core::ZoneRedirect]>,
     static_specs: std::collections::BTreeMap<CardDefId, Vec<causal::CachedStaticSpec<'p>>>,
     board_catalog: Arc<BoardCatalog<'p>>,
+    disclosure_cards: Arc<[Option<tcg_ir::play_spec::ObjectDisclosureRef<'p>>]>,
+    replacement_cards: Arc<[bool]>,
+    completed_play_events: [Option<EventKind>; 6],
     site_relation: u32,
     battlefield_exchange_op: Option<u16>,
     battlefield_departure_event: Option<EventKind>,
@@ -320,14 +327,17 @@ pub struct DuelRules<'p> {
     move_restriction: u128,
     movement: Movement<'p>,
     runes: RuneRules,
+    hidden_template: crate::hidden::HiddenTemplate,
     spells: Spells<'p>,
     deployment: Deployments<'p>,
+    rune_exhaust_sensitive_cards: Arc<[bool]>,
     combat: CombatApplication<'p>,
     battlefield_effects: BattlefieldEffects<'p>,
     damage: damage_rules::DamageRules<'p>,
     hunt: Option<HuntRules>,
     showdown_members: ShowdownMemberRules<'p>,
     triggers: Triggers<'p>,
+    turn_template: crate::turn::TurnFlowTemplate,
 }
 
 impl<'p> DuelRules<'p> {
@@ -374,16 +384,35 @@ impl<'p> DuelRules<'p> {
             CardDefId,
             Vec<causal::CachedStaticSpec<'p>>,
         > = std::collections::BTreeMap::new();
+        let battlefield_type = pack_symbol(pack.body, "card_type", "battlefield");
+        let mut battlefield_might_buckets = vec![Vec::new(); pack.body.cards.len()];
+        let mut disclosure_cards = vec![None; pack.body.cards.len()];
+        let mut replacement_cards = vec![false; pack.body.cards.len()];
         for (index, card) in pack.body.cards.iter().enumerate() {
             let definition = CardDefId(index as u32);
+            if card.play_slot.is_some()
+                && let Ok(Some(play)) = tcg_ir::play_spec::read_play_spec(pack.body, definition)
+            {
+                disclosure_cards[index] = play.object_disclosure;
+            }
+            let is_battlefield =
+                battlefield_type.is_some_and(|kind| crate::has_type(card, kind));
             let start = card.slots.start.to_native();
             for slot in start..start + card.slots.len.to_native() {
                 let entry = &pack.body.bytecode.slots[slot as usize];
+                if matches!(entry.kind, tcg_pack::ArchivedSlotKind::Replacement)
+                    && matches!(entry.status, tcg_pack::ArchivedSlotStatus::Executable)
+                {
+                    replacement_cards[index] = true;
+                }
                 if matches!(entry.kind, tcg_pack::ArchivedSlotKind::StaticAbility)
                     && matches!(entry.status, tcg_pack::ArchivedSlotStatus::Executable)
                     && let Ok(spec) =
                         tcg_ir::static_spec::read_static_spec(pack.body, definition, slot)
                 {
+                    if is_battlefield && spec.layer.name == "add_might" {
+                        battlefield_might_buckets[index].push(spec.clone());
+                    }
                     if spec.layer.name == "traits"
                         && spec.condition.is_none()
                         && spec.trait_grants().is_ok_and(|traits| {
@@ -417,16 +446,123 @@ impl<'p> DuelRules<'p> {
                 }
             }
         }
+        let triggers = Triggers::from_archive(pack.body)?;
+        let mut board_catalog =
+            BoardCatalog::from_archive_with_triggers(pack.body, Some(&triggers))?;
+        let symbols = board_catalog.symbols;
+        let battlefield_might_auras = crate::symbols::CardRuleTable::from_grouped(
+            pack.body.cards.len(),
+            battlefield_might_buckets,
+            |spec| crate::symbols::zone_kind_mask(&spec.active_zones),
+        );
+        let completed_play_events = [
+            "immediate_completed_play",
+            "completed_play_before_observers",
+            "play_card",
+            "completed_play",
+            "completed_play_with_return",
+            "completed_play_after_observers",
+        ]
+        .map(|name| events.get(name).copied());
+        let runes = RuneRules::read(pack, zones)?.configured(pack.body, zones, version);
+        let hidden_template = crate::hidden::HiddenTemplate::from_pack(pack.body, &runes)?;
+        let deployment = Deployments::from_pack(pack.body, zones)?;
+        let spells = Spells::from_pack(pack.body, zones)?;
+        let dynamic_battlefield = dynamic_battlefield::DynamicBattlefield::read(pack.body)?;
+        let gear_activations = GearActivations::read(pack.body)?;
+        let granted_equipment = granted_equipment::GrantedEquipment::read(pack.body)?;
+        let showdown_members = ShowdownMemberRules::from_archive(pack.body, zones)?;
+        let turn_template = crate::turn::TurnFlowTemplate::from_pack(pack.body)?;
+        if let Some(catalog) = Arc::get_mut(&mut board_catalog) {
+            for card in spells.unhandled_payment_source_cards() {
+                catalog.add_card_flag(card, crate::board_view::RULE_UNHANDLED_PAYMENT_SOURCE);
+            }
+            for card in deployment.legend_resources().activation_cards() {
+                catalog.add_card_flag(card, crate::board_view::RULE_LEGEND_RESOURCE);
+            }
+            let (aura_table, aura_mask) = gear_activations.aura_rule_info();
+            if !aura_table.is_empty() {
+                catalog.add_non_public_flag_if_needed(aura_mask, crate::board_view::RULE_GEAR_AURA);
+                for idx in 0..pack.body.cards.len() {
+                    let def = CardDefId(idx as u32);
+                    if aura_table.contains_key(def) {
+                        catalog.add_card_flag(def, crate::board_view::RULE_GEAR_AURA);
+                    }
+                }
+            }
+            if let Some((card, mask)) = showdown_members.witness_rule_info() {
+                catalog.add_card_flag(card, crate::board_view::RULE_WITNESS_MIGHT);
+                catalog.add_non_public_flag_if_needed(mask, crate::board_view::RULE_WITNESS_MIGHT);
+            }
+            if !battlefield_might_auras.is_empty() {
+                catalog.add_non_public_flag_if_needed(
+                    battlefield_might_auras.active_zone_mask(),
+                    crate::board_view::RULE_EXCHANGE_MIGHT,
+                );
+                for idx in 0..pack.body.cards.len() {
+                    let def = CardDefId(idx as u32);
+                    if battlefield_might_auras.contains_key(def) {
+                        catalog.add_card_flag(def, crate::board_view::RULE_EXCHANGE_MIGHT);
+                    }
+                }
+            }
+            let (dyn_cards, dyn_mask) = dynamic_battlefield.aura_cards();
+            let mut has_dyn = false;
+            for card in dyn_cards {
+                has_dyn = true;
+                catalog.add_card_flag(card, crate::board_view::RULE_DYNBF_AURA);
+            }
+            if has_dyn {
+                catalog.add_non_public_flag_if_needed(dyn_mask, crate::board_view::RULE_DYNBF_AURA);
+            }
+            for card in granted_equipment.provider_cards() {
+                catalog.add_card_flag(card, crate::board_view::RULE_GRANTED_EQUIP);
+            }
+            let (own_masks, timing_zone_masks) = gear_activations.own_timing_rule_info();
+            let gear_act_bits = [
+                crate::board_view::RULE_GEAR_ACT_MAIN,
+                crate::board_view::RULE_GEAR_ACT_ACTION,
+                crate::board_view::RULE_GEAR_ACT_REACTION,
+            ];
+            for (bit_idx, &bit) in gear_act_bits.iter().enumerate() {
+                if timing_zone_masks[bit_idx] != 0 {
+                    catalog.add_non_public_flag_if_needed(timing_zone_masks[bit_idx], bit);
+                }
+            }
+            for (idx, &mask) in own_masks.iter().enumerate() {
+                if mask != 0 {
+                    let mut bits = 0u64;
+                    if (mask & (1 << 0)) != 0 {
+                        bits |= gear_act_bits[0];
+                    }
+                    if (mask & (1 << 1)) != 0 {
+                        bits |= gear_act_bits[1];
+                    }
+                    if (mask & (1 << 2)) != 0 {
+                        bits |= gear_act_bits[2];
+                    }
+                    catalog.add_card_flag(CardDefId(idx as u32), bits);
+                }
+            }
+        }
+        let rune_exhaust_sensitive_cards =
+            compute_rune_exhaust_sensitive_cards(pack.body, deployment.legend_resources());
         Ok(Arc::new(Self {
             explicit_deflect: false,
             compat: crate::compat::ReplayCompatEra::CURRENT,
+            symbols,
+            battlefield_might_auras,
             pack_sha256: pack.header.content_sha256,
             zones,
+            event_rune_recycled: events.get("rune_recycled").copied(),
             events,
             event_names,
             static_specs,
             redirects: redirects.into(),
-            board_catalog: BoardCatalog::from_archive(pack.body)?,
+            board_catalog,
+            disclosure_cards: disclosure_cards.into(),
+            replacement_cards: replacement_cards.into(),
+            completed_play_events,
             hunt: pack_symbol(pack.body, "keyword", "Hunt")
                 .map(|_| HuntRules::from_pack(pack.body))
                 .transpose()?,
@@ -444,9 +580,9 @@ impl<'p> DuelRules<'p> {
             )
             .map(u16::try_from)
             .transpose()?,
-            dynamic_battlefield: dynamic_battlefield::DynamicBattlefield::read(pack.body)?,
-            gear_activations: GearActivations::read(pack.body)?,
-            granted_equipment: granted_equipment::GrantedEquipment::read(pack.body)?,
+            dynamic_battlefield,
+            gear_activations,
+            granted_equipment,
             battlefield_departure_event: pack_symbol(
                 pack.body,
                 "event",
@@ -564,16 +700,19 @@ impl<'p> DuelRules<'p> {
                 .and_then(|action| 1u128.checked_shl(action))
                 .unwrap_or_default(),
             movement: Movement::from_archive(pack.body, zones)?,
-            runes: RuneRules::read(pack, zones)?.configured(pack.body, zones, version),
-            spells: Spells::from_pack(pack.body, zones)?,
-            deployment: Deployments::from_pack(pack.body, zones)?,
+            runes,
+            hidden_template,
+            spells,
+            deployment,
+            rune_exhaust_sensitive_cards,
             combat: CombatApplication::from_archive(pack.body, zones)?,
             battlefield_effects: BattlefieldEffects::from_archive_with_payment(
                 pack.body, zones, version,
             )?,
             damage: damage_rules::DamageRules::read(pack.body)?,
-            showdown_members: ShowdownMemberRules::from_archive(pack.body, zones)?,
-            triggers: Triggers::from_archive(pack.body)?,
+            showdown_members,
+            triggers,
+            turn_template,
         }))
     }
 
@@ -650,6 +789,7 @@ pub struct Duel<'p, R> {
     information: crate::information::InformationScopes,
     show_off: show_off::ShowOff,
     optional_move: Option<optional_move::OptionalMove>,
+    rune_exhaust_ballot_safe: bool,
     pending_control: Option<chain_control::PendingControl>,
     pending_move_fee: Option<(Origin, Vec<VmMoveRoute>)>,
     unit_copies: reflection::UnitCopies,
@@ -681,7 +821,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         entry.world = entry
             .world
             .with_zone_redirects(Arc::clone(&rules.redirects));
-        let turn = TurnFlow::from_opening(pack.body, &entry)?;
+        let turn = TurnFlow::from_opening_with_template(&rules.turn_template, &entry)?;
         let mut successful_draws = [0; 2];
         if turn.phase() == TurnPhase::Main {
             successful_draws[usize::from(turn.active().index())] = 1;
@@ -710,7 +850,15 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             controller: None,
         });
         let board = BoardModel::from_catalog(Arc::clone(&rules.board_catalog));
-        let mighty = mighty::Mighty::read(pack.body, &entry.world, &rules.triggers);
+        let mighty = mighty::Mighty::read(&rules.symbols, &entry.world, &rules.triggers);
+        let hidden = HiddenCards::from_template(pack.body, &rules.hidden_template, zones);
+        let rune_exhaust_ballot_safe = !entry.world.entities().any(|(_, state)| {
+            rules
+                .rune_exhaust_sensitive_cards
+                .get(state.definition.0 as usize)
+                .copied()
+                .unwrap_or(false)
+        });
         let mut game = Self {
             pack: pack.body,
             rules,
@@ -719,7 +867,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             turn,
             resources: ResourcePools::default(),
             board,
-            hidden: HiddenCards::from_pack(pack.body, zones)?,
+            hidden,
             runtime_layers: Vec::new(),
             added_legends: Vec::new(),
             layer_sequence: 0,
@@ -772,6 +920,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             information: crate::information::InformationScopes::default(),
             show_off: show_off::ShowOff::default(),
             optional_move: None,
+            rune_exhaust_ballot_safe,
             pending_control: None,
             pending_move_fee: None,
             unit_copies: reflection::UnitCopies::default(),
@@ -795,6 +944,11 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         &self.entry.world
     }
 
+    #[inline]
+    pub(super) fn observer_cache(&self, seat: SeatId) -> Option<&ObservationCache> {
+        self.entry.observers.get(usize::from(seat.index()))
+    }
+
     /// Fork an open priority observation for hidden-information regression tests.
     #[cfg(feature = "privacy-test-support")]
     #[doc(hidden)]
@@ -803,6 +957,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         replacements: &[(tcg_core::EntityId, tcg_core::CardDefId)],
     ) -> Result<Self> {
         let mut fork = self.clone();
+        fork.rune_exhaust_ballot_safe = false;
         for &(entity, definition) in replacements {
             fork.entry.world.set_definition(entity, definition)?;
         }
@@ -885,7 +1040,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
 
     fn rebuild_observers(&mut self, ballot: Option<ProjectionBallot<'_>>) -> Result<()> {
         let world = &self.entry.world;
-        self.information.prune_departures(world);
+        if self.information.has_departures_to_prune() {
+            self.information.prune_departures(world);
+        }
         let visibility = ObserverVisibility {
             show_off: &self.show_off,
             inspection: self.deck_inspection.as_ref(),
@@ -900,11 +1057,13 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 .with_disclosed_facedown(self.show_off_revealed_source()),
             predict: &self.predict,
         };
-        if visibility.overrides_zone_visibility() {
-            ObservationCache::rebuild_all(
+        let override_mask = visibility.override_zone_mask();
+        if override_mask != 0 {
+            ObservationCache::rebuild_all_masked(
                 &mut self.entry.observers,
                 world,
                 ballot,
+                override_mask,
                 |seat, entity, location, zone| visibility.for_entity(seat, entity, location, zone),
             )?;
         } else {
@@ -912,6 +1071,60 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         }
         self.project_attachment_faces();
         Ok(())
+    }
+
+    pub(super) fn rune_exhaust_ballot_is_safe(&self, actor: SeatId) -> bool {
+        if self.rune_exhaust_ballot_safe {
+            return true;
+        }
+        let sensitive = &self.rules.rune_exhaust_sensitive_cards;
+        let world = self.world();
+        let zones = self.zones();
+        let check_zone = |zone: ZoneId| {
+            world.members(zone).unwrap_or_default().iter().any(|&id| {
+                world.entity(id).is_some_and(|state| {
+                    sensitive
+                        .get(state.definition.0 as usize)
+                        .copied()
+                        .unwrap_or(false)
+                })
+            })
+        };
+        for role in [
+            SeatZone::Hand,
+            SeatZone::Champion,
+            SeatZone::Trash,
+            SeatZone::Banish,
+        ] {
+            if zones.owned(actor, role).is_some_and(check_zone) {
+                return false;
+            }
+        }
+        for seat_idx in 0..world.seat_count() {
+            if let Some(seat) = SeatId::new(seat_idx) {
+                for role in [SeatZone::Legend, SeatZone::Base, SeatZone::Runes] {
+                    if zones.owned(seat, role).is_some_and(check_zone) {
+                        return false;
+                    }
+                }
+            }
+        }
+        for field in self.battlefield_control() {
+            if check_zone(field.site) {
+                return false;
+            }
+        }
+        if check_zone(zones.battlefield_cards) {
+            return false;
+        }
+        if self.hidden.has_placements(actor) {
+            for &zone in &zones.concealed {
+                if check_zone(zone) {
+                    return false;
+                }
+            }
+        }
+        true
     }
 
     fn require_no_pending_triggers(&self) -> Result<()> {
@@ -927,4 +1140,99 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             Err(MatchError::PendingTriggers.into())
         }
     }
+}
+
+fn compute_rune_exhaust_sensitive_cards(
+    pack: &ArchivedGamePack,
+    legends: &crate::legend_resources::LegendResources<'_>,
+) -> Arc<[bool]> {
+    let player_resource_tag = tcg_pack::symbol_tag("player_resource");
+    let orientation_tag = tcg_pack::symbol_tag("orientation");
+    let resource_field_tag = tcg_pack::symbol_tag("resource");
+    let mut rune_zone_sym_idx: Option<u32> = None;
+    let mut energy_sym_idx: Option<u32> = None;
+    for (idx, sym) in pack.schema.symbols.iter().enumerate() {
+        let Some(kind) = pack.strings.get(sym.kind.to_native() as usize) else {
+            continue;
+        };
+        let Some(name) = pack.strings.get(sym.name.to_native() as usize) else {
+            continue;
+        };
+        if kind.as_str() == "zone" && name.as_str() == "runes" {
+            rune_zone_sym_idx = Some(idx as u32);
+        } else if kind.as_str() == "resource" && name.as_str() == "energy" {
+            energy_sym_idx = Some(idx as u32);
+        }
+    }
+    let mut sensitive = vec![false; pack.cards.len()];
+    for (index, card) in pack.cards.iter().enumerate() {
+        let def = CardDefId(index as u32);
+        if legends.card_is_rune_exhaust_sensitive(def) {
+            sensitive[index] = true;
+            continue;
+        }
+        let start = card.slots.start.to_native();
+        let end = start + card.slots.len.to_native();
+        for slot in start..end {
+            let entry = &pack.bytecode.slots[slot as usize];
+            if !matches!(entry.status, tcg_pack::ArchivedSlotStatus::Executable) {
+                continue;
+            }
+            let Ok(program) = tcg_ir::RuleProgram::new(pack, slot) else {
+                continue;
+            };
+            if program.has_node_tag(player_resource_tag) {
+                let node_start = entry.nodes.start.to_native() as usize;
+                let node_len = entry.nodes.len.to_native() as usize;
+                let reads_energy = (0..node_len).any(|local_idx| {
+                    let Some(node) = pack.expressions.nodes.get(node_start + local_idx) else {
+                        return false;
+                    };
+                    if node.tag.to_native() != player_resource_tag {
+                        return false;
+                    }
+                    let Ok(fields) = program.node_fields(local_idx as u32) else {
+                        return true;
+                    };
+                    fields.iter().any(|cell| {
+                        cell.key.to_native() == resource_field_tag
+                            && match cell.value {
+                                tcg_pack::ArchivedCellValue::Symbol(sym_idx) => {
+                                    energy_sym_idx.is_none_or(|e| sym_idx.to_native() == e)
+                                }
+                                _ => true,
+                            }
+                    })
+                });
+                if reads_energy {
+                    sensitive[index] = true;
+                    break;
+                }
+            }
+            if program.has_node_tag(orientation_tag)
+                && let Some(rune_sym) = rune_zone_sym_idx
+            {
+                let op_start = entry.operands.start.to_native() as usize;
+                let op_end = op_start + entry.operands.len.to_native() as usize;
+                if pack
+                    .expressions
+                    .operands
+                    .get(op_start..op_end)
+                    .is_some_and(|ops| {
+                        ops.iter().any(|cell| {
+                            matches!(
+                                cell.value,
+                                tcg_pack::ArchivedCellValue::Symbol(idx)
+                                    if idx.to_native() == rune_sym
+                            )
+                        })
+                    })
+                {
+                    sensitive[index] = true;
+                    break;
+                }
+            }
+        }
+    }
+    sensitive.into()
 }

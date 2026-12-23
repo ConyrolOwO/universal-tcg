@@ -713,9 +713,47 @@ fn card_index<'a>(
 }
 
 fn create_zones(world: &mut WorldState, pack: &ArchivedGamePack) -> Result<Zones, OpeningError> {
+    let mut zone_ids: [Option<u8>; 15] = [None; 15];
+    let zone_slot = |name: &str| -> Option<usize> {
+        match name {
+            "battlefield" => Some(0),
+            "battlefields" => Some(1),
+            "concealed" => Some(2),
+            "deck" => Some(3),
+            "hand" => Some(4),
+            "base" => Some(5),
+            "trash" => Some(6),
+            "banish" => Some(7),
+            "legend" => Some(8),
+            "chosen_champion" => Some(9),
+            "runes" => Some(10),
+            "rune_deck" => Some(11),
+            "sideboard" => Some(12),
+            "battlefield_reserve" => Some(13),
+            "extra_legends" => Some(14),
+            _ => None,
+        }
+    };
+    for symbol in pack.schema.symbols.iter() {
+        let Some(kind) = pack.strings.get(symbol.kind.to_native() as usize) else {
+            continue;
+        };
+        if kind.as_str() != "zone" {
+            continue;
+        }
+        let Some(name) = pack.strings.get(symbol.name.to_native() as usize) else {
+            continue;
+        };
+        if let Some(slot) = zone_slot(name.as_str())
+            && zone_ids[slot].is_none()
+        {
+            zone_ids[slot] = u8::try_from(symbol.id.to_native()).ok();
+        }
+    }
     let mut add = |name, owner, visible_to| {
-        let kind = pack_symbol(pack, "zone", name)
-            .and_then(|id| u8::try_from(id).ok())
+        let kind = zone_slot(name)
+            .and_then(|slot| zone_ids[slot])
+            .or_else(|| pack_symbol(pack, "zone", name).and_then(|id| u8::try_from(id).ok()))
             .ok_or(OpeningError::InvalidPack(name))?;
         Ok::<_, OpeningError>(world.add_zone(ZoneSpec {
             kind,

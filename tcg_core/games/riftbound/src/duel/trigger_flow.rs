@@ -10,7 +10,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         additional_instances: impl Fn(u32, &LkiSnapshot) -> u16,
     ) -> Result<usize> {
         let pending_start = self.pending_triggers.len();
-        let captures = self.rules.triggers.capture(
+        let captures = self.rules.triggers.capture_board(
             &self.entry.world,
             &self.view(),
             event,
@@ -36,7 +36,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 .history_mut()
                 .record_unit_death(before.controller(), self.facts.beginning_player)?;
         }
-        let mut captures = self.rules.triggers.capture_death(
+        let mut captures = self.rules.triggers.capture_death_board(
             &self.entry.world,
             &self
                 .view()

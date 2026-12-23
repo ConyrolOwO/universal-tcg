@@ -451,10 +451,12 @@ const LKI_LAST: u8 = 1 << 3;
 
 struct EventObservers {
     flags: u8,
+    active_zone_mask: u128,
     cards: Box<[u8]>,
 }
 
 impl EventObservers {
+    #[inline]
     fn card_flags(&self, card: CardDefId) -> u8 {
         self.cards.get(card.0 as usize).copied().unwrap_or_default()
     }
@@ -467,15 +469,23 @@ pub struct Triggers<'p> {
     death_events: [Option<EventKind>; 2],
     deathknell: Option<u32>,
     additional_deathknell: Option<u32>,
-    deathknell_rules: Arc<BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>>,
-    conquer_rules: Arc<BTreeMap<CardDefId, Vec<StaticSpecRef<'p>>>>,
-    observers: Arc<BTreeMap<EventKind, EventObservers>>,
+    buff_counter: Option<u32>,
+    mirrored_scoring: Option<u32>,
+    additional_conquer: Option<u32>,
+    local_damage_bonus: Option<u32>,
+    deflect_keyword: Option<u32>,
+    battlefields_zone: Option<u32>,
+    site_relation: Option<u32>,
+    deathknell_rules: Arc<crate::symbols::CardRuleTable<StaticSpecRef<'p>>>,
+    conquer_rules: Arc<crate::symbols::CardRuleTable<StaticSpecRef<'p>>>,
+    observers: Arc<[Option<EventObservers>]>,
 }
 
 impl<'p> Triggers<'p> {
     pub fn from_archive(pack: &'p ArchivedGamePack) -> Result<Self, TriggerError> {
-        let mut deathknell_rules = BTreeMap::<_, Vec<_>>::new();
-        let mut conquer_rules = BTreeMap::<_, Vec<_>>::new();
+        let card_count = pack.cards.len();
+        let mut deathknell_buckets = vec![Vec::new(); card_count];
+        let mut conquer_buckets = vec![Vec::new(); card_count];
         let cards = pack
             .cards
             .iter()
@@ -498,9 +508,9 @@ impl<'p> Triggers<'p> {
                         let card = CardDefId(index as u32);
                         let static_rule = read_static_spec(pack, card, index_slot)?;
                         if static_rule.layer.name == "deathknell_policy" {
-                            deathknell_rules.entry(card).or_default().push(static_rule);
+                            deathknell_buckets[index].push(static_rule);
                         } else if static_rule.layer.name == "conquer_policy" {
-                            conquer_rules.entry(card).or_default().push(static_rule);
+                            conquer_buckets[index].push(static_rule);
                         }
                     }
                     if !matches!(slot.kind, ArchivedSlotKind::Effect)
@@ -522,12 +532,14 @@ impl<'p> Triggers<'p> {
                 Ok::<_, TriggerError>(triggers)
             })
             .collect::<Result<Arc<[_]>, _>>()?;
-        let mut observers = BTreeMap::new();
+        let mut max_event = 0usize;
+        let mut observers_map = BTreeMap::new();
         for (card, specs) in cards.iter().enumerate() {
             for spec in specs {
                 let Ok(event) = u16::try_from(spec.event.event.id) else {
                     continue;
                 };
+                max_event = max_event.max(usize::from(event) + 1);
                 let flag = match (
                     spec.capture.uses_last_known(),
                     spec.event.require_last_timing,
@@ -537,31 +549,88 @@ impl<'p> Triggers<'p> {
                     (true, false) => LKI,
                     (true, true) => LKI_LAST,
                 };
-                let entry = observers
+                let entry = observers_map
                     .entry(EventKind(event))
                     .or_insert_with(|| EventObservers {
                         flags: 0,
+                        active_zone_mask: 0,
                         cards: vec![0; cards.len()].into_boxed_slice(),
                     });
                 entry.flags |= flag;
+                if !spec.capture.uses_last_known() {
+                    entry.active_zone_mask |= crate::symbols::zone_kind_mask(&spec.active_zones);
+                }
                 entry.cards[card] |= flag;
             }
+        }
+        let mut observers = Vec::with_capacity(max_event);
+        observers.resize_with(max_event, || None);
+        for (event, entry) in observers_map {
+            observers[usize::from(event.0)] = Some(entry);
         }
         let death_events = ["unit_dies", "gear_dies"].map(|name| {
             crate::pack_symbol(pack, "event", name)
                 .and_then(|id| u16::try_from(id).ok())
                 .map(EventKind)
         });
+        let deathknell_rules = crate::symbols::CardRuleTable::from_grouped(
+            card_count,
+            deathknell_buckets,
+            |spec| crate::symbols::zone_kind_mask(&spec.active_zones),
+        );
+        let conquer_rules = crate::symbols::CardRuleTable::from_grouped(
+            card_count,
+            conquer_buckets,
+            |spec| crate::symbols::zone_kind_mask(&spec.active_zones),
+        );
         Ok(Self {
             pack,
             cards,
             death_events,
             deathknell: crate::pack_symbol(pack, "keyword", "Deathknell"),
             additional_deathknell: crate::pack_symbol(pack, "trait", "additional_deathknell"),
+            buff_counter: crate::pack_symbol(pack, "counter", "buff"),
+            mirrored_scoring: crate::pack_symbol(pack, "trait", "mirrored_scoring"),
+            additional_conquer: crate::pack_symbol(pack, "trait", "additional_conquer"),
+            local_damage_bonus: crate::pack_symbol(pack, "counter", "local_damage_bonus"),
+            deflect_keyword: crate::pack_symbol(pack, "keyword", "Deflect"),
+            battlefields_zone: crate::pack_symbol(pack, "zone", "battlefields"),
+            site_relation: crate::pack_symbol(pack, "relation", "site"),
             deathknell_rules: Arc::new(deathknell_rules),
             conquer_rules: Arc::new(conquer_rules),
-            observers: Arc::new(observers),
+            observers: observers.into(),
         })
+    }
+
+    #[inline]
+    fn event_observers(&self, event: EventKind) -> Option<&EventObservers> {
+        self.observers.get(usize::from(event.0))?.as_ref()
+    }
+
+    pub(crate) fn card_current_event_masks(&self, public_zone_mask: u128) -> (Vec<u128>, u128) {
+        let mut card_masks = vec![0u128; self.cards.len()];
+        let mut non_public_events = 0u128;
+        for (ev_idx, slot) in self.observers.iter().enumerate() {
+            let Some(obs) = slot else {
+                continue;
+            };
+            if (obs.flags & (CURRENT | CURRENT_LAST)) == 0 {
+                continue;
+            }
+            if ev_idx >= 128 {
+                continue;
+            }
+            let bit = 1u128 << ev_idx;
+            if (obs.active_zone_mask & !public_zone_mask) != 0 {
+                non_public_events |= bit;
+            }
+            for (card_idx, &flags) in obs.cards.iter().enumerate() {
+                if (flags & (CURRENT | CURRENT_LAST)) != 0 {
+                    card_masks[card_idx] |= bit;
+                }
+            }
+        }
+        (card_masks, non_public_events)
     }
 
     /// A local split uses one shared damage budget. Its target count is
@@ -571,7 +640,7 @@ impl<'p> Triggers<'p> {
         if !program.contains_allocate_budget() {
             return None;
         }
-        let bonus = crate::pack_symbol(self.pack, "counter", "local_damage_bonus")?;
+        let bonus = self.local_damage_bonus?;
         program
             .references_counter_symbol(self.pack, bonus)
             .then_some(bonus)
@@ -604,8 +673,7 @@ impl<'p> Triggers<'p> {
     }
 
     pub(crate) fn card_observes(&self, card: CardDefId, event: EventKind) -> bool {
-        self.observers
-            .get(&event)
+        self.event_observers(event)
             .is_some_and(|observers| observers.card_flags(card) != 0)
     }
 
@@ -644,29 +712,91 @@ impl<'p> Triggers<'p> {
             subject_traits: None,
             subject_buff: None,
         };
-        self.capture_in_view(world, &view, event, active, extra, observes)
+        self.capture_in_view_opts(world, &view, event, active, extra, observes, None, true, u128::MAX)
     }
 
-    pub(crate) fn capture_death(
+    pub(crate) fn capture_board(
         &self,
         world: &WorldState,
-        host: &impl ExprHost,
+        host: &crate::board_view::BoardView<'_, '_>,
+        event: &Event<Committed<'_>>,
+        active: SeatId,
+        extra: impl Fn(u32, &LkiSnapshot) -> u16,
+    ) -> Result<Vec<CapturedTrigger>, TriggerError> {
+        self.capture_board_filtered(world, host, event, active, extra, |_| true)
+    }
+
+    pub(crate) fn capture_board_filtered(
+        &self,
+        world: &WorldState,
+        host: &crate::board_view::BoardView<'_, '_>,
+        event: &Event<Committed<'_>>,
+        active: SeatId,
+        extra: impl Fn(u32, &LkiSnapshot) -> u16,
+        observes: impl Fn(EntityRef) -> bool,
+    ) -> Result<Vec<CapturedTrigger>, TriggerError> {
+        let view = SnapshotView {
+            host,
+            data: &[],
+            subject_traits: None,
+            subject_buff: None,
+        };
+        self.capture_in_view_opts(
+            world,
+            &view,
+            event,
+            active,
+            extra,
+            observes,
+            None,
+            host.has_copy_layer(),
+            host.present_trigger_events(),
+        )
+    }
+
+    pub(crate) fn capture_board_donor(
+        &self,
+        world: &WorldState,
+        host: &crate::board_view::BoardView<'_, '_>,
+        event: &Event<Committed<'_>>,
+        active: SeatId,
+        extra: impl Fn(u32, &LkiSnapshot) -> u16,
+        donor: EntityRef,
+    ) -> Result<Vec<CapturedTrigger>, TriggerError> {
+        let view = SnapshotView {
+            host,
+            data: &[],
+            subject_traits: None,
+            subject_buff: None,
+        };
+        self.capture_in_view_opts(
+            world,
+            &view,
+            event,
+            active,
+            extra,
+            |e| e == donor,
+            Some(donor),
+            host.has_copy_layer(),
+            host.present_trigger_events(),
+        )
+    }
+
+    pub(crate) fn capture_death_board(
+        &self,
+        world: &WorldState,
+        host: &crate::board_view::BoardView<'_, '_>,
         event: &Event<Committed<'_>>,
         before: UnitBeforeCombatEvent,
         active: SeatId,
     ) -> Result<Vec<CapturedTrigger>, TriggerError> {
-        let view = SnapshotView::for_event(
-            host,
-            event,
-            Some(before),
-            crate::pack_symbol(self.pack, "counter", "buff"),
-        );
+        let view = SnapshotView::for_event(host, event, Some(before), self.buff_counter);
         let additional = if self.death_events.contains(&Some(event.kind)) {
-            self.additional_deathknells(&view, before.lki.entity)?
+            self.additional_deathknells(world, &view, before.lki.entity)?
         } else {
             0
         };
-        self.capture_in_view(
+        self.capture_in_view_opts(
             world,
             &view,
             event,
@@ -679,6 +809,9 @@ impl<'p> Triggers<'p> {
                 }
             },
             |_| true,
+            None,
+            host.has_copy_layer(),
+            host.present_trigger_events(),
         )
     }
 
@@ -687,13 +820,16 @@ impl<'p> Triggers<'p> {
         view: &crate::board_view::BoardView<'_, '_>,
         object: EntityRef,
     ) -> Result<bool, TriggerError> {
-        let Some(grant) = crate::pack_symbol(self.pack, "trait", "mirrored_scoring") else {
+        let Some(grant) = self.mirrored_scoring else {
             return Ok(false);
         };
+        if self.conquer_rules.is_empty() {
+            return Ok(false);
+        }
         for gear in view.attachments_for(object) {
             let Some(rules) = view
                 .card_definition(gear)
-                .and_then(|card| self.conquer_rules.get(&card))
+                .and_then(|card| self.conquer_rules.get(card))
             else {
                 continue;
             };
@@ -717,9 +853,12 @@ impl<'p> Triggers<'p> {
         site: ZoneId,
         actor: SeatId,
     ) -> Result<usize, TriggerError> {
-        let Some(grant) = crate::pack_symbol(self.pack, "trait", "additional_conquer") else {
+        let Some(grant) = self.additional_conquer else {
             return Ok(0);
         };
+        if self.conquer_rules.is_empty() {
+            return Ok(0);
+        }
         let mut copies = 0;
         for source in view.zone_members(site).unwrap_or_default() {
             if view.controller(source) != Some(actor) {
@@ -727,7 +866,7 @@ impl<'p> Triggers<'p> {
             }
             let Some(rules) = view
                 .card_definition(source)
-                .and_then(|id| self.conquer_rules.get(&id))
+                .and_then(|id| self.conquer_rules.get(id))
             else {
                 continue;
             };
@@ -747,6 +886,7 @@ impl<'p> Triggers<'p> {
 
     fn additional_deathknells(
         &self,
+        world: &WorldState,
         view: &SnapshotView<'_, impl ExprHost>,
         casualty: EntityRef,
     ) -> Result<u16, TriggerError> {
@@ -756,13 +896,14 @@ impl<'p> Triggers<'p> {
         if self.deathknell_rules.is_empty() {
             return Ok(0);
         }
+        let mask = self.deathknell_rules.active_zone_mask();
         let mut instances = 0u16;
-        for source in view.entities() {
+        let mut check_source = |source: EntityRef| -> Result<(), TriggerError> {
             let Some(rules) = view
                 .card_definition(source)
-                .and_then(|card| self.deathknell_rules.get(&card))
+                .and_then(|card| self.deathknell_rules.get(card))
             else {
-                continue;
+                return Ok(());
             };
             for rule in rules {
                 let modifiers = rule
@@ -774,11 +915,41 @@ impl<'p> Triggers<'p> {
                     }
                 }
             }
+            Ok(())
+        };
+        for zone in (0..world.zone_count()).map(ZoneId) {
+            let Some(z) = world.zone(zone) else {
+                continue;
+            };
+            let kind = u32::from(z.kind);
+            if mask != u128::MAX && (kind >= 128 || (mask & (1u128 << kind)) == 0) {
+                continue;
+            }
+            for &id in world.members(zone).unwrap_or_default() {
+                let Some(source) = world.bind_entity(id) else {
+                    continue;
+                };
+                if view.covered(source) {
+                    continue;
+                }
+                check_source(source)?;
+            }
+        }
+        for snapshot in view.data {
+            let Some(z) = world.zone(snapshot.location.zone) else {
+                continue;
+            };
+            let kind = u32::from(z.kind);
+            if mask != u128::MAX && (kind >= 128 || (mask & (1u128 << kind)) == 0) {
+                continue;
+            }
+            check_source(snapshot.entity)?;
         }
         Ok(instances)
     }
 
-    fn capture_in_view(
+    #[allow(clippy::too_many_arguments)]
+    fn capture_in_view_opts(
         &self,
         world: &WorldState,
         view: &SnapshotView<'_, impl ExprHost>,
@@ -786,43 +957,160 @@ impl<'p> Triggers<'p> {
         active: SeatId,
         extra: impl Fn(u32, &LkiSnapshot) -> u16,
         observes: impl Fn(EntityRef) -> bool,
+        only_donor: Option<EntityRef>,
+        has_copy_layer: bool,
+        present_events: u128,
     ) -> Result<Vec<CapturedTrigger>, TriggerError> {
-        let Some(event_observers) = self.observers.get(&event.kind) else {
+        let Some(event_observers) = self.event_observers(event.kind) else {
             return Ok(Vec::new());
         };
         let (current_mask, lki_mask) = match event.timing {
             TimingFlag::Last => (CURRENT | CURRENT_LAST, LKI | LKI_LAST),
             TimingFlag::NotLast => (CURRENT, LKI),
         };
+        let has_present_current =
+            event.kind.0 >= 128 || (present_events & (1u128 << event.kind.0)) != 0;
+        if !has_present_current && event.lki.is_empty() {
+            return Ok(Vec::new());
+        }
         let host = view.host;
         let mut collected = Vec::new();
         let interested = event_observers.flags & current_mask != 0;
-        let mut donors = if interested {
-            host.entities()
-        } else {
-            Vec::new()
-        };
+        let mut stack_donors = [(
+            EntityRef {
+                entity: tcg_core::EntityId(0),
+                incarnation: tcg_core::Incarnation(0),
+            },
+            CardDefId(0),
+        ); 8];
+        let mut stack_len = 0usize;
+        let mut heap_donors: Option<Vec<(EntityRef, CardDefId)>> = None;
+        fn push_donor(
+            stack_donors: &mut [(EntityRef, CardDefId); 8],
+            stack_len: &mut usize,
+            heap_donors: &mut Option<Vec<(EntityRef, CardDefId)>>,
+            pair: (EntityRef, CardDefId),
+        ) {
+            if let Some(vec) = heap_donors {
+                vec.push(pair);
+            } else if *stack_len < stack_donors.len() {
+                stack_donors[*stack_len] = pair;
+                *stack_len += 1;
+            } else {
+                let mut vec = Vec::with_capacity(16);
+                vec.extend_from_slice(stack_donors);
+                vec.push(pair);
+                *heap_donors = Some(vec);
+            }
+        }
+        if interested && has_present_current && event_observers.active_zone_mask != 0 {
+            let mask = event_observers.active_zone_mask;
+            if let Some(donor) = only_donor {
+                if let Some(state) = world.resolve_entity(donor)
+                    && let Some(loc) = world.locate(donor.entity)
+                    && let Some(z) = world.zone(loc.zone)
+                {
+                    let kind = u32::from(z.kind);
+                    if (mask == u128::MAX || (kind < 128 && (mask & (1u128 << kind)) != 0))
+                        && let Some(card) = if has_copy_layer {
+                            host.card_definition(donor)
+                        } else {
+                            Some(state.definition)
+                        }
+                        && event_observers.card_flags(card) & current_mask != 0
+                        && observes(donor)
+                    {
+                        push_donor(
+                            &mut stack_donors,
+                            &mut stack_len,
+                            &mut heap_donors,
+                            (donor, card),
+                        );
+                    }
+                }
+            } else {
+                for zone in (0..world.zone_count()).map(ZoneId) {
+                    let Some(z) = world.zone(zone) else {
+                        continue;
+                    };
+                    let kind = u32::from(z.kind);
+                    if mask != u128::MAX && (kind >= 128 || (mask & (1u128 << kind)) == 0) {
+                        continue;
+                    }
+                    for &id in world.members(zone).unwrap_or_default() {
+                        if !has_copy_layer {
+                            let Some(state) = world.entity(id) else {
+                                continue;
+                            };
+                            if event_observers.card_flags(state.definition) & current_mask == 0 {
+                                continue;
+                            }
+                            let donor = EntityRef {
+                                entity: id,
+                                incarnation: state.incarnation,
+                            };
+                            if observes(donor) {
+                                push_donor(
+                                    &mut stack_donors,
+                                    &mut stack_len,
+                                    &mut heap_donors,
+                                    (donor, state.definition),
+                                );
+                            }
+                        } else {
+                            let Some(donor) = world.bind_entity(id) else {
+                                continue;
+                            };
+                            if !observes(donor) {
+                                continue;
+                            }
+                            let Some(card) = host.card_definition(donor) else {
+                                continue;
+                            };
+                            if event_observers.card_flags(card) & current_mask != 0 {
+                                push_donor(
+                                    &mut stack_donors,
+                                    &mut stack_len,
+                                    &mut heap_donors,
+                                    (donor, card),
+                                );
+                            }
+                        }
+                    }
+                }
+                match &mut heap_donors {
+                    Some(vec) => vec.sort_unstable_by_key(|(donor, _)| donor.entity.0),
+                    None if stack_len > 1 => {
+                        stack_donors[..stack_len].sort_unstable_by_key(|(donor, _)| donor.entity.0);
+                    }
+                    None => {}
+                }
+            }
+        }
         // A simultaneous departure can remove a grant's donor as well as
         // its recipient. Only the granted death ability reads both snapshots.
         if interested && self.death_events[0] == Some(event.kind) {
-            donors.extend(
-                event
-                    .lki
-                    .iter()
-                    .map(|prior| prior.entity)
-                    .filter(|&id| !host.is_live(id)),
-            );
-        }
-        for donor in donors.into_iter().filter(|&donor| observes(donor)) {
-            let Some(card) = host
-                .card_definition(donor)
-                .or_else(|| view.get(donor).map(|prior| prior.card_definition()))
-            else {
-                continue;
-            };
-            if event_observers.card_flags(card) & current_mask == 0 {
-                continue;
+            for prior in &event.lki {
+                let donor = prior.entity;
+                if host.is_live(donor) || !observes(donor) {
+                    continue;
+                }
+                let card = prior.card_definition();
+                if event_observers.card_flags(card) & current_mask != 0 {
+                    push_donor(
+                        &mut stack_donors,
+                        &mut stack_len,
+                        &mut heap_donors,
+                        (donor, card),
+                    );
+                }
             }
+        }
+        let live_donors: &[(EntityRef, CardDefId)] = match &heap_donors {
+            Some(vec) => vec.as_slice(),
+            None => &stack_donors[..stack_len],
+        };
+        for &(donor, card) in live_donors {
             for spec in self
                 .specs(card)
                 .iter()
@@ -1367,12 +1655,12 @@ impl<'p> Triggers<'p> {
             return false;
         };
         let current_site = host.is_live(field.anchor)
-            && crate::pack_symbol(self.pack, "zone", "battlefields").is_some_and(|kind| {
+            && self.battlefields_zone.is_some_and(|kind| {
                 host.entity_zone(field.anchor)
                     .and_then(|zone| host.zone_kind(zone))
                     == Some(kind)
             })
-            && crate::pack_symbol(self.pack, "relation", "site").is_some_and(|relation| {
+            && self.site_relation.is_some_and(|relation| {
                 host.associated_zone(relation, field.anchor) == Some(field.zone)
             });
         if !current_site || host.zone_kind(field.zone) != Some(declaration.zone_kind.id) {

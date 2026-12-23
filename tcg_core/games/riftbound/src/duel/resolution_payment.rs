@@ -111,7 +111,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 energy: 0,
                 power: PowerRequirement::OneOf {
                     amount,
-                    domains: RuneDomain::ALL.to_vec(),
+                    domains: crate::resources::DomainList::ALL,
                 },
             },
         )

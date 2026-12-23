@@ -780,7 +780,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let request = TokenChoiceRequest::battlefield_gear(origin.actor, definition, count);
         let (kind, _) = template(self.pack, request.0)
             .map_err(|error| VmError::HostFailure(error.to_string()))?;
-        let deploy = pack_symbol(self.pack, "keyword", "Deploy").ok_or(VmError::InvalidChoice)?;
+        let deploy = self.rules.symbols.kw_deploy.ok_or(VmError::InvalidChoice)?;
         let is_deploy = self.pack.cards[definition.0 as usize]
             .keyword_mask
             .get((deploy / 64) as usize)
@@ -809,7 +809,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         if token.kind != DeploymentKind::Unit || token.destination.is_some() {
             return Vec::new();
         }
-        let Some(unit) = pack_symbol(self.pack, "card_type", "unit") else {
+        let Some(unit) = self.rules.symbols.card_type_unit else {
             return Vec::new();
         };
         let view = self.view();
@@ -1128,7 +1128,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         {
             if player != origin.actor
                 || !ready
-                || pack_symbol(self.pack, "zone", "battlefield") != Some(zone_kind)
+                || self.rules.symbols.zone_battlefield != Some(zone_kind)
             {
                 return Err(VmError::InvalidChoice.into());
             }

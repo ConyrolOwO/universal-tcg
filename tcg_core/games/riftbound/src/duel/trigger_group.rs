@@ -70,7 +70,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             chooser,
         };
         let view = self.view();
-        let deflect = pack_symbol(self.pack, "keyword", "Deflect");
+        let deflect = self.rules.symbols.kw_deflect;
         let funds = DeflectFunds {
             runes: &self.rules.runes,
             pools: &self.resources,
@@ -102,7 +102,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     ) -> Result<TriggerTargetSubmission> {
         if ballot.is_per_location() {
             let view = self.view();
-            let deflect = pack_symbol(self.pack, "keyword", "Deflect");
+            let deflect = self.rules.symbols.kw_deflect;
             let funds = DeflectFunds {
                 runes: &self.rules.runes,
                 pools: &self.resources,
@@ -192,7 +192,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let prepared = self.rules.triggers.prepare(capture, &view, announcement)?;
         self.turn.priority().check_trigger_placement(actor)?;
         if amount > 0 {
-            let deflect = pack_symbol(self.pack, "keyword", "Deflect");
+            let deflect = self.rules.symbols.kw_deflect;
             let funds = DeflectFunds {
                 runes: &self.rules.runes,
                 pools: &self.resources,

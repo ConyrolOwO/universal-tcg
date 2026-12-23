@@ -526,12 +526,14 @@ impl<'p, R: RngSource + Clone> RiftboundSession<'p, R> {
                 }
             }
             match window {
-                Window::BetweenTurns => self.advance_turn()?,
+                Window::BetweenTurns => {
+                    self.advance_turn()?;
+                }
                 Window::Main(_)
                 | Window::ShowdownFocus(_)
                 | Window::ShowdownPriority(_)
                 | Window::SpellPriority(_) => {
-                    let native = self.duel.open_priority(standard_route, &[])?;
+                    let native = self.duel.open_priority_standard()?;
                     if let Some(progress) = self.publish_native(native)? {
                         return Ok(progress);
                     }
@@ -582,7 +584,7 @@ impl<'p, R: RngSource + Clone> RiftboundSession<'p, R> {
                         result => result?,
                     };
                     if next == window {
-                        let native = self.duel.open_priority(standard_route, &[])?;
+                        let native = self.duel.open_priority_standard()?;
                         if let Some(progress) = self.publish_native(native)? {
                             return Ok(progress);
                         }
@@ -604,7 +606,7 @@ impl<'p, R: RngSource + Clone> RiftboundSession<'p, R> {
                 }
                 Window::FinishShowdown => {
                     if self.duel.board_resolution.has_pending() {
-                        let native = self.duel.open_priority(standard_route, &[])?;
+                        let native = self.duel.open_priority_standard()?;
                         return self
                             .publish_native(native)?
                             .ok_or_else(|| MatchError::Window(window).into());
@@ -774,7 +776,7 @@ impl<'p, R: RngSource + Clone> RiftboundSession<'p, R> {
             self.duel.finish_trigger_placement()?;
             return Ok(None);
         }
-        let native = self.duel.open_priority(standard_route, &[])?;
+        let native = self.duel.open_priority_standard()?;
         if let Some(choice) = self.publish_native(native)? {
             return Ok(Some(choice));
         }
@@ -901,12 +903,12 @@ impl<'p, R: RngSource + Clone> RiftboundSession<'p, R> {
     }
 
     fn advance_effect(&mut self) -> Result<Option<SessionProgress>> {
-        let native = self.duel.open_priority(standard_route, &[])?;
+        let native = self.duel.open_priority_standard()?;
         if let Some(progress) = self.publish_native(native)? {
             return Ok(Some(progress));
         }
         if let ChainProgress::Effect(Progress::NeedChoice(ballot)) = self.duel.advance_effect(96)? {
-            let native = self.duel.open_priority(standard_route, &[])?;
+            let native = self.duel.open_priority_standard()?;
             if let Some(progress) = self.publish_native(native)? {
                 return Ok(Some(progress));
             }

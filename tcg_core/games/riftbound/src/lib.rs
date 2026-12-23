@@ -27,6 +27,7 @@ pub mod scoring;
 pub mod setup;
 pub mod showdown_members;
 pub mod spells;
+pub(crate) mod symbols;
 pub mod triggers;
 pub mod turn;
 

@@ -159,7 +159,7 @@ impl<'p> Spells<'p> {
                 power: PowerRequirement::OneOf {
                     amount: u32::try_from(eval.int(amount.index).map_err(VmError::from)?)
                         .map_err(|_| unsupported())?,
-                    domains: RuneDomain::ALL.to_vec(),
+                    domains: crate::resources::DomainList::ALL,
                 },
             }
         } else {

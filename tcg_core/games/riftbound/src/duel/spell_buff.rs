@@ -107,6 +107,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         Ok(PrioritySubmission::SpellBuff(request))
     }
 
+    pub(super) fn has_target_discount_ballot(&self) -> bool {
+        self.spell_buff_ballot()
+            .is_some_and(|ballot| ballot.discount.is_some())
+    }
+
     pub(super) fn target_discount_reply(
         &mut self,
         actor: SeatId,

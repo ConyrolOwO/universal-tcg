@@ -1,10 +1,6 @@
 //! Observe live Might thresholds and non-zero reductions from continuous abilities.
 
-use std::collections::BTreeMap;
-
 use super::*;
-
-const THRESHOLDS: [(i32, &str); 2] = [(5, "might_threshold_up"), (10, "might_ten_threshold_up")];
 
 #[derive(Clone)]
 pub(super) struct Mighty {
@@ -12,28 +8,32 @@ pub(super) struct Mighty {
     unit: u32,
     might: u32,
     combat_might: u32,
-    previous: BTreeMap<EntityRef, i32>,
+    previous: Vec<(EntityRef, i32)>,
     reduction: Option<EventKind>,
-    penalties: BTreeMap<(EntityRef, EntityRef), i32>,
+    penalties: Vec<((EntityRef, EntityRef), i32)>,
 }
 
 impl Mighty {
     pub(super) fn read(
-        pack: &ArchivedGamePack,
+        symbols: &crate::symbols::ResolvedSymbols,
         world: &WorldState,
         triggers: &Triggers<'_>,
     ) -> Option<Self> {
-        let thresholds = THRESHOLDS
-            .into_iter()
-            .filter_map(|(value, name)| {
-                let event = EventKind(u16::try_from(pack_symbol(pack, "event", name)?).ok()?);
-                world
-                    .entities()
-                    .any(|(_, object)| triggers.has_event(object.definition, event))
-                    .then_some((value, event))
-            })
-            .collect::<Vec<_>>();
-        let reduction = pack_symbol(pack, "event", "might_reduced")
+        let thresholds = [
+            (5, symbols.ev_might_threshold_up),
+            (10, symbols.ev_might_ten_threshold_up),
+        ]
+        .into_iter()
+        .filter_map(|(value, sym)| {
+            let event = EventKind(u16::try_from(sym?).ok()?);
+            world
+                .entities()
+                .any(|(_, object)| triggers.has_event(object.definition, event))
+                .then_some((value, event))
+        })
+        .collect::<Vec<_>>();
+        let reduction = symbols
+            .ev_might_reduced
             .and_then(|id| u16::try_from(id).ok())
             .map(EventKind)
             .filter(|&event| {
@@ -46,12 +46,12 @@ impl Mighty {
         }
         Some(Self {
             thresholds,
-            unit: pack_symbol(pack, "card_type", "unit")?,
-            might: pack_symbol(pack, "stat", "might")?,
-            combat_might: pack_symbol(pack, "stat", "combat_might")?,
-            previous: BTreeMap::new(),
+            unit: symbols.card_type_unit?,
+            might: symbols.stat_might?,
+            combat_might: symbols.stat_combat_might?,
+            previous: Vec::new(),
             reduction,
-            penalties: BTreeMap::new(),
+            penalties: Vec::new(),
         })
     }
 }
@@ -61,15 +61,46 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let Some(tracker) = &self.mighty else {
             return Ok(0);
         };
+        let in_combat = self.showdown_ledger.is_some();
+        let has_copy_or_stat = self.board.has_copy_or_stat_layers();
+        let board_flags = self.board.rule_flags(self.world(), &self.facts);
+        if !in_combat
+            && !has_copy_or_stat
+            && tracker.previous.is_empty()
+            && tracker.penalties.is_empty()
+            && !self.facts.has_combat_might_bonuses()
+            && (board_flags
+                & (crate::board_view::RULE_SELF_STATS
+                    | crate::board_view::RULE_UNIT_STATS
+                    | crate::board_view::RULE_COMBAT_STATS))
+                == 0
+        {
+            return Ok(0);
+        }
         let view = self.view();
         let world = self.world();
-        let mut values = BTreeMap::new();
+        let has_copy = view.has_copy_layer();
+        let mut board_zones = [ZoneId(0); 6];
+        let mut zone_count = 0usize;
+        for seat_idx in 0..world.seat_count() {
+            if let Some(seat) = SeatId::new(seat_idx)
+                && let Some(base) = self.zones().owned(seat, SeatZone::Base)
+            {
+                board_zones[zone_count] = base;
+                zone_count += 1;
+            }
+        }
+        for field in self.battlefield_control() {
+            board_zones[zone_count] = field.site;
+            zone_count += 1;
+        }
+        let mut values = Vec::with_capacity(tracker.previous.len());
         let mut crossings = Vec::new();
-        let mut penalties = BTreeMap::new();
-        for field in (0..world.zone_count())
-            .map(ZoneId)
-            .filter(|&zone| self.is_board_zone(zone))
-        {
+        let mut penalties: Vec<((EntityRef, EntityRef), i32)> = Vec::new();
+        let check_reduction = tracker.reduction.is_some()
+            && (board_flags & crate::board_view::RULE_UNIT_STATS) != 0;
+        let check_thresholds = !tracker.thresholds.is_empty();
+        for &field in &board_zones[..zone_count] {
             for &id in world.members(field).unwrap_or_default() {
                 let Some(unit) = world.bind_entity(id) else {
                     continue;
@@ -77,28 +108,39 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 if view.has_card_type(unit, tracker.unit) != Some(true) {
                     continue;
                 }
-                if tracker.reduction.is_some() {
+                if check_reduction {
                     // A floor can absorb an entire increase (Ahri / Leona FAQ).
                     // Observe the penalty itself, not just the resulting Might.
                     view.with_stat_reductions(unit, |source, amount| {
-                        *penalties.entry((source, unit)).or_insert(0) += amount;
+                        let key = (source, unit);
+                        if let Some((_, sum)) = penalties.iter_mut().find(|(k, _)| *k == key) {
+                            *sum += amount;
+                        } else {
+                            penalties.push((key, amount));
+                        }
                     });
                 }
-                if tracker.thresholds.is_empty() {
+                if !check_thresholds {
                     continue;
                 }
-                let Some(might) = view
-                    .derived_stat(unit, tracker.combat_might)
-                    .or_else(|| view.derived_stat(unit, tracker.might))
-                else {
+                let might = if in_combat {
+                    view.derived_stat(unit, tracker.combat_might)
+                        .or_else(|| view.derived_stat(unit, tracker.might))
+                } else {
+                    view.derived_stat(unit, tracker.might)
+                };
+                let Some(might) = might else {
                     continue;
                 };
-                values.insert(unit, might);
+                let printed = view.printed_stat(unit, tracker.might);
+                if has_copy || printed != Some(might) {
+                    values.push((unit, might));
+                }
                 if let Some(before) = tracker
                     .previous
-                    .get(&unit)
-                    .copied()
-                    .or_else(|| view.printed_stat(unit, tracker.might))
+                    .iter()
+                    .find_map(|&(u, v)| (u == unit).then_some(v))
+                    .or(printed)
                     && let Some(controller) = view.controller(unit)
                 {
                     for &(threshold, kind) in &tracker.thresholds {
@@ -111,11 +153,12 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         }
         let mut events = Vec::new();
         if let Some(kind) = tracker.reduction {
-            for (&(source, unit), &amount) in &penalties {
+            penalties.sort_unstable_by_key(|&(k, _)| k);
+            for &((source, unit), amount) in &penalties {
                 let before = tracker
                     .penalties
-                    .get(&(source, unit))
-                    .copied()
+                    .iter()
+                    .find_map(|&(k, v)| (k == (source, unit)).then_some(v))
                     .unwrap_or_default();
                 if amount < before
                     && let Some(actor) = view.controller(source)

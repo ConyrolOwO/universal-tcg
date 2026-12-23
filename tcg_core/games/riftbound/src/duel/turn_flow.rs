@@ -107,7 +107,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         self.facts.used_token_duplicators.clear();
         self.facts.buff_bonus = [0; 2];
         self.facts.free_hiding = [false; 2];
-        if let Some(counter) = pack_symbol(self.pack, "counter", "double_damage") {
+        if let Some(counter) = self.rules.symbols.ctr_double_damage {
             self.facts.clear_counter(counter);
         }
         self.facts.repeat_election = None;
@@ -116,17 +116,8 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         self.damage_effects.global.clear();
         self.damage_effects.credits.clear();
         self.beginning_dispatched = false;
-        if let Some(damage) = pack_symbol(self.pack, "counter", "damage") {
-            for (entity, state) in self.entry.world.entities() {
-                self.facts.set_counter(
-                    EntityRef {
-                        entity,
-                        incarnation: state.incarnation,
-                    },
-                    damage,
-                    0,
-                );
-            }
+        if let Some(damage) = self.rules.symbols.ctr_damage {
+            self.facts.clear_counter(damage);
         }
         self.board.set_time(u64::from(self.turn.turn()));
         self.expire_board_layers()?;
@@ -136,10 +127,14 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
     pub fn awaken(&mut self, skip_units: bool) -> Result<Vec<EntityRef>> {
         let active = self.turn.active();
         let skip_units = skip_units || self.view().restricts_entry_rule(active, "awaken_unit");
-        let skip_entities: Vec<EntityRef> = if skip_units {
+        let skip_entities: Vec<EntityRef> = if skip_units
+            || (self.board.rule_flags(self.world(), &self.facts)
+                & crate::board_view::RULE_BOARD_TARGET_RESTRICTIONS)
+                == 0
+        {
             Vec::new()
         } else {
-            let unit = pack_symbol(self.pack, "card_type", "unit");
+            let unit = self.rules.symbols.card_type_unit;
             let view = self.view();
             self.friendly_permanents(active)
                 .filter(|&object| {
@@ -163,28 +158,37 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
     }
 
     pub(super) fn refresh_victory_target(&mut self) {
-        let bonus = self
-            .battlefield_sources()
-            .filter(|site| {
-                self.view()
-                    .scoring_rule(self.turn.active(), site.card, "increased_victory_score")
-            })
-            .count() as u32;
+        let bonus = if (self.board.rule_flags(self.world(), &self.facts)
+            & crate::board_view::RULE_SCORING_RULES)
+            == 0
+        {
+            0
+        } else {
+            self.battlefield_sources()
+                .filter(|site| {
+                    self.view()
+                        .scoring_rule(self.turn.active(), site.card, "increased_victory_score")
+                })
+                .count() as u32
+        };
         self.threshold = THRESHOLD.saturating_add(bonus);
         self.turn.scores_mut().set_victory_target(self.threshold);
     }
 
     pub(super) fn prevents_point_gain(&self, player: SeatId) -> bool {
         self.point_prevention[usize::from(player.index())]
-            || self
-                .zones()
-                .active_battlefields(self.world())
-                .flat_map(|site| self.world().members(site).unwrap_or_default())
-                .filter_map(|&id| self.world().bind_entity(id))
-                .any(|object| {
-                    self.view()
-                        .scoring_rule(player, object, "prevent_point_gain")
-                })
+            || ((self.board.rule_flags(self.world(), &self.facts)
+                & crate::board_view::RULE_SCORING_RULES)
+                != 0
+                && self
+                    .zones()
+                    .active_battlefields(self.world())
+                    .flat_map(|site| self.world().members(site).unwrap_or_default())
+                    .filter_map(|&id| self.world().bind_entity(id))
+                    .any(|object| {
+                        self.view()
+                            .scoring_rule(player, object, "prevent_point_gain")
+                    }))
     }
 
     pub fn score(
@@ -193,7 +197,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         mut policy: ScorePolicy,
     ) -> Result<BattlefieldOutcome> {
         policy.threshold = self.threshold;
-        if policy.replace_point_with_draw.is_none() {
+        if policy.replace_point_with_draw.is_none()
+            && (self.view().board_rule_flags() & crate::board_view::RULE_SCORING_RULES) != 0
+        {
             policy.replace_point_with_draw = self.world().entities().find_map(|(entity, state)| {
                 let source = EntityRef {
                     entity,
@@ -244,9 +250,10 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         let mut pending = Vec::new();
         let sites = self.battlefield_sources();
         let global = board_event(kind, actor, None);
-        pending.extend(self.rules.triggers.capture_filtered(
+        let view = self.view();
+        pending.extend(self.rules.triggers.capture_board_filtered(
             &self.entry.world,
-            &self.view(),
+            &view,
             &global,
             actor,
             |_, _| 0,
@@ -254,13 +261,13 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         )?);
         for site in sites {
             let event = board_event(kind, actor, Some(site.card));
-            pending.extend(self.rules.triggers.capture_filtered(
+            pending.extend(self.rules.triggers.capture_board_donor(
                 &self.entry.world,
-                &self.view(),
+                &view,
                 &event,
                 actor,
                 |_, _| 0,
-                |candidate| candidate == site.card,
+                site.card,
             )?);
         }
         self.beginning_dispatched = true;
@@ -306,7 +313,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             let legends = [SeatId::new(0).unwrap(), SeatId::new(1).unwrap()]
                 .map(|seat| self.zones().owned(seat, SeatZone::Legend));
             let pending_start = self.pending_triggers.len();
-            let captured = self.rules.triggers.capture_filtered(
+            let captured = self.rules.triggers.capture_board_filtered(
                 &self.entry.world,
                 &self.view(),
                 &event,
@@ -344,7 +351,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 ));
         }
         if let Some(kind) = self.event_kind(unit_event) {
-            let unit = pack_symbol(self.pack, "card_type", "unit")
+            let unit = self.rules.symbols.card_type_unit
                 .ok_or(MatchError::MissingSymbol("unit"))?;
             let objects = self.zone_members(score.site).unwrap_or_default();
             for object in objects {
@@ -497,7 +504,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             return Ok(());
         };
         let unit =
-            pack_symbol(self.pack, "card_type", "unit").ok_or(MatchError::MissingSymbol("unit"))?;
+            self.rules.symbols.card_type_unit.ok_or(MatchError::MissingSymbol("unit"))?;
         let first = self.pending_triggers.len();
         for object in self.zone_members(site).unwrap_or_default() {
             let Some(actor) = self.controller(object) else {

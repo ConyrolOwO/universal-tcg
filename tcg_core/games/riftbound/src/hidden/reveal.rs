@@ -298,6 +298,37 @@ impl HiddenCards<'_> {
             .ok_or(RevealUnitError::Ineligible)?
             .definition;
         let unsupported = || RevealUnitError::Unsupported(definition);
+        if let Some(reveal_specs) = &self.reveal_specs {
+            let Some(spec) = reveal_specs.get(definition.0 as usize).copied().flatten() else {
+                return Err(unsupported());
+            };
+            if spec.kind != kind {
+                return Err(unsupported());
+            }
+            let private_kind = world
+                .zone(record.private_zone)
+                .ok_or(RevealUnitError::Ineligible)?
+                .kind;
+            let locked_kind = world
+                .zone(record.placement.locked_zone)
+                .ok_or(RevealUnitError::Ineligible)?
+                .kind;
+            if private_kind != spec.private_kind || locked_kind != spec.locked_kind {
+                return Err(RevealUnitError::Ineligible);
+            }
+            let chain = self
+                .zones
+                .owned(choice.actor, SeatZone::Chain)
+                .ok_or(RevealUnitError::Ineligible)?;
+            return Ok((
+                definition,
+                PlayGrant {
+                    origin_kinds: vec![private_kind],
+                    timing: spec.reveal_timing,
+                    delivery: Delivery::Queued { zone: chain },
+                },
+            ));
+        }
         let unit_type = pack_symbol(self.pack, "card_type", "unit").ok_or_else(unsupported)?;
         let gear_type = pack_symbol(self.pack, "card_type", "gear").ok_or_else(unsupported)?;
         let card = self

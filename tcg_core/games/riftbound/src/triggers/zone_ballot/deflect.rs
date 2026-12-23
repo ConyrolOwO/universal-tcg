@@ -11,9 +11,8 @@ use tcg_core::{
 use tcg_ir::eval::ExprHost;
 
 use crate::{
-    pack_symbol,
     priority::{Priority, PriorityError},
-    resources::{BoxCost, PowerRequirement, RuneDomain, RuneRules},
+    resources::{BoxCost, PowerRequirement, RuneRules},
     spells::printed_deflect,
     triggers::{PreparedTrigger, TriggerError},
 };
@@ -52,7 +51,19 @@ impl DeflectFunds<'_> {
         let amount = self.amount(rules, context.host, actor, target)?;
         Ok(DeflectPrice {
             amount,
-            payable: amount == 0 || self.quote(context.world, actor, amount).is_some(),
+            payable: amount == 0
+                || self.runes.can_afford_box(
+                    context.world,
+                    self.pools,
+                    actor,
+                    &BoxCost {
+                        energy: 0,
+                        power: PowerRequirement::OneOf {
+                            amount: u32::from(amount),
+                            domains: crate::resources::DomainList::ALL,
+                        },
+                    },
+                ),
         })
     }
 
@@ -72,8 +83,7 @@ impl DeflectFunds<'_> {
         if let Some(amount) = (self.effective_amount)(actor, target) {
             return Ok(amount);
         }
-        let deflect = pack_symbol(rules.pack, "keyword", "Deflect")
-            .ok_or(ZoneDeflectError::UnknownDeflect)?;
+        let deflect = rules.deflect_keyword.ok_or(ZoneDeflectError::UnknownDeflect)?;
         if host.has_keyword(target, deflect) == Some(false) {
             return Ok(0);
         }
@@ -97,7 +107,7 @@ impl DeflectFunds<'_> {
                 energy: 0,
                 power: PowerRequirement::OneOf {
                     amount: u32::from(amount),
-                    domains: RuneDomain::ALL.to_vec(),
+                    domains: crate::resources::DomainList::ALL,
                 },
             },
         )

@@ -122,11 +122,24 @@ const FRIENDLY_UNIT_DEATHS: usize = ENEMY_UNITS_CHOSEN + 1;
 const CARDS_DISCARDED: usize = FRIENDLY_UNIT_DEATHS + 1;
 const METRIC_COUNT: usize = CARDS_DISCARDED + 1;
 
-impl TurnHistory {
-    pub fn from_pack(pack: &ArchivedGamePack, seat_count: u8) -> Result<Self, HistoryError> {
-        if !(1..=SeatId::MAX_SEATS).contains(&seat_count) {
-            return Err(HistoryError::InvalidSeatCount(seat_count));
-        }
+#[derive(Clone, Copy)]
+pub(crate) struct TurnHistoryTemplate {
+    metrics: [Option<u32>; METRIC_COUNT],
+    started_metric: Option<u32>,
+    points_metric: Option<u32>,
+    victory_gap_metric: Option<u32>,
+    own_victory_gap_metric: Option<u32>,
+    physical_play_symbols: Option<PhysicalPlaySymbols>,
+    base: u32,
+    battlefield: u32,
+    trash: u32,
+    unit: u32,
+    gear: u32,
+    spell: u32,
+}
+
+impl TurnHistoryTemplate {
+    pub(crate) fn from_pack(pack: &ArchivedGamePack) -> Result<Self, HistoryError> {
         let symbol = |namespace, name| {
             pack_symbol(pack, namespace, name).ok_or(HistoryError::MissingSymbol(name))
         };
@@ -144,7 +157,6 @@ impl TurnHistory {
             (_, None) => return Err(HistoryError::MissingSymbol("another_card_played_this_turn")),
         };
         Ok(Self {
-            counts: [[0; METRIC_COUNT]; SeatId::MAX_SEATS as usize],
             metrics: [
                 Some(symbol("metric", "turn_played_card_type_entries")?),
                 Some(symbol("metric", "turn_conquered_battlefields")?),
@@ -168,14 +180,7 @@ impl TurnHistory {
             points_metric: pack_symbol(pack, "metric", "points"),
             victory_gap_metric: pack_symbol(pack, "metric", "nearest_opponent_victory_gap"),
             own_victory_gap_metric: pack_symbol(pack, "metric", "victory_gap"),
-            turns_started: [0; 2],
-            active_player: None,
-            scores: None,
-            physical_plays: [PhysicalPlays::None; SeatId::MAX_SEATS as usize],
-            permanent_sites: Vec::new(),
-            moved_units: Vec::new(),
             physical_play_symbols,
-            seat_count,
             base: symbol("zone", "base")?,
             battlefield: symbol("zone", "battlefield")?,
             trash: symbol("zone", "trash")?,
@@ -183,6 +188,47 @@ impl TurnHistory {
             gear: symbol("card_type", "gear")?,
             spell: symbol("card_type", "spell")?,
         })
+    }
+}
+
+impl TurnHistory {
+    pub(crate) fn from_template(
+        template: &TurnHistoryTemplate,
+        seat_count: u8,
+    ) -> Result<Self, HistoryError> {
+        if !(1..=SeatId::MAX_SEATS).contains(&seat_count) {
+            return Err(HistoryError::InvalidSeatCount(seat_count));
+        }
+        Ok(Self {
+            counts: [[0; METRIC_COUNT]; SeatId::MAX_SEATS as usize],
+            metrics: template.metrics,
+            started_metric: template.started_metric,
+            points_metric: template.points_metric,
+            victory_gap_metric: template.victory_gap_metric,
+            own_victory_gap_metric: template.own_victory_gap_metric,
+            turns_started: [0; 2],
+            active_player: None,
+            scores: None,
+            physical_plays: [PhysicalPlays::None; SeatId::MAX_SEATS as usize],
+            permanent_sites: Vec::new(),
+            moved_units: Vec::new(),
+            physical_play_symbols: template.physical_play_symbols,
+            seat_count,
+            base: template.base,
+            battlefield: template.battlefield,
+            trash: template.trash,
+            unit: template.unit,
+            gear: template.gear,
+            spell: template.spell,
+        })
+    }
+
+    pub fn from_pack(pack: &ArchivedGamePack, seat_count: u8) -> Result<Self, HistoryError> {
+        if !(1..=SeatId::MAX_SEATS).contains(&seat_count) {
+            return Err(HistoryError::InvalidSeatCount(seat_count));
+        }
+        let template = TurnHistoryTemplate::from_pack(pack)?;
+        Self::from_template(&template, seat_count)
     }
 
     pub(crate) fn with_match(

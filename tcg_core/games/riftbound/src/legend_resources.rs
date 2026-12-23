@@ -1,6 +1,6 @@
 //! Immediate Legend Add abilities and restricted payment for V136.
 
-use std::{collections::BTreeMap, fmt};
+use std::{fmt, sync::Arc};
 
 use tcg_core::{
     CardDefId, EntityRef, SeatId, WorldState, ZoneId,
@@ -290,6 +290,8 @@ struct SignedActivation<'p> {
     banish: Option<BanishCost>,
     credit_player: u32,
     credit_amount: u32,
+    inheritance: Option<u32>,
+    golden_income: Option<u32>,
 }
 
 #[derive(Clone, Copy)]
@@ -307,7 +309,7 @@ impl Exchange {
             } else {
                 PowerRequirement::OneOf {
                     amount,
-                    domains: RuneDomain::ALL.to_vec(),
+                    domains: crate::resources::DomainList::ALL,
                 }
             },
         }
@@ -348,7 +350,7 @@ impl SignedActivation<'_> {
             .condition
             .ok_or(LegendResourceError::InvalidActivation(self.spec.card))?;
         let qualified = if let Some(provider) = provider {
-            let key = pack_symbol(pack, "trait", "inherit_exhaust_abilities");
+            let key = self.inheritance;
             if view.controller(provider) != Some(actor)
                 || view.controller(source) != Some(actor)
                 || !key.is_some_and(|key| view.has_trait(source, key) == Some(true))
@@ -385,7 +387,8 @@ impl SignedActivation<'_> {
                 return Err(LegendResourceError::InvalidActivation(self.spec.card));
             }
             if self.consume.is_some()
-                && pack_symbol(pack, "trait", "golden_income")
+                && self
+                    .golden_income
                     .is_some_and(|key| view.has_trait(source, key) == Some(true))
             {
                 ActivationCredit::WithEnergy
@@ -450,10 +453,33 @@ pub struct LegendResources<'p> {
     timing: u16,
     resources: [Option<ResourceId>; SpendingScope::RESTRICTED.len()],
     inheritance: Option<u32>,
-    activations: BTreeMap<CardDefId, SignedActivation<'p>>,
+    activation_index: Arc<[Option<u16>]>,
+    activations: Arc<[SignedActivation<'p>]>,
 }
 
 impl<'p> LegendResources<'p> {
+    #[inline]
+    pub(crate) fn card_is_rune_exhaust_sensitive(&self, card: CardDefId) -> bool {
+        self.activation_for(card).is_some_and(|act| {
+            act.exchange.is_some()
+                || act.power_price.is_some()
+                || act.scope == SpendingScope::UnitEnergy
+        })
+    }
+
+    pub(crate) fn activation_cards(&self) -> impl Iterator<Item = CardDefId> + '_ {
+        self.activation_index
+            .iter()
+            .enumerate()
+            .filter_map(|(idx, slot)| slot.is_some().then_some(CardDefId(idx as u32)))
+    }
+
+    #[inline]
+    fn activation_for(&self, card: CardDefId) -> Option<&SignedActivation<'p>> {
+        let idx = (*self.activation_index.get(card.0 as usize)?)?;
+        self.activations.get(usize::from(idx))
+    }
+
     pub fn from_archive(
         pack: &'p ArchivedGamePack,
         zones: Zones,
@@ -466,7 +492,10 @@ impl<'p> LegendResources<'p> {
                 .and_then(|value| u8::try_from(value).ok())
                 .map(ResourceId)
         });
-        let mut activations = BTreeMap::new();
+        let mut activation_index = vec![None; pack.cards.len()];
+        let mut activations = Vec::new();
+        let inheritance = pack_symbol(pack, "trait", "inherit_exhaust_abilities");
+        let golden_income = pack_symbol(pack, "trait", "golden_income");
         let gear_type = pack_symbol(pack, "card_type", "gear");
         let unit_type = pack_symbol(pack, "card_type", "unit");
         let legend_type = pack_symbol(pack, "card_type", "legend");
@@ -548,12 +577,18 @@ impl<'p> LegendResources<'p> {
                         (SpendingScope::Board, resource)
                     };
                 let mut activation = checked_activation(spec, scope, resource, timing)?;
+                activation.inheritance = inheritance;
+                activation.golden_income = golden_income;
                 if unit {
                     activation.destroy = activation.consume.take();
                 }
-                if activations.insert(card, activation).is_some() {
+                if activation_index[index].is_some() {
                     return Err(LegendResourceError::InvalidActivation(card));
                 }
+                let idx = u16::try_from(activations.len())
+                    .map_err(|_| LegendResourceError::InvalidActivation(card))?;
+                activations.push(activation);
+                activation_index[index] = Some(idx);
             }
         }
         Ok(Self {
@@ -563,9 +598,17 @@ impl<'p> LegendResources<'p> {
             zones,
             timing,
             resources,
-            inheritance: pack_symbol(pack, "trait", "inherit_exhaust_abilities"),
-            activations,
+            inheritance,
+            activation_index: activation_index.into(),
+            activations: activations.into(),
         })
+    }
+
+    #[inline]
+    pub(crate) fn has_scoped_balance(&self, pools: &ResourcePools, actor: SeatId) -> bool {
+        self.resources
+            .iter()
+            .any(|opt| opt.is_some_and(|id| pools.amount(actor, id).unwrap_or(0) > 0))
     }
 
     pub fn options<T>(
@@ -645,7 +688,7 @@ impl<'p> LegendResources<'p> {
             let capacity =
                 (u32::MAX - pools.amount(actor, output).unwrap_or_default()).min(i32::MAX as u32);
             let affordable = |amount| {
-                self.quote_box(
+                self.can_afford_box_for(
                     &self.runes,
                     world,
                     pools,
@@ -656,7 +699,6 @@ impl<'p> LegendResources<'p> {
                         during_showdown: showdown,
                     },
                 )
-                .is_some()
             };
             for amount in 0..=capacity.min(DIRECT_AMOUNTS) {
                 if amount > 0 && !affordable(amount) {
@@ -708,50 +750,68 @@ impl<'p> LegendResources<'p> {
         payment: Option<SpendContext>,
     ) -> Result<Vec<LegendResourceAction>, LegendResourceError> {
         let mut options = Vec::new();
+        if self.activations.is_empty() || !board.has_legend_resources(world) {
+            return Ok(options);
+        }
+        let check_inheritance = self.inheritance.is_some() && board.has_self_traits(world);
+        let mut view_cache = None;
         for zone in self.source_zones(world, actor) {
             let Some(occupants) = world.members(zone) else {
                 continue;
             };
             for &id in occupants {
-                let Some(source) = world.bind_entity(id) else {
+                let Some(state) = world.entity(id) else {
                     continue;
                 };
-                let view = board.expressions(world);
-                if self
-                    .inheritance
-                    .is_some_and(|key| view.has_trait(source, key) == Some(true))
-                    && world
-                        .resolve_entity(source)
-                        .is_some_and(|state| state.orientation == READY)
-                    && view.controller(source) == Some(actor)
-                {
-                    for provider in self
-                        .source_zones(world, actor)
-                        .flat_map(|z| world.members(z).unwrap_or_default())
-                        .filter_map(|&id| world.bind_entity(id))
+                if state.orientation != READY {
+                    continue;
+                }
+                if !check_inheritance && self.activation_for(state.definition).is_none() {
+                    continue;
+                }
+                let source = EntityRef {
+                    entity: id,
+                    incarnation: state.incarnation,
+                };
+                if check_inheritance {
+                    let view = view_cache.get_or_insert_with(|| board.expressions(world));
+                    if self
+                        .inheritance
+                        .is_some_and(|key| view.has_trait(source, key) == Some(true))
+                        && view.controller(source) == Some(actor)
                     {
-                        if provider == source || view.controller(provider) != Some(actor) {
-                            continue;
-                        }
-                        let Some(activation) = self.available_activation(world, provider) else {
-                            continue;
-                        };
-                        if payment.is_none_or(|context| {
-                            activation.consume.is_none()
-                                && activation.destroy.is_none()
-                                && activation.scope.permits(context)
-                        }) {
-                            options.extend(activation.actions(
-                                self.pack,
-                                board,
-                                world,
-                                self.zones,
-                                actor,
-                                source,
-                                Some(provider),
-                            )?);
+                        for provider in self
+                            .source_zones(world, actor)
+                            .flat_map(|z| world.members(z).unwrap_or_default())
+                            .filter_map(|&id| world.bind_entity(id))
+                        {
+                            if provider == source || view.controller(provider) != Some(actor) {
+                                continue;
+                            }
+                            let Some(activation) = self.available_activation(world, provider)
+                            else {
+                                continue;
+                            };
+                            if payment.is_none_or(|context| {
+                                activation.consume.is_none()
+                                    && activation.destroy.is_none()
+                                    && activation.scope.permits(context)
+                            }) {
+                                options.extend(activation.actions(
+                                    self.pack,
+                                    board,
+                                    world,
+                                    self.zones,
+                                    actor,
+                                    source,
+                                    Some(provider),
+                                )?);
+                            }
                         }
                     }
+                }
+                if self.activation_for(state.definition).is_none() {
+                    continue;
                 }
                 let Some(activation) = self.live_activation(world, source) else {
                     continue;
@@ -899,7 +959,7 @@ impl<'p> LegendResources<'p> {
                 energy: 0,
                 power: PowerRequirement::OneOf {
                     amount,
-                    domains: RuneDomain::ALL.to_vec(),
+                    domains: crate::resources::DomainList::ALL,
                 },
             };
             let quote = self
@@ -1134,9 +1194,69 @@ impl<'p> LegendResources<'p> {
     }
 
     pub(crate) fn handles_activation(&self, card: CardDefId, slot: u32) -> bool {
-        self.activations
-            .get(&card)
+        self.activation_for(card)
             .is_some_and(|activation| activation.spec.slot_index == slot)
+    }
+
+    #[inline]
+    pub(crate) fn has_any_restricted_credit(&self, pools: &ResourcePools, actor: SeatId) -> bool {
+        self.resources
+            .iter()
+            .flatten()
+            .any(|&id| pools.amount(actor, id).unwrap_or(0) != 0)
+    }
+
+    /// Zero-allocation affordability check matching `quote_box_for(...).is_some()`.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn can_afford_box_for(
+        &self,
+        runes: &RuneRules,
+        world: &WorldState,
+        pools: &ResourcePools,
+        actor: SeatId,
+        cost: &BoxCost,
+        context: SpendContext,
+    ) -> bool {
+        if !self.has_any_restricted_credit(pools, actor) {
+            return runes.can_afford_box(world, pools, actor, cost);
+        }
+        let mut remaining_energy = cost.energy;
+        for scope in SpendingScope::ENERGY {
+            if remaining_energy != 0
+                && scope.permits(context)
+                && let Some((_, amount)) = self.restricted_spend(pools, actor, scope, remaining_energy)
+            {
+                remaining_energy -= amount;
+            }
+        }
+        let mut power_reduction = 0u32;
+        let power_total = cost.power.total();
+        if power_total != 0 {
+            let mut rem_power = power_total;
+            for scope in [SpendingScope::Spell, SpendingScope::Gear] {
+                if rem_power != 0
+                    && let Some((_, spent)) = self.restricted_spend(pools, actor, scope, rem_power)
+                    && self.credit_scope(world, actor, scope).permits(context)
+                {
+                    rem_power -= spent;
+                    power_reduction += spent;
+                }
+            }
+        }
+        if power_reduction == 0 && remaining_energy == cost.energy {
+            return runes.can_afford_box(world, pools, actor, cost);
+        }
+        if power_reduction == 0 {
+            let adjusted = BoxCost {
+                energy: remaining_energy,
+                power: cost.power.clone(),
+            };
+            return runes.can_afford_box(world, pools, actor, &adjusted);
+        }
+        let mut remaining = cost.clone();
+        remaining.energy = remaining_energy;
+        remaining.power.reduce(power_reduction);
+        runes.can_afford_box(world, pools, actor, &remaining)
     }
 
     /// Spend matching restricted credits before taking ordinary resources or
@@ -1165,6 +1285,9 @@ impl<'p> LegendResources<'p> {
         context: SpendContext,
         source: Option<EntityRef>,
     ) -> Option<CostBundle> {
+        if !self.has_any_restricted_credit(pools, actor) {
+            return runes.quote_box_for(world, pools, actor, cost, source);
+        }
         let mut remaining = cost.clone();
         let mut restricted_energy = Vec::new();
         let mut restricted_power = Vec::new();
@@ -1235,7 +1358,7 @@ impl<'p> LegendResources<'p> {
             && world.members(zone).into_iter().flatten().any(|&id| {
                 world
                     .entity(id)
-                    .and_then(|card| self.activations.get(&card.definition))
+                    .and_then(|card| self.activation_for(card.definition))
                     .is_some_and(|activation| activation.scope == SpendingScope::UnitOrGear)
             })
         {
@@ -1300,7 +1423,7 @@ impl<'p> LegendResources<'p> {
         source: EntityRef,
     ) -> Option<&SignedActivation<'p>> {
         let state = world.resolve_entity(source)?;
-        let activation = self.activations.get(&state.definition)?;
+        let activation = self.activation_for(state.definition)?;
         let location = world.locate(source.entity)?;
         let source_allowed = if matches!(
             activation.scope,
@@ -1560,6 +1683,8 @@ fn checked_activation(
         banish,
         credit_player,
         credit_amount,
+        inheritance: None,
+        golden_income: None,
     })
 }
 

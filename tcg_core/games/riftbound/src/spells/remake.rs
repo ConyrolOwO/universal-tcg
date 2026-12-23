@@ -239,7 +239,7 @@ impl Spells<'_> {
                 )
             };
             let first = if let Some(rule) = spec.zone_first {
-                let site = pack_symbol(self.pack, "relation", "site").ok_or(Stop::Illegal)?;
+                let site = self.site_relation.ok_or(Stop::Illegal)?;
                 let mut zones = Vec::new();
                 for field in host
                     .zone_members(self.zones.battlefield_cards)
@@ -405,7 +405,7 @@ impl Spells<'_> {
                     let mut options = rule.options(world, host, &bound);
                     // Only occupied game slots are active battlefield choices.
                     options.retain(|&zone| {
-                        host.zone_kind(zone) != pack_symbol(self.pack, "zone", "battlefield")
+                        host.zone_kind(zone) != self.battlefield_kind
                             || self.zones.is_battlefield(world, zone)
                     });
                     let z = choices.pick(options.iter().map(|z| u32::from(z.0)).collect())?;
@@ -445,7 +445,8 @@ impl Spells<'_> {
         // resulting secondary targets are nevertheless choices (CR 752.1).
         let mut secondary = Vec::new();
         if let Some(rule) = spec.object_disclosure.and_then(|d| d.secondary)
-            && pack_symbol(self.pack, "counter", "object_disclosed")
+            && self
+                .object_disclosed
                 .and_then(|kind| host.counter(source, kind))
                 .is_some_and(|n| n > 0)
         {

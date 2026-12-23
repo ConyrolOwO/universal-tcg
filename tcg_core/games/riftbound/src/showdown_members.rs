@@ -389,37 +389,98 @@ impl<'p> ShowdownMemberRules<'p> {
         &self,
         board: &impl ExprHost,
     ) -> Result<Vec<LayerRule>, ShowdownMemberError> {
+        let mut rules = Vec::new();
         let Some(spec) = &self.witness_static else {
-            return Ok(Vec::new());
+            return Ok(rules);
         };
         let index = u8::try_from(self.might).map_err(|_| ShowdownMemberError::WitnessStatic)?;
-        let mut rules = Vec::new();
         for source in board.entities() {
             if board.card_definition(source) != Some(spec.card) {
                 continue;
             }
-            let modifiers = spec
-                .modifiers_for(board, source, source)
-                .map_err(ShowdownMemberError::Effect)?;
-            match modifiers.as_slice() {
-                [] => {}
-                [VmModifier::AddStat { stat, amount }] if *stat == self.might => {
-                    rules.push(LayerRule {
-                        layer: self.add_might,
-                        timestamp: 0,
-                        source: Some(source),
-                        duration: LayerDuration::Ongoing,
-                        predicate: LayerPredicate::Entity(source),
-                        operation: LayerOp::AddStat {
-                            index,
-                            amount: *amount,
-                        },
-                    });
-                }
-                _ => return Err(ShowdownMemberError::WitnessStatic),
-            }
+            self.push_witness_rule(spec, index, board, source, &mut rules)?;
         }
         Ok(rules)
+    }
+
+    pub(crate) fn witness_rule_info(&self) -> Option<(CardDefId, u128)> {
+        self.witness_static.as_ref().map(|spec| {
+            (
+                spec.card,
+                crate::symbols::zone_kind_mask(&spec.active_zones),
+            )
+        })
+    }
+
+    pub(crate) fn append_witness_might_layers(
+        &self,
+        world: &tcg_core::WorldState,
+        board: &impl ExprHost,
+        has_copy_layer: bool,
+        rules: &mut Vec<LayerRule>,
+    ) -> Result<(), ShowdownMemberError> {
+        let Some(spec) = &self.witness_static else {
+            return Ok(());
+        };
+        let index = u8::try_from(self.might).map_err(|_| ShowdownMemberError::WitnessStatic)?;
+        let mask = crate::symbols::zone_kind_mask(&spec.active_zones);
+        for zone in (0..world.zone_count()).map(ZoneId) {
+            let Some(zone_state) = world.zone(zone) else {
+                continue;
+            };
+            let kind = u32::from(zone_state.kind);
+            if mask != u128::MAX && (kind >= 128 || (mask & (1u128 << kind)) == 0) {
+                continue;
+            }
+            for &id in world.members(zone).unwrap_or_default() {
+                let Some(state) = world.entity(id) else {
+                    continue;
+                };
+                if !has_copy_layer && state.definition != spec.card {
+                    continue;
+                }
+                let source = EntityRef {
+                    entity: id,
+                    incarnation: state.incarnation,
+                };
+                if has_copy_layer && board.card_definition(source) != Some(spec.card) {
+                    continue;
+                }
+                self.push_witness_rule(spec, index, board, source, rules)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn push_witness_rule(
+        &self,
+        spec: &StaticSpecRef<'_>,
+        index: u8,
+        board: &impl ExprHost,
+        source: EntityRef,
+        rules: &mut Vec<LayerRule>,
+    ) -> Result<(), ShowdownMemberError> {
+        let modifiers = spec
+            .modifiers_for(board, source, source)
+            .map_err(ShowdownMemberError::Effect)?;
+        match modifiers.as_slice() {
+            [] => Ok(()),
+            [VmModifier::AddStat { stat, amount }] if *stat == self.might => {
+                rules.push(LayerRule {
+                    layer: self.add_might,
+                    timestamp: 0,
+                    source: Some(source),
+                    duration: LayerDuration::Ongoing,
+                    predicate: LayerPredicate::Entity(source),
+                    operation: LayerOp::AddStat {
+                        index,
+                        amount: *amount,
+                    },
+                });
+                Ok(())
+            }
+            _ => Err(ShowdownMemberError::WitnessStatic),
+        }
     }
 
     fn join_field(

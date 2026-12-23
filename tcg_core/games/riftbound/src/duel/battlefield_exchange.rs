@@ -560,76 +560,111 @@ impl<R: RngSource + Clone> Duel<'_, R> {
 }
 
 impl<R: RngSource + Clone> Duel<'_, R> {
-    pub(super) fn exchange_might_layers(&self) -> Result<Vec<LayerRule>> {
-        use tcg_core::derived::{LayerDuration, LayerOp, LayerPredicate};
-        use tcg_ir::{static_spec::read_static_spec, vm::VmModifier};
-        use tcg_pack::{ArchivedSlotKind, ArchivedSlotStatus};
-
-        if self.rules.compat.prior_wave_five() && !self.battlefield_exchange.has_exchanged() {
-            return Ok(Vec::new());
+    pub(super) fn append_exchange_might_layers(
+        &self,
+        board: &BoardView<'_, '_>,
+        has_copy_layer: bool,
+        rules: &mut Vec<LayerRule>,
+    ) -> Result<()> {
+        if self.rules.battlefield_might_auras.is_empty()
+            || (self.rules.compat.prior_wave_five() && !self.battlefield_exchange.has_exchanged())
+        {
+            return Ok(());
         }
-        let board = self.view();
-        let mut rules = Vec::new();
-        let sources: Vec<(CardDefId, EntityRef, ZoneId)> = if self.rules.compat.prior_wave_five() {
-            self.entry
-                .battlefields
-                .into_iter()
-                .map(|source| (source.definition, source.card, source.site))
-                .collect()
-        } else {
-            self.zone_members(self.zones().battlefield_cards)
-                .unwrap_or_default()
-                .into_iter()
-                .filter_map(|card| {
-                    let definition = board.card_definition(card)?;
-                    let site = tcg_ir::eval::ExprHost::associated_zone(
-                        &board,
-                        self.rules.site_relation,
-                        card,
-                    )?;
-                    Some((definition, card, site))
-                })
-                .collect()
-        };
-        for (definition, card, site) in sources {
-            let slot_range = &self.pack.cards[definition.0 as usize].slots;
-            let start = slot_range.start.to_native();
-            let end = start + slot_range.len.to_native();
-            let targets = self.zone_members(site).unwrap_or_default();
-            for slot in start..end {
-                let entry = &self.pack.bytecode.slots[slot as usize];
-                if !matches!(entry.kind, ArchivedSlotKind::StaticAbility)
-                    || !matches!(entry.status, ArchivedSlotStatus::Executable)
-                {
+        if self.rules.compat.prior_wave_five() {
+            for source in self.entry.battlefields {
+                let Some(specs) = self.rules.battlefield_might_auras.get(source.definition) else {
                     continue;
-                }
-                let spec = read_static_spec(self.pack, definition, slot)?;
-                if spec.layer.name != "add_might" {
+                };
+                self.push_battlefield_might_specs(
+                    board,
+                    source.card,
+                    source.site,
+                    specs,
+                    rules,
+                )?;
+            }
+            return Ok(());
+        }
+        for &id in self
+            .world()
+            .members(self.zones().battlefield_cards)
+            .unwrap_or_default()
+        {
+            let Some(state) = self.world().entity(id) else {
+                continue;
+            };
+            if !has_copy_layer && self.rules.battlefield_might_auras.get(state.definition).is_none()
+            {
+                continue;
+            }
+            let card = EntityRef {
+                entity: id,
+                incarnation: state.incarnation,
+            };
+            let definition = if has_copy_layer {
+                let Some(definition) = board.card_definition(card) else {
                     continue;
-                }
-                let actor = self.controller(card).unwrap_or(self.turn.active());
-                for &target in &targets {
-                    for modifier in spec.modifiers_for_actor(&board, card, target, actor)? {
-                        let VmModifier::AddStat { stat, amount } = modifier else {
-                            return Err(
-                                VmError::Malformed("unhandled battlefield stat modifier").into()
-                            );
-                        };
-                        rules.push(LayerRule {
-                            layer: u8::try_from(spec.layer.id)?,
-                            timestamp: 0,
-                            source: Some(card),
-                            duration: LayerDuration::Ongoing,
-                            predicate: LayerPredicate::Entity(target),
-                            operation: LayerOp::AddStat {
-                                index: u8::try_from(stat)?,
-                                amount,
-                            },
-                        });
-                    }
+                };
+                definition
+            } else {
+                state.definition
+            };
+            let Some(specs) = self.rules.battlefield_might_auras.get(definition) else {
+                continue;
+            };
+            let Some(site) =
+                tcg_ir::eval::ExprHost::associated_zone(board, self.rules.site_relation, card)
+            else {
+                continue;
+            };
+            self.push_battlefield_might_specs(board, card, site, specs, rules)?;
+        }
+        Ok(())
+    }
+
+    fn push_battlefield_might_specs(
+        &self,
+        board: &BoardView<'_, '_>,
+        card: EntityRef,
+        site: ZoneId,
+        specs: &[tcg_ir::static_spec::StaticSpecRef<'_>],
+        rules: &mut Vec<LayerRule>,
+    ) -> Result<()> {
+        use tcg_core::derived::{LayerDuration, LayerOp, LayerPredicate};
+        use tcg_ir::vm::VmModifier;
+
+        let members = self.world().members(site).unwrap_or_default();
+        if members.is_empty() {
+            return Ok(());
+        }
+        let actor = self.controller(card).unwrap_or(self.turn.active());
+        for spec in specs {
+            let layer = u8::try_from(spec.layer.id)?;
+            for &id in members {
+                let Some(target) = self.world().bind_entity(id) else {
+                    continue;
+                };
+                for modifier in spec.modifiers_for_actor(board, card, target, actor)? {
+                    let VmModifier::AddStat { stat, amount } = modifier else {
+                        return Err(
+                            VmError::Malformed("unhandled battlefield stat modifier").into()
+                        );
+                    };
+                    rules.push(LayerRule {
+                        layer,
+                        timestamp: 0,
+                        source: Some(card),
+                        duration: LayerDuration::Ongoing,
+                        predicate: LayerPredicate::Entity(target),
+                        operation: LayerOp::AddStat {
+                            index: u8::try_from(stat)?,
+                            amount,
+                        },
+                    });
                 }
             }
         }
-        Ok(rules)
+        Ok(())
     }
 }

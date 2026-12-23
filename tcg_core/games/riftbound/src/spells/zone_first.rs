@@ -299,7 +299,7 @@ impl<'p> Spells<'p> {
         option: SpellOption,
         rule: ZoneFirstRef<'_>,
     ) -> Vec<Field> {
-        let association = pack_symbol(self.pack, "relation", "site");
+        let association = self.site_relation;
         let locked = match option.origin {
             SpellOrigin::Concealed { site, .. } if rule.use_locked_zone => Some(site),
             _ => None,

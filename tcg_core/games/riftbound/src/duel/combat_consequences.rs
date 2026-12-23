@@ -47,7 +47,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             return Ok(HostStep::Complete(()));
         }
         let might =
-            pack_symbol(self.pack, "stat", "might").ok_or(MatchError::MissingSymbol("might"))?;
+            self.rules.symbols.stat_might.ok_or(MatchError::MissingSymbol("might"))?;
         let sampled = self
             .view()
             .combat_or_derived_might(origin.source, might)

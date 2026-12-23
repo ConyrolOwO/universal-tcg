@@ -241,7 +241,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 .matches_resolution(&eval, target)
                 .map_err(host_error)?
         {
-            let layer = pack_symbol(self.pack, "layer", "add_might")
+            let layer = self.rules.symbols.layer_add_might
                 .ok_or(VmError::Malformed("missing add_might layer"))?;
             let amount = i32::try_from(*amount).map_err(host_error)?;
             self.add_board_modifiers(

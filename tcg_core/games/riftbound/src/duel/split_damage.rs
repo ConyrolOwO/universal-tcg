@@ -213,7 +213,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             ));
         };
         let dealer = *dealer;
-        let unit = pack_symbol(self.pack, "card_type", "unit")
+        let unit = self.rules.symbols.card_type_unit
             .ok_or(VmError::Malformed("missing unit type"))?;
         let view = self.view();
         if view.has_card_type(dealer, unit) != Some(true)

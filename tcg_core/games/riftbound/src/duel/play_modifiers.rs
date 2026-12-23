@@ -17,12 +17,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         player: SeatId,
         card_type: u32,
     ) -> std::result::Result<(), VmError> {
-        let is = |name| pack_symbol(self.pack, "card_type", name) == Some(card_type);
-        let locks = if is("spell") {
+        let locks = if self.rules.symbols.card_type_spell == Some(card_type) {
             &mut self.facts.spell_locks
-        } else if is("unit") {
+        } else if self.rules.symbols.card_type_unit == Some(card_type) {
             &mut self.facts.unit_locks
-        } else if is("gear") {
+        } else if self.rules.symbols.card_type_gear == Some(card_type) {
             &mut self.facts.gear_locks
         } else {
             return Err(VmError::Malformed("unsupported play restriction"));
@@ -38,24 +37,26 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         next_only: bool,
         modifier: VmPlayModifier,
     ) -> Result<VmOutcome> {
-        let applies =
-            |name| card_type.is_some() && card_type == pack_symbol(self.pack, "card_type", name);
+        let applies = |target: Option<u32>| card_type.is_some() && card_type == target;
+        let is_unit = applies(self.rules.symbols.card_type_unit);
+        let is_spell = applies(self.rules.symbols.card_type_spell);
+        let is_gear = applies(self.rules.symbols.card_type_gear);
         let seat = usize::from(player.index());
         match modifier {
-            VmPlayModifier::EntryOrientation { orientation } if applies("unit") => {
+            VmPlayModifier::EntryOrientation { orientation } if is_unit => {
                 return self.grant_entry_orientation(player, orientation, next_only);
             }
             VmPlayModifier::CounterBonus {
                 counter,
                 stat,
                 amount,
-            } if applies("unit") && !next_only => {
+            } if is_unit && !next_only => {
                 return self.grant_counter_bonus(player, counter, stat, amount);
             }
             VmPlayModifier::ExtraDestination { zone_kind }
-                if applies("unit")
+                if is_unit
                     && next_only
-                    && pack_symbol(self.pack, "zone", "battlefield") == Some(zone_kind) =>
+                    && self.rules.symbols.zone_battlefield == Some(zone_kind) =>
             {
                 self.facts.next_unit_any_site[seat] = true;
             }
@@ -65,29 +66,29 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 return self.waive_placement_cost(player, zone_kind);
             }
             VmPlayModifier::GrantKeyword { keyword }
-                if applies("unit")
+                if is_unit
                     && next_only
-                    && pack_symbol(self.pack, "keyword", "Accelerate") == Some(keyword) =>
+                    && self.rules.symbols.kw_accelerate == Some(keyword) =>
             {
                 self.facts.next_unit_accelerate[seat] = true;
             }
-            VmPlayModifier::BonusDamage { amount } if applies("spell") && next_only => {
+            VmPlayModifier::BonusDamage { amount } if is_spell && next_only => {
                 let bonus = &mut self.facts.next_spell_damage[seat];
                 *bonus = bonus
                     .checked_add(amount)
                     .ok_or(MatchError::OrdinalOverflow)?;
             }
             VmPlayModifier::WaiveResource { resource, maximum }
-                if applies("gear")
+                if is_gear
                     && next_only
-                    && pack_symbol(self.pack, "resource", "energy") == Some(resource) =>
+                    && self.rules.symbols.res_energy == Some(resource) =>
             {
                 self.facts.gear_waivers[seat].push(maximum);
             }
             VmPlayModifier::WaiveResource { resource, maximum }
-                if applies("spell")
+                if is_spell
                     && next_only
-                    && pack_symbol(self.pack, "resource", "energy") == Some(resource) =>
+                    && self.rules.symbols.res_energy == Some(resource) =>
             {
                 self.facts.spell_waivers[seat].push(maximum);
             }

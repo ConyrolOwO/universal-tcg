@@ -174,8 +174,8 @@ impl<'p> Duel<'p, Xoshiro256PlusPlus> {
             )));
         }
 
-        let runes = pack_symbol(self.pack, "card_type", "rune");
-        let battlefields = pack_symbol(self.pack, "card_type", "battlefield");
+        let runes = self.rules.symbols.card_type_rune;
+        let battlefields = self.rules.symbols.card_type_battlefield;
         let card_partition = |definition: CardDefId| {
             let printed = self.pack.cards.get(definition.0 as usize)?;
             if runes.is_some_and(|kind| has_type(printed, kind)) {
@@ -324,7 +324,7 @@ impl<'p> Duel<'p, Xoshiro256PlusPlus> {
         if zones.len() != assignment.len() {
             return Err(SamplingError::ViolatesKnownConstraints);
         }
-        let hidden = pack_symbol(self.pack, "keyword", "Hidden").and_then(|k| u8::try_from(k).ok());
+        let hidden = self.rules.symbols.kw_hidden.and_then(|k| u8::try_from(k).ok());
         let mut cards = BTreeMap::new();
         for zone in zones {
             let supplied = assignment
@@ -420,7 +420,7 @@ impl<'p> Duel<'p, Xoshiro256PlusPlus> {
         // Sampling and game-play randomness are separately seeded, including after a retry.
         let mut rng = Xoshiro256PlusPlus::from_seed(world_seed ^ 0x9e37_79b9_7f4a_7c15);
         let mut assignments: BTreeMap<ZoneId, Vec<HiddenCard>> = BTreeMap::new();
-        let hidden_keyword = pack_symbol(self.pack, "keyword", "Hidden")
+        let hidden_keyword = self.rules.symbols.kw_hidden
             .and_then(|keyword| u8::try_from(keyword).ok());
         for (index, partitions) in remaining.into_iter().enumerate() {
             let seat = self.entry.observers[index].observe_view().viewer;

@@ -148,13 +148,13 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         event.payload.from = Some(site.site);
         event.payload.to = Some(destination);
         event.lki.push(before);
-        let captures = self.rules.triggers.capture_filtered(
+        let captures = self.rules.triggers.capture_board_donor(
             self.world(),
             &self.view(),
             &event,
             self.turn.active(),
             |_, _| 0,
-            |donor| donor == site.card,
+            site.card,
         )?;
         self.observe_causal_event_and_triggers(&event, &captures);
         self.append_trigger_captures(captures)?;

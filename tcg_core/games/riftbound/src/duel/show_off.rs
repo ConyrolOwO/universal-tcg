@@ -22,7 +22,6 @@ pub const SKIP_SHOW_OFF: u16 = 0x28a;
 pub const CHOOSE_SHOW_OFF_SECONDARY: u16 = 0x28b;
 pub use predict_many::{ORDER_SHOWN_DECK_CARD, RECYCLE_SHOWN_DECK_CARD};
 pub(super) const READY_SECONDARY: &str = "ready_disclosed_selection";
-pub(super) const COMPLETED_DISCLOSURE: &str = "object_disclosed";
 pub(super) const PREDICT_POWER: &str = "predict_disclosed_power";
 pub(super) const PREDICT_PREFIX: &str = "predict_deck_prefix";
 
@@ -383,9 +382,12 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         else {
             return Ok(None);
         };
-        Ok(read_play_spec(self.pack, definition)
-            .map_err(crate::spells::SpellError::Spec)?
-            .and_then(|play| play.object_disclosure))
+        Ok(self
+            .rules
+            .disclosure_cards
+            .get(definition.0 as usize)
+            .copied()
+            .flatten())
     }
 
     fn disclosure_donors(
@@ -421,8 +423,11 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 })
             })
         };
-        let allowed_types =
-            ["unit", "gear", "spell"].map(|kind| pack_symbol(self.pack, "card_type", kind));
+        let allowed_types = [
+            self.rules.symbols.card_type_unit,
+            self.rules.symbols.card_type_gear,
+            self.rules.symbols.card_type_spell,
+        ];
         (0..self.world().zone_count())
             .map(ZoneId)
             .filter_map(|zone| {
@@ -597,7 +602,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                     }
                     // Snapshot the characteristic before the item enters the chain.
                     // A disclosed hand card has its printed value, not battlefield bonuses.
-                    let might = pack_symbol(self.pack, "stat", "might")
+                    let might = self.rules.symbols.stat_might
                         .and_then(|stat| {
                             if self.is_board_zone(zone) {
                                 self.derived_stat(donor, stat)

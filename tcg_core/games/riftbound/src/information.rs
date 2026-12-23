@@ -94,6 +94,11 @@ pub struct InformationScopes {
 }
 
 impl InformationScopes {
+    #[inline]
+    pub(crate) fn has_departures_to_prune(&self) -> bool {
+        !self.public_hand_cards.is_empty() || !self.hands.is_empty()
+    }
+
     pub(crate) fn remember_public_hand_card(&mut self, card: EntityRef, hand: ZoneId) {
         if !self.public_hand_cards.contains(&(card, hand)) {
             self.public_hand_cards.push((card, hand));
@@ -333,10 +338,15 @@ pub struct InformationView<'a, 'p> {
 }
 
 impl InformationView<'_, '_> {
-    pub(crate) fn overrides_zone_visibility(&self) -> bool {
-        self.hidden.has_hidden_cards()
-            || !self.scopes.public_hand_cards.is_empty()
-            || !self.scopes.hands.is_empty()
+    pub(crate) fn override_zone_mask(&self) -> u128 {
+        let mut mask = self.hidden.override_zone_mask();
+        for &(_, zone) in &self.scopes.public_hand_cards {
+            mask |= 1u128 << zone.0;
+        }
+        for snapshot in &self.scopes.hands {
+            mask |= 1u128 << snapshot.zone.0;
+        }
+        mask
     }
 
     pub(crate) fn with_disclosed_facedown(mut self, source: Option<EntityRef>) -> Self {

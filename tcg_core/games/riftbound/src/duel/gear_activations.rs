@@ -122,10 +122,26 @@ impl ActivatedGear {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum AuraTargetScope {
+    SelfOnly,
+    AttachedHost,
+    BoardZones,
+}
+
 #[derive(Clone)]
 pub(super) struct GearActivations<'p> {
     profiles: Vec<Profile<'p>>,
+    slot_to_profile: Vec<(u16, u16)>,
+    card_profiles: Vec<(u16, u16)>,
+    card_own_timing_mask: Vec<u8>,
+    own_timing_zone_masks: [u128; 3],
     grants: Vec<usize>,
+    card_is_grant_donor: Vec<bool>,
+    grant_donor_defs: Vec<CardDefId>,
+    grant_donor_zone_mask: u128,
+    aura_table: crate::symbols::CardRuleTable<(AuraTargetScope, StaticSpecRef<'p>)>,
+    board_target_zone_mask: u128,
     pub(super) tags: Vec<&'p str>,
 }
 
@@ -137,11 +153,33 @@ struct Profile<'p> {
     aura: Option<StaticSpecRef<'p>>,
     caps: ActivationCaps,
     donor_filter: Option<u32>,
+    timing: Timing,
+    exhausts_source: bool,
+    offers_exhaust_price: bool,
+    target_priced: bool,
+    active_zone_mask: u128,
+    target_zone_mask: u128,
+    destroy_cost_zone_mask: u128,
 }
 
 impl Profile<'_> {
-    fn exhausts_source(&self) -> bool {
-        self.spec
+    fn new<'p>(
+        pack: &'p ArchivedGamePack,
+        spec: ActivationSpecRef<'p>,
+        providers: Vec<StaticSpecRef<'p>>,
+        slot: u16,
+        aura: Option<StaticSpecRef<'p>>,
+        caps: ActivationCaps,
+        donor_filter: Option<u32>,
+    ) -> Profile<'p> {
+        let timing = if matches!(spec.timing, TimingRef::Named(t) if t.name == "reaction") {
+            Timing::Reaction
+        } else if matches!(spec.timing, TimingRef::Named(t) if t.name == "action") {
+            Timing::Action
+        } else {
+            Timing::Main
+        };
+        let exhausts_source = spec
             .cost
             .stages
             .iter()
@@ -149,19 +187,74 @@ impl Profile<'_> {
             .any(|payment| {
                 matches!(payment, PaymentRef::Object {
                     action: ObjectCostActionRef::Exhaust, candidates, count: [1, 1], ..
-                } if self.spec.program().is_self_filter(candidates.index) == Some(true))
-            })
+                } if spec.program().is_self_filter(candidates.index) == Some(true))
+            });
+        let offers_exhaust_price = spec.cost.stages[0].payments.iter().any(|payment| {
+            matches!(
+                payment,
+                PaymentRef::Object {
+                    action: ObjectCostActionRef::Exhaust,
+                    count: [0, 1],
+                    bind: Some(_),
+                    ..
+                }
+            )
+        });
+        let target_priced = caps.is_equip
+            && spec.cost.stages[0].payments.iter().any(|payment| {
+                matches!(payment, PaymentRef::Resource { resource, amount, .. }
+                if resource.name == "energy"
+                    && spec.program().node_tag(amount.index) != Some(symbol_tag("constant")))
+            });
+        let active_zone_mask = crate::symbols::zone_kind_mask(&spec.active_zones);
+        let target_zone_mask = spec.targets.first().map_or(u128::MAX, |target| {
+            tcg_ir::eval::filter_zone_kind_mask(pack, spec.program(), target.item_filter.index)
+        });
+        let destroy_cost_zone_mask = if caps.consumes_source != SourceConsumption::Destroy {
+            spec.cost.stages[0]
+                .payments
+                .iter()
+                .find_map(|payment| match payment {
+                    PaymentRef::Object {
+                        action: ObjectCostActionRef::Destroy,
+                        candidates,
+                        ..
+                    } => Some(tcg_ir::eval::filter_zone_kind_mask(
+                        pack,
+                        spec.program(),
+                        candidates.index,
+                    )),
+                    _ => None,
+                })
+                .unwrap_or(u128::MAX)
+        } else {
+            u128::MAX
+        };
+        Profile {
+            spec,
+            providers,
+            slot,
+            aura,
+            caps,
+            donor_filter,
+            timing,
+            exhausts_source,
+            offers_exhaust_price,
+            target_priced,
+            active_zone_mask,
+            target_zone_mask,
+            destroy_cost_zone_mask,
+        }
     }
 
+    #[inline]
+    fn exhausts_source(&self) -> bool {
+        self.exhausts_source
+    }
+
+    #[inline]
     fn timing(&self) -> Timing {
-        if matches!(self.spec.timing, TimingRef::Named(timing) if timing.name == "reaction") {
-            return Timing::Reaction;
-        }
-        if matches!(self.spec.timing, TimingRef::Named(timing) if timing.name == "action") {
-            Timing::Action
-        } else {
-            Timing::Main
-        }
+        self.timing
     }
 
     fn usage_attempt(&self, actor: SeatId, source: EntityRef, turn: u32) -> UsageAttempt {
@@ -693,14 +786,15 @@ impl<'p> GearActivations<'p> {
                         if !rules.is_empty() {
                             grants.push(profiles.len());
                         }
-                        profiles.push(Profile {
+                        profiles.push(Profile::new(
+                            pack,
                             spec,
-                            slot: u16::try_from(slot)?,
-                            providers: rules,
-                            aura: None,
+                            rules,
+                            u16::try_from(slot)?,
+                            None,
                             caps,
-                            donor_filter: None,
-                        });
+                            None,
+                        ));
                     }
                     continue;
                 }
@@ -714,14 +808,15 @@ impl<'p> GearActivations<'p> {
                     None
                 };
                 let donor_filter = exhaust_donor_filter(&spec);
-                profiles.push(Profile {
-                    providers: Vec::new(),
-                    donor_filter,
+                profiles.push(Profile::new(
+                    pack,
                     spec,
-                    slot: u16::try_from(slot)?,
+                    Vec::new(),
+                    u16::try_from(slot)?,
                     aura,
                     caps,
-                });
+                    donor_filter,
+                ));
             }
         }
         let tags = if profiles.iter().any(|profile| profile.caps.is_named_tag) {
@@ -729,15 +824,119 @@ impl<'p> GearActivations<'p> {
         } else {
             Vec::new()
         };
+        let mut aura_buckets = vec![Vec::new(); pack.cards.len()];
+        for profile in &profiles {
+            if let Some(aura) = &profile.aura {
+                let idx = profile.spec.card.0 as usize;
+                if !aura_buckets[idx].iter().any(|(_, existing): &(AuraTargetScope, StaticSpecRef<'_>)| {
+                    existing.card == aura.card && existing.id.index == aura.id.index
+                }) {
+                    let scope = if aura.is_self_targeted() {
+                        AuraTargetScope::SelfOnly
+                    } else if profile.caps.is_equip {
+                        AuraTargetScope::AttachedHost
+                    } else {
+                        AuraTargetScope::BoardZones
+                    };
+                    aura_buckets[idx].push((scope, aura.clone()));
+                }
+            }
+        }
+        let aura_table = crate::symbols::CardRuleTable::from_grouped(
+            pack.cards.len(),
+            aura_buckets,
+            |(_, spec)| crate::symbols::zone_kind_mask(&spec.active_zones),
+        );
+        let mut board_target_zone_mask = 0u128;
+        for kind in [
+            pack_symbol(pack, "zone", "base"),
+            pack_symbol(pack, "zone", "battlefield"),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if kind < 128 {
+                board_target_zone_mask |= 1u128 << kind;
+            }
+        }
+        let mut grant_donor_defs = Vec::new();
+        let mut grant_donor_zone_mask = 0u128;
+        for &index in &grants {
+            let profile = &profiles[index];
+            if !grant_donor_defs.contains(&profile.spec.card) {
+                grant_donor_defs.push(profile.spec.card);
+            }
+            for rule in &profile.providers {
+                grant_donor_zone_mask |= crate::symbols::zone_kind_mask(&rule.active_zones);
+            }
+        }
+        grant_donor_defs.sort_unstable();
+        let mut card_is_grant_donor = vec![false; pack.cards.len()];
+        for &def in &grant_donor_defs {
+            if let Some(slot) = card_is_grant_donor.get_mut(def.0 as usize) {
+                *slot = true;
+            }
+        }
+        let mut card_profiles = vec![(0u16, 0u16); pack.cards.len()];
+        let mut card_own_timing_mask = vec![0u8; pack.cards.len()];
+        let mut own_timing_zone_masks = [0u128; 3];
+        let mut cursor = 0usize;
+        while cursor < profiles.len() {
+            let def = profiles[cursor].spec.card;
+            let start = cursor;
+            let mut mask = 0u8;
+            while cursor < profiles.len() && profiles[cursor].spec.card == def {
+                if profiles[cursor].providers.is_empty() {
+                    match profiles[cursor].timing {
+                        Timing::Main => {
+                            mask |= 1 << 0;
+                            own_timing_zone_masks[0] |= profiles[cursor].active_zone_mask;
+                        }
+                        Timing::Action => {
+                            mask |= 1 << 1;
+                            own_timing_zone_masks[1] |= profiles[cursor].active_zone_mask;
+                        }
+                        Timing::Reaction => {
+                            mask |= 1 << 2;
+                            own_timing_zone_masks[2] |= profiles[cursor].active_zone_mask;
+                        }
+                        Timing::Resource => {}
+                    }
+                }
+                cursor += 1;
+            }
+            if let Some(slot) = card_profiles.get_mut(def.0 as usize) {
+                *slot = (start as u16, cursor as u16);
+            }
+            if let Some(slot) = card_own_timing_mask.get_mut(def.0 as usize) {
+                *slot = mask;
+            }
+        }
+        let mut slot_to_profile: Vec<(u16, u16)> = profiles
+            .iter()
+            .enumerate()
+            .map(|(index, profile)| (profile.slot, index as u16))
+            .collect();
+        slot_to_profile.sort_unstable_by_key(|&(slot, _)| slot);
         Ok(Self {
             profiles,
+            slot_to_profile,
+            card_profiles,
+            card_own_timing_mask,
+            own_timing_zone_masks,
             grants,
+            card_is_grant_donor,
+            grant_donor_defs,
+            grant_donor_zone_mask,
+            aura_table,
+            board_target_zone_mask,
             tags,
         })
     }
 
     pub(super) fn retained_return_binding(&self, slot: u32) -> Option<(u32, u32)> {
-        let profile = self.profiles.iter().find(|p| u32::from(p.slot) == slot)?;
+        let slot = u16::try_from(slot).ok()?;
+        let profile = self.profile_by_slot(slot)?;
         let [binding, _, _] = *profile.spec.body.as_slice() else {
             return None;
         };
@@ -769,79 +968,183 @@ impl<'p> GearActivations<'p> {
             .any(|profile| profile.caps.is_named_tag)
     }
 
-    fn profiles_for(&self, definition: CardDefId) -> &[Profile<'p>] {
-        let start = self
-            .profiles
-            .partition_point(|profile| profile.spec.card < definition);
-        let end = self.profiles[start..].partition_point(|profile| profile.spec.card == definition);
-        &self.profiles[start..start + end]
+    pub(super) fn own_timing_rule_info(&self) -> (&[u8], [u128; 3]) {
+        (&self.card_own_timing_mask, self.own_timing_zone_masks)
     }
 
-    pub(super) fn aura_layers(&self, board: &impl ExprHost) -> Result<Vec<LayerRule>> {
-        let mut rules = Vec::new();
-        if self.profiles.iter().all(|profile| profile.aura.is_none()) {
-            return Ok(rules);
+    pub(super) fn aura_rule_info(
+        &self,
+    ) -> (
+        &crate::symbols::CardRuleTable<(AuraTargetScope, StaticSpecRef<'p>)>,
+        u128,
+    ) {
+        (&self.aura_table, self.aura_table.active_zone_mask())
+    }
+
+    #[inline]
+    fn profile_by_slot(&self, slot: u16) -> Option<&Profile<'p>> {
+        let idx = self
+            .slot_to_profile
+            .binary_search_by_key(&slot, |&(s, _)| s)
+            .ok()?;
+        let (_, profile_index) = self.slot_to_profile[idx];
+        self.profiles.get(usize::from(profile_index))
+    }
+
+    #[inline]
+    fn profiles_for(&self, definition: CardDefId) -> &[Profile<'p>] {
+        let Some(&(start, end)) = self.card_profiles.get(definition.0 as usize) else {
+            return &[];
+        };
+        &self.profiles[usize::from(start)..usize::from(end)]
+    }
+
+    #[inline]
+    fn own_timing_mask(&self, definition: CardDefId) -> u8 {
+        self.card_own_timing_mask
+            .get(definition.0 as usize)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    #[inline]
+    fn is_grant_donor(&self, definition: CardDefId) -> bool {
+        self.card_is_grant_donor
+            .get(definition.0 as usize)
+            .copied()
+            .unwrap_or(false)
+    }
+
+    pub(super) fn append_aura_layers(
+        &self,
+        world: &WorldState,
+        board: &impl ExprHost,
+        has_copy_layer: bool,
+        facts: &BoardFacts,
+        attached_relation: Option<u32>,
+        rules: &mut Vec<LayerRule>,
+    ) -> Result<()> {
+        if self.aura_table.is_empty() {
+            return Ok(());
         }
-        let entities = board.entities();
-        for source in entities.iter().copied() {
-            let Some(aura) = self.profiles.iter().find_map(|profile| {
-                (board.card_definition(source) == Some(profile.spec.card))
-                    .then_some(profile.aura.as_ref())
-                    .flatten()
-            }) else {
+        let mask = self.aura_table.active_zone_mask();
+        let mut board_targets: Option<Vec<EntityRef>> = None;
+        for zone in (0..world.zone_count()).map(ZoneId) {
+            let Some(zone_state) = world.zone(zone) else {
                 continue;
             };
-            if !board
-                .entity_zone(source)
-                .and_then(|zone| board.zone_kind(zone))
-                .is_some_and(|kind| aura.active_zones.iter().any(|zone| zone.id == kind))
-            {
+            let kind = u32::from(zone_state.kind);
+            if mask != u128::MAX && (kind >= 128 || (mask & (1u128 << kind)) == 0) {
                 continue;
             }
-            let layer = u8::try_from(aura.layer.id)?;
-            for target in entities.iter().copied() {
-                for modifier in aura.modifiers_for(board, source, target)? {
-                    let operation = match modifier {
-                        VmModifier::AddStat { stat, amount } => LayerOp::AddStat {
-                            index: u8::try_from(stat)?,
-                            amount,
-                        },
-                        VmModifier::AddKeyword {
-                            keyword,
-                            argument: None,
-                        } => LayerOp::Keyword {
-                            keyword: u8::try_from(keyword)?,
-                            present: true,
-                        },
-                        _ => {
-                            return Err(VmError::HostFailure(
-                                "unsupported Gear aura modifier".into(),
-                            )
-                            .into());
-                        }
+            for &id in world.members(zone).unwrap_or_default() {
+                let Some(state) = world.entity(id) else {
+                    continue;
+                };
+                if !has_copy_layer && self.aura_table.get(state.definition).is_none() {
+                    continue;
+                }
+                let source = EntityRef {
+                    entity: id,
+                    incarnation: state.incarnation,
+                };
+                let def = if has_copy_layer {
+                    let Some(def) = board.card_definition(source) else {
+                        continue;
                     };
-                    rules.push(LayerRule {
-                        layer,
-                        timestamp: 0,
-                        source: Some(source),
-                        duration: LayerDuration::Ongoing,
-                        predicate: LayerPredicate::Entity(target),
-                        operation,
-                    });
+                    def
+                } else {
+                    state.definition
+                };
+                let Some(auras) = self.aura_table.get(def) else {
+                    continue;
+                };
+                for (scope, aura) in auras {
+                    if !aura.active_zones.iter().any(|z| z.id == kind) {
+                        continue;
+                    }
+                    let layer = u8::try_from(aura.layer.id)?;
+                    let push_target =
+                        |target: EntityRef, rules: &mut Vec<LayerRule>| -> Result<()> {
+                            for modifier in aura.modifiers_for(board, source, target)? {
+                                let operation = match modifier {
+                                    VmModifier::AddStat { stat, amount } => LayerOp::AddStat {
+                                        index: u8::try_from(stat)?,
+                                        amount,
+                                    },
+                                    VmModifier::AddKeyword {
+                                        keyword,
+                                        argument: None,
+                                    } => LayerOp::Keyword {
+                                        keyword: u8::try_from(keyword)?,
+                                        present: true,
+                                    },
+                                    _ => {
+                                        return Err(VmError::HostFailure(
+                                            "unsupported Gear aura modifier".into(),
+                                        )
+                                        .into());
+                                    }
+                                };
+                                rules.push(LayerRule {
+                                    layer,
+                                    timestamp: 0,
+                                    source: Some(source),
+                                    duration: LayerDuration::Ongoing,
+                                    predicate: LayerPredicate::Entity(target),
+                                    operation,
+                                });
+                            }
+                            Ok(())
+                        };
+                    match scope {
+                        AuraTargetScope::SelfOnly => {
+                            push_target(source, rules)?;
+                        }
+                        AuraTargetScope::AttachedHost => {
+                            if let Some(host) = attached_relation
+                                .and_then(|rel| facts.relation_target(rel, source))
+                            {
+                                push_target(host, rules)?;
+                            }
+                        }
+                        AuraTargetScope::BoardZones => {
+                            let targets = board_targets.get_or_insert_with(|| {
+                                let tmask = self.board_target_zone_mask;
+                                let mut list = Vec::with_capacity(16);
+                                for tz in (0..world.zone_count()).map(ZoneId) {
+                                    if let Some(zs) = world.zone(tz) {
+                                        let tk = u32::from(zs.kind);
+                                        if tk < 128 && (tmask & (1u128 << tk)) != 0 {
+                                            for &tid in world.members(tz).unwrap_or_default() {
+                                                if let Some(t) = world.bind_entity(tid) {
+                                                    list.push(t);
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                                list
+                            });
+                            for &target in targets.iter() {
+                                push_target(target, rules)?;
+                            }
+                        }
+                    }
                 }
             }
         }
-        Ok(rules)
+        Ok(())
     }
 
     pub(super) fn has_auras(&self) -> bool {
-        self.profiles.iter().any(|profile| profile.aura.is_some())
+        !self.aura_table.is_empty()
     }
 
     pub(super) fn is_equipment(&self, definition: CardDefId) -> bool {
-        self.profiles
+        self.profiles_for(definition)
             .iter()
-            .any(|profile| profile.spec.card == definition && profile.caps.is_equip)
+            .any(|profile| profile.caps.is_equip)
     }
 }
 

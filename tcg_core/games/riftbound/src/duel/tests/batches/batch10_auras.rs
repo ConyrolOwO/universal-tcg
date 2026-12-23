@@ -317,7 +317,7 @@ fn aurok_affects_only_empowered_allies_and_renekton_crosses_ten_once() {
     let ally = put(&mut g, "renekton-brute", A, SeatZone::Base);
     let other = put(&mut g, "daring-poro", A, SeatZone::Base);
     let enemy = put(&mut g, "renekton-brute", B, SeatZone::Base);
-    g.mighty = mighty::Mighty::read(pack.body, g.world(), &g.rules.triggers);
+    g.mighty = mighty::Mighty::read(&g.rules.symbols, g.world(), &g.rules.triggers);
     g.set_board_counter(B, enemy, g.rules.showdown_members.empowered_counter(), 1)
         .unwrap();
     let mut s = Session::new(g);

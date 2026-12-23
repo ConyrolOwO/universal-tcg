@@ -42,8 +42,8 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 .fury_spell_targets
                 .insert(id.get(), (actor, targets.clone()));
         }
-        let unit = pack_symbol(self.pack, "card_type", "unit");
-        let gear = pack_symbol(self.pack, "card_type", "gear");
+        let unit = self.rules.symbols.card_type_unit;
+        let gear = self.rules.symbols.card_type_gear;
         let eligible = declared.is_some_and(|entry| match &entry.payload {
             Item::Spell(_) => true,
             Item::Trigger { prepared, .. } => unit.is_some_and(|kind| {
@@ -201,7 +201,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .map(|card| card.object)
             .collect();
         let stat =
-            pack_symbol(self.pack, "stat", "might").ok_or(MatchError::MissingSymbol("might"))?;
+            self.rules.symbols.stat_might.ok_or(MatchError::MissingSymbol("might"))?;
         for object in moved {
             let mut event =
                 self.caused_board_event(kind, player, Some(object), Some(origin.source));

@@ -367,14 +367,14 @@ fn actual_scopes_pay_only_the_matching_printed_spell_gear_or_showdown_price() {
         smite.power,
         PowerRequirement::OneOf {
             amount: 1,
-            domains: vec![RuneDomain::Fury]
+            domains: crate::resources::DomainList::single(RuneDomain::Fury)
         }
     );
     assert_eq!(
         henge.power,
         PowerRequirement::OneOf {
             amount: 1,
-            domains: vec![RuneDomain::Body]
+            domains: crate::resources::DomainList::single(RuneDomain::Body)
         }
     );
     let dirk = card(pack.body, "riftbound:serrated-dirk");
@@ -427,7 +427,7 @@ fn actual_scopes_pay_only_the_matching_printed_spell_gear_or_showdown_price() {
                 energy: 0,
                 power: PowerRequirement::OneOf {
                     amount: u32::try_from(eval.int(amount.index).unwrap()).unwrap(),
-                    domains: vec![RuneDomain::Fury],
+                    domains: crate::resources::DomainList::single(RuneDomain::Fury),
                 },
             };
             &actual_equip_fee
