@@ -1,0 +1,37 @@
+card: riftbound:primordial-roar
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: inherit}
+  object_disclosure:
+    card_type: unit
+  targets:
+    - bind: victim
+      count: [1, 1]
+      item_filter:
+        kind: all
+        filters:
+          - {kind: card_type, card_type: unit}
+          - {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: branch
+        condition:
+          kind: compare
+          comparison: {kind: greater}
+          left: {kind: counter, entity: {kind: self}, counter: object_disclosed}
+          right: {kind: constant, value: 0}
+        then:
+          - op: for_each
+            entities: {kind: target, bind: victim}
+            bind: chosen
+            body:
+              - op: emit_intent
+                intent:
+                  kind: deal_damage
+                  source: {kind: self}
+                  target: {kind: entity, entity: {kind: register, name: chosen}}
+                  amount: {kind: counter, entity: {kind: self}, counter: disclosed_might}
+        else: []

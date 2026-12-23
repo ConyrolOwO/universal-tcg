@@ -1,0 +1,34 @@
+card: riftbound:alpha-wildclaw
+static_abilities:
+  - id: rules-local-protection
+    active_zones: [base, battlefield]
+    layer: restrictions
+    filter:
+      kind: all
+      filters:
+        - {kind: card_type, card_type: unit}
+        - {kind: controlled_by, player: {kind: actor}}
+        - {kind: in_zone, zone: {kind: entity_zone, entity: {kind: self}}}
+        - kind: compare
+          comparison: {kind: less}
+          left:
+            kind: if
+            condition:
+              kind: compare
+              comparison: {kind: greater}
+              left: {kind: counter, entity: {kind: current_target}, counter: in_combat}
+              right: {kind: constant, value: 0}
+            then: {kind: derived_stat, entity: {kind: current_target}, stat: combat_might}
+            else: {kind: derived_stat, entity: {kind: current_target}, stat: might}
+          right:
+            kind: if
+            condition:
+              kind: compare
+              comparison: {kind: greater}
+              left: {kind: counter, entity: {kind: self}, counter: in_combat}
+              right: {kind: constant, value: 0}
+            then: {kind: derived_stat, entity: {kind: self}, stat: combat_might}
+            else: {kind: derived_stat, entity: {kind: self}, stat: might}
+    modifiers:
+      - kind: restrict
+        restriction: {kind: target, by: {kind: opponent, player: {kind: actor}}}

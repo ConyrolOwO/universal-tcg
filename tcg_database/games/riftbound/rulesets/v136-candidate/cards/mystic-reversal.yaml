@@ -1,0 +1,26 @@
+card: riftbound:mystic-reversal
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: named, timing: reaction}
+  chain_target:
+    bind: counter_item
+    valid: counter_item_valid
+    kinds: [card]
+    card_type: spell
+    opponent_only: false
+    printed_limits: []
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: branch
+        condition: {kind: input, name: counter_item_valid}
+        then:
+          - op: emit_intent
+            intent:
+              kind: counter_chain_item
+              item: {kind: input, name: counter_item}
+              owner_zone: trash
+              control_instead: {resource: null}
+        else: []

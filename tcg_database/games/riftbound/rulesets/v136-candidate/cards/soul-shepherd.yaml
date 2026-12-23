@@ -1,0 +1,13 @@
+card: riftbound:soul-shepherd
+static_abilities:
+  - id: rules-token-might
+    active_zones: [base, battlefield]
+    layer: unit_stats
+    filter:
+      kind: all
+      filters:
+        - {kind: card_type, card_type: unit}
+        - {kind: controlled_by, player: {kind: actor}}
+        - {kind: is_token}
+    modifiers:
+      - {kind: stat, stat: might, operation: {kind: add}, amount: {kind: constant, value: 1}}

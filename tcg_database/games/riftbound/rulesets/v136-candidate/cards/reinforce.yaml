@@ -1,0 +1,48 @@
+card: riftbound:reinforce
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: inherit}
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: bind
+        bind: looked
+        value: {kind: entity_set, value: {kind: zone_prefix, zone: {kind: owned, zone: deck, owner: {kind: actor}}, count: 5}}
+      - op: emit_intent
+        intent: {kind: reveal, cards: &looked {kind: register, name: looked}, audience: {kind: players, players: [{kind: actor}]}}
+      - op: branch
+        condition:
+          kind: compare
+          comparison: {kind: greater}
+          left: {kind: count, entities: {kind: filtered, entities: *looked, filter: &eligible {kind: card_type, card_type: unit}}}
+          right: {kind: constant, value: 0}
+        then:
+          - op: select_cards
+            player: {kind: actor}
+            visibility: private_search
+            count: [0, 1]
+            filter: {kind: all, filters: [{kind: in_set, entities: *looked}, *eligible]}
+            bind: chosen
+          - op: for_each
+            entities: {kind: register, name: chosen}
+            bind: hit
+            body:
+              - op: emit_intent
+                intent: {kind: move_to_owner, cards: {kind: entities, entities: [&hit {kind: register, name: hit}]}, zone: banish}
+              - op: offer_play
+                player: {kind: actor}
+                optional: false
+                grant:
+                  origin_zones: [banish]
+                  target_filter: {kind: same_allocation, entity: *hit}
+                  timing: {kind: immediate}
+                  cost_override: {kind: discount, adjustments: [{resource: energy, amount: {kind: constant, value: 5}}]}
+                  duration: {kind: one_shot_immediate}
+        else: []
+      - op: emit_intent
+        intent:
+          kind: move_to_owner
+          cards: {kind: filtered, entities: *looked, filter: {kind: zone_kind, zone: deck}}
+          zone: deck

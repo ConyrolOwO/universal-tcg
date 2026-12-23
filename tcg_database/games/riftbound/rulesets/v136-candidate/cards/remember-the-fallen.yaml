@@ -1,0 +1,38 @@
+card: riftbound:remember-the-fallen
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: inherit}
+  targets:
+    - bind: revived
+      count: [0, 3]
+      item_filter:
+        kind: all
+        filters:
+          - {kind: any_of, filters: [{kind: card_type, card_type: unit}, {kind: card_type, card_type: gear}]}
+          - {kind: in_zone, zone: {kind: owned, owner: {kind: actor}, zone: trash}}
+          - kind: compare
+            comparison: {kind: less_or_equal}
+            left: {kind: printed_stat, entity: {kind: current_target}, stat: energy}
+            right: {kind: constant, value: 3}
+          - kind: compare
+            comparison: {kind: less_or_equal}
+            left: {kind: printed_stat, entity: {kind: current_target}, stat: power}
+            right: {kind: constant, value: 1}
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: for_each
+        entities: {kind: target, bind: revived}
+        bind: chosen
+        body:
+          - op: offer_play
+            player: {kind: actor}
+            optional: false
+            grant:
+              origin_zones: [trash]
+              target_filter: {kind: entity, entity: {kind: register, name: chosen}}
+              timing: {kind: immediate}
+              cost_override: {kind: free}
+              duration: {kind: one_shot_immediate}

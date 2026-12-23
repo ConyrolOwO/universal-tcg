@@ -1,0 +1,39 @@
+card: riftbound:satchel-charge
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: named, timing: action}
+  targets:
+    - bind: mover
+      count: [1, 1]
+      item_filter:
+        kind: all
+        filters:
+          - {kind: card_type, card_type: unit}
+          - {kind: controlled_by, player: {kind: actor}}
+          - {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+  declared_zone:
+    target: mover
+    bind: destination
+    public_zones: [battlefield]
+    target_controller_zones: [base]
+    exclude_current: true
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: emit_intent
+        intent:
+          kind: move
+          cards: {kind: target, bind: mover}
+          to: {kind: input, name: destination}
+          reason: relocate
+          preserve_orientation: true
+      - op: emit_intent
+        intent:
+          kind: queue_token_plays
+          player: {kind: actor}
+          token_card: riftbound:bomb
+          count: {kind: constant, value: 1}
+          destination: {kind: zone_kind, zone: battlefield}
+          ready: true

@@ -1,0 +1,48 @@
+card: riftbound:aphelios-exalted
+effects:
+  - kind: triggered
+    id: rules-ready
+    active_zones: &board [base, battlefield]
+    event: &attach {event: equipment_attached, player: {kind: actor}, subject: {kind: entity, entity: {kind: self}}}
+    capture: modal
+    usage_limit: &once {kind: per_incarnation, count: 1, reset: {kind: per_turn}}
+    targets:
+      - bind: selected
+        count: [2, 2]
+        item_filter: {kind: in_zone, zone: {kind: owned, zone: runes, owner: {kind: actor}}}
+    body:
+      - op: emit_intent
+        intent: {kind: set_group_orientation, targets: {kind: target, bind: selected}, orientation: ready}
+  - kind: triggered
+    id: rules-channel
+    active_zones: *board
+    event: *attach
+    capture: modal
+    usage_limit: *once
+    body:
+      - op: emit_intent
+        intent:
+          kind: move_prefix
+          player: {kind: actor}
+          from: {kind: owned, zone: rune_deck, owner: {kind: actor}}
+          to: {kind: owned, zone: runes, owner: {kind: actor}}
+          count: {kind: constant, value: 1}
+          orientation: exhausted
+  - kind: triggered
+    id: rules-buff
+    active_zones: *board
+    event: *attach
+    capture: modal
+    usage_limit: *once
+    targets:
+      - bind: ally
+        count: [1, 1]
+        item_filter:
+          kind: all
+          filters:
+            - {kind: controlled_by, player: {kind: actor}}
+            - {kind: card_type, card_type: unit}
+            - {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+    body:
+      - op: emit_intent
+        intent: {kind: add_counters, counter: buff, targets: {kind: target, bind: ally}, amount: {kind: constant, value: 1}}

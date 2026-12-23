@@ -1,0 +1,19 @@
+card: riftbound:purifier
+static_abilities:
+  - id: rules-equipment-assault
+    active_zones: [legend]
+    layer: keywords
+    filter: {kind: card_type, card_type: unit}
+    modifiers:
+      - kind: add_keyword
+        keyword: Assault
+        argument:
+          kind: count
+          entities:
+            kind: matching
+            filter:
+              kind: all
+              filters:
+                - {kind: related_to, relation: attached, entity: {kind: root_candidate}}
+                - {kind: controlled_by, player: {kind: actor}}
+                - {kind: printed_list_contains, field: tags, item_field: name, value: Equipment}

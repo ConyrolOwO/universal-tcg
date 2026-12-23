@@ -1,0 +1,10 @@
+card: riftbound:fallen-feline
+effects:
+  - kind: triggered
+    id: rules-name
+    active_zones: [base, battlefield]
+    event: {event: completed_play, player: {kind: actor}, subject: {kind: entity, entity: {kind: self}}}
+    body:
+      - op: dialect_op
+        op_id: restrict_opposing_named_play
+        imm_args: [{kind: text, value: spell}, {kind: zone, id: battlefield}]

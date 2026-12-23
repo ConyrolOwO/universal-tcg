@@ -1,0 +1,44 @@
+card: riftbound:detonation-amplifier
+static_abilities:
+  - id: rules-additional-deathknell
+    active_zones: [battlefield]
+    filter:
+      kind: all
+      filters:
+        - {kind: in_zone, zone: &here {kind: entity_zone, entity: {kind: self}}}
+        - {kind: controlled_by, player: {kind: actor}}
+        - {kind: any_of, filters: [{kind: card_type, card_type: unit}, {kind: card_type, card_type: gear}]}
+    layer: deathknell_policy
+    modifiers: [{kind: add_trait, trait_id: additional_deathknell}]
+effects:
+  - kind: triggered
+    id: rules-opponent-hold
+    active_zones: [battlefield]
+    event:
+      event: local_battlefield_hold
+      player: {kind: opponent, player: {kind: actor}}
+      to: *here
+    body:
+      - op: emit_intent
+        intent: {kind: destroy, cards: {kind: entities, entities: [{kind: self}]}}
+  - kind: triggered
+    id: rules-play
+    active_zones: [battlefield]
+    event: {event: play_card, subject: &self {kind: entity, entity: {kind: self}}}
+    optional: true
+    finalization_cost:
+      stages:
+        - payments:
+            - kind: object
+              action: {kind: destroy}
+              candidates:
+                kind: all
+                filters:
+                  - {kind: not, filter: *self}
+                  - {kind: controlled_by, player: {kind: actor}}
+                  - {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+                  - {kind: any_of, filters: [{kind: card_type, card_type: unit}, {kind: card_type, card_type: gear}]}
+              count: [1, 1]
+    body:
+      - op: emit_intent
+        intent: {kind: draw, player: {kind: actor}, count: {kind: constant, value: 1}}

@@ -1,0 +1,23 @@
+card: riftbound:starry-eyed-songstress
+static_abilities:
+  - id: rules-discount
+    active_zones: [legend]
+    layer: optional_play_cost
+    filter: {kind: card_type, card_type: spell}
+    condition:
+      kind: matches
+      entity: {kind: self}
+      filter:
+        kind: all
+        filters:
+          - {kind: controlled_by, player: {kind: actor}}
+          - {kind: orientation, orientation: ready}
+    modifiers:
+      - kind: stat
+        stat: unit_exhaust_cost
+        operation: {kind: set}
+        amount: {kind: constant, value: 3}
+      - kind: play_cost_discount
+        adjustment: {resource: energy, amount: {kind: constant, value: 2}, floor: 0}
+        active_turn_only: false
+        first_matching_play_each_turn: false

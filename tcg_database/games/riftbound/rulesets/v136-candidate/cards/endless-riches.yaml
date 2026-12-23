@@ -1,0 +1,29 @@
+card: riftbound:endless-riches
+static_abilities:
+  - id: rules-access
+    active_zones: [base, battlefield]
+    layer: traits
+    filter: &self {kind: entity, entity: {kind: self}}
+    modifiers:
+      - {kind: add_trait, trait_id: skip_draw_phase}
+      - {kind: add_trait, trait_id: play_from_trash}
+      - {kind: add_trait, trait_id: banish_non_deck_trash}
+effects:
+  - kind: triggered
+    id: rules-play
+    active_zones: [base, battlefield]
+    event: {event: completed_play, player: {kind: actor}, subject: *self}
+    body:
+      - op: emit_intent
+        intent:
+          kind: move_to_owner
+          zone: banish
+          cards:
+            kind: matching
+            filter:
+              kind: any_of
+              filters:
+                - {kind: in_zone, zone: {kind: owned, zone: hand, owner: {kind: actor}}}
+                - {kind: in_zone, zone: {kind: owned, zone: trash, owner: {kind: actor}}}
+      - op: emit_intent
+        intent: {kind: discard_deck_top, player: {kind: actor}, count: {kind: constant, value: 7}}

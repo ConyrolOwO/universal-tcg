@@ -1,0 +1,8 @@
+card: riftbound:annie-fiery
+static_abilities:
+  - id: rules-effect-damage
+    active_zones: [base, battlefield]
+    layer: damage_policy
+    filter: {kind: entity, entity: {kind: self}}
+    modifiers:
+      - {kind: stat, stat: bonus_damage, operation: {kind: add}, amount: {kind: constant, value: 1}}

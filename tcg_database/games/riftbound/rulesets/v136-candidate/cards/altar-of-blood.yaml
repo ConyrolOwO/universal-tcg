@@ -1,0 +1,51 @@
+card: riftbound:altar-of-blood
+replacements:
+- id: paid-heal-exhaust-recall
+  active_zones: [battlefields]
+  filter:
+    intent: destroy
+    subject:
+      kind: all
+      filters:
+        - {kind: card_type, card_type: unit}
+        - {kind: in_zone, zone: {kind: associated, relation: site, entity: {kind: self}}}
+        - kind: compare
+          comparison: {kind: greater}
+          left: {kind: counter, counter: in_combat, entity: {kind: current_target}}
+          right: {kind: constant, value: 0}
+  bind_subject: protected_unit
+  optional: true
+  chooser: {kind: controller, entity: {kind: current_target}}
+  body:
+  - op: replace_original
+  - op: emit_intent
+    intent:
+      kind: pay_cost
+      cost:
+        kind: any_resource
+        resources: [power_body, power_calm, power_chaos, power_fury, power_mind, power_order]
+        amount: {kind: constant, value: 3}
+  - op: emit_intent
+    intent:
+      kind: set_counter
+      target: &ally {kind: target, bind: protected_unit}
+      counter: damage
+      amount: {kind: constant, value: 0}
+  - op: emit_intent
+    intent: {kind: set_orientation, target: *ally, orientation: exhausted}
+  - op: branch
+    condition:
+      kind: not
+      value:
+        kind: zone_equals
+        left: {kind: entity_zone, entity: *ally}
+        right: &base {kind: owned, zone: base, owner: {kind: controller, entity: *ally}}
+    then:
+    - op: emit_intent
+      intent:
+        kind: move
+        cards: {kind: target, bind: protected_unit}
+        to: *base
+        reason: recall
+        preserve_orientation: true
+    else: []

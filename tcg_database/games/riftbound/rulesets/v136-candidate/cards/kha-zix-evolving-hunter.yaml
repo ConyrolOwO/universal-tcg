@@ -1,0 +1,43 @@
+card: riftbound:kha-zix-evolving-hunter
+effects:
+  - kind: triggered
+    id: rules-attack
+    active_zones: [battlefield]
+    event: {event: attack, subject: {kind: entity, entity: {kind: self}}}
+    optional: true
+    chooser: {kind: actor}
+    finalization_cost:
+      stages:
+        - payments:
+            - {kind: resource, resource: experience, amount: {kind: constant, value: 3}}
+    targets:
+      - bind: enemy
+        count: [1, 1]
+        item_filter:
+          kind: all
+          filters:
+            - {kind: card_type, card_type: unit}
+            - {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+            - {kind: in_zone, zone: {kind: entity_zone, entity: {kind: self}}}
+    body:
+      - op: for_each
+        entities: {kind: target, bind: enemy}
+        bind: victim
+        body:
+          - op: emit_intent
+            intent:
+              kind: deal_damage
+              source: {kind: self}
+              target: {kind: entity, entity: {kind: register, name: victim}}
+              amount:
+                kind: max
+                left: {kind: constant, value: 0}
+                right:
+                  kind: if
+                  condition:
+                    kind: compare
+                    comparison: {kind: greater}
+                    left: {kind: counter, entity: {kind: self}, counter: in_combat}
+                    right: {kind: constant, value: 0}
+                  then: {kind: derived_stat, entity: {kind: self}, stat: combat_might}
+                  else: {kind: derived_stat, entity: {kind: self}, stat: might}

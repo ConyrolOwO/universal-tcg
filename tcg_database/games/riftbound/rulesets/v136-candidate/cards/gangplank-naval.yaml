@@ -1,0 +1,56 @@
+card: riftbound:gangplank-naval
+effects:
+  - kind: activated
+    id: rules-empower
+    active_zones: &board [base, battlefield]
+    timing: {kind: named, timing: own_main_priority}
+    cost:
+      stages:
+        - payments:
+            - {kind: resource, resource: power_body, amount: {kind: constant, value: 2}}
+    condition:
+      kind: compare
+      comparison: {kind: equal}
+      left: &level {kind: counter, entity: {kind: self}, counter: empowered}
+      right: &zero {kind: constant, value: 0}
+    body:
+      - op: emit_intent
+        intent:
+          kind: add_counters
+          targets:
+            kind: matching
+            filter:
+              kind: all
+              filters:
+                - &me {kind: entity, entity: {kind: self}}
+                - kind: any_of
+                  filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]
+          counter: empowered
+          amount: {kind: constant, value: 1}
+replacements:
+  - id: chosen-stun
+    active_zones: *board
+    filter:
+      intent: stun
+      subject: *me
+      condition: &empowered {kind: compare, comparison: {kind: greater}, left: *level, right: *zero}
+    bind_subject: guarded
+    body: &strength
+      - op: replace_original
+      - op: emit_intent
+        intent:
+          kind: add_modifier
+          target: {kind: self}
+          layer: add_might
+          modifier: {kind: stat, stat: might, operation: {kind: add}, amount: {kind: constant, value: 3}}
+          duration: {kind: until_end_of_turn}
+  - id: chosen-might-reduction
+    active_zones: *board
+    filter: {intent: reduce_might, subject: *me, condition: *empowered}
+    bind_subject: guarded
+    body: *strength
+  - id: chosen-return
+    active_zones: *board
+    filter: {intent: return_to_hand, subject: *me, condition: *empowered}
+    bind_subject: guarded
+    body: *strength

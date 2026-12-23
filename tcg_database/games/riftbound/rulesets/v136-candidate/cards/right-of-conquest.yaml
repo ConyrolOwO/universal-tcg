@@ -1,0 +1,21 @@
+card: riftbound:right-of-conquest
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: inherit}
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: emit_intent
+        intent: {kind: draw, player: {kind: actor}, count: {kind: constant, value: 1}}
+      - op: emit_intent
+        intent:
+          kind: draw
+          player: {kind: actor}
+          count:
+            kind: count
+            entities:
+              kind: zone_members
+              zone: {kind: zone_kind, zone: battlefields}
+              filter: {kind: controlled_by, player: {kind: actor}}

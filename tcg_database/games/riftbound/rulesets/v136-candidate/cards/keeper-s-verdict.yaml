@@ -1,0 +1,33 @@
+card: riftbound:keeper-s-verdict
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: named, timing: action}
+  targets:
+    - bind: enemy
+      count: [1, 1]
+      item_filter:
+        kind: all
+        filters:
+          - {kind: card_type, card_type: unit}
+          - {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+          - {kind: zone_kind, zone: battlefield}
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: for_each
+        entities: &enemy {kind: target, bind: enemy}
+        bind: card
+        body:
+          - op: choose_mode
+            player: &owner {kind: owner, entity: {kind: register, name: card}}
+            modes:
+              - id: top
+                body:
+                  - op: emit_intent
+                    intent: {kind: move, cards: *enemy, to: &deck {kind: owned, zone: deck, owner: *owner}, position: top, reason: effect, preserve_orientation: true}
+              - id: bottom
+                body:
+                  - op: emit_intent
+                    intent: {kind: move, cards: *enemy, to: *deck, position: bottom, reason: effect, preserve_orientation: true}

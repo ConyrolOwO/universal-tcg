@@ -1,0 +1,63 @@
+card: riftbound:fading-memories
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: inherit}
+  targets:
+    - bind: target
+      count: [1, 1]
+      item_filter:
+        kind: any_of
+        filters:
+          - kind: all
+            filters: [{kind: zone_kind, zone: battlefield}, {kind: card_type, card_type: unit}]
+          - kind: all
+            filters:
+              - {kind: card_type, card_type: gear}
+              - {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: for_each
+        entities: {kind: target, bind: target}
+        bind: permanent
+        body:
+          - op: branch
+            condition: {kind: matches, entity: {kind: register, name: permanent}, filter: {kind: card_type, card_type: unit}}
+            then:
+              - op: emit_intent
+                intent:
+                  kind: grant_keywords
+                  targets: {kind: target, bind: target}
+                  grants: [{keyword: Temporary}]
+                  active_zones: [base, battlefield]
+                  card_type: unit
+                  duration: {kind: static}
+            else:
+              - op: emit_intent
+                intent:
+                  kind: grant_keywords
+                  targets: {kind: target, bind: target}
+                  grants: [{keyword: Temporary}]
+                  active_zones: [base, battlefield]
+                  card_type: gear
+                  duration: {kind: static}
+  - kind: triggered
+    id: rules-expiry
+    active_zones: [base, battlefield]
+    event:
+      event: beginning_phase_start
+      player: {kind: actor}
+      condition:
+        kind: matches
+        entity: {kind: self}
+        filter:
+          kind: all
+          filters:
+            - {kind: controlled_by, player: {kind: actor}}
+            - {kind: keyword, keyword: Temporary}
+    keyword: Temporary
+    body:
+      - op: emit_intent
+        intent: {kind: destroy, cards: {kind: entities, entities: [{kind: self}]}}

@@ -1,0 +1,35 @@
+card: riftbound:vex-mocking
+effects:
+  - kind: triggered
+    id: rules-stunned-here
+    active_zones: [base, battlefield]
+    event:
+      event: enemy_stunned
+      player: {kind: actor}
+      subject: {kind: zone_kind, zone: battlefield}
+    capture: event_destination
+    body:
+      - op: branch
+        condition:
+          kind: matches
+          entity: {kind: self}
+          filter:
+            kind: all
+            filters:
+              - {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+              - {kind: not, filter: {kind: in_zone, zone: &there {kind: input, name: event_destination}}}
+        then:
+          - op: choose_mode
+            player: {kind: actor}
+            modes:
+              - id: move
+                body:
+                  - op: emit_intent
+                    intent:
+                      kind: move
+                      cards: {kind: entities, entities: [{kind: self}]}
+                      to: *there
+                      reason: relocate
+                      preserve_orientation: true
+              - id: stay
+                body: []

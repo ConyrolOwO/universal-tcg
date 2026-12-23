@@ -1,0 +1,99 @@
+card: riftbound:glowstone
+effects:
+  - kind: activated
+    id: rules-empower
+    active_zones: &board [base, battlefield]
+    timing: &timing {kind: named, timing: own_main_priority}
+    condition:
+      kind: compare
+      comparison: {kind: equal}
+      left: {kind: counter, entity: {kind: self}, counter: empowered}
+      right: {kind: constant, value: 0}
+    cost:
+      stages:
+        - payments:
+            - kind: any_resource
+              resources: [power_body, power_calm, power_chaos, power_fury, power_mind, power_order]
+              amount: {kind: constant, value: 2}
+    body:
+      - op: emit_intent
+        intent:
+          kind: add_counters
+          targets:
+            kind: matching
+            filter:
+              kind: all
+              filters:
+                - &self {kind: entity, entity: {kind: self}}
+                - &board_zone {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+          counter: empowered
+          amount: {kind: constant, value: 1}
+  # The two legal recipients in a duel are declared before responses.
+  - kind: activated
+    id: rules-recall-to-me
+    active_zones: *board
+    timing: *timing
+    condition: &ready {kind: matches, entity: {kind: self}, filter: {kind: orientation, orientation: ready}}
+    cost: &fee
+      stages:
+        - payments:
+            - kind: object
+              action: {kind: remove_counter, counter: empowered, amount: {kind: constant, value: 1}}
+              candidates: *self
+              count: [1, 1]
+            - kind: object
+              action: {kind: exhaust}
+              candidates: {kind: all, filters: [*self, {kind: orientation, orientation: ready}]}
+              count: [1, 1]
+    body:
+      - op: emit_intent
+        intent:
+          kind: add_group_modifier
+          targets: &live_caster {kind: matching, filter: {kind: all, filters: [*self, *board_zone]}}
+          layer: control
+          modifier: {kind: set_controller, player: &caster {kind: actor}}
+          duration: {kind: static}
+      - op: emit_intent
+        intent:
+          kind: move
+          cards: *live_caster
+          to: {kind: owned, zone: base, owner: *caster}
+          reason: recall
+          preserve_orientation: true
+  - kind: activated
+    id: rules-recall-to-opponent
+    active_zones: *board
+    timing: *timing
+    condition: *ready
+    cost: *fee
+    body:
+      - op: emit_intent
+        intent:
+          kind: add_group_modifier
+          targets: &live_opponent {kind: matching, filter: {kind: all, filters: [*self, *board_zone]}}
+          layer: control
+          modifier: {kind: set_controller, player: &opponent {kind: opponent, player: {kind: actor}}}
+          duration: {kind: static}
+      - op: emit_intent
+        intent:
+          kind: move
+          cards: *live_opponent
+          to: {kind: owned, zone: base, owner: *opponent}
+          reason: recall
+          preserve_orientation: true
+  - kind: triggered
+    id: rules-ending
+    active_zones: *board
+    event: {event: ending_step, player: {kind: actor}}
+    body:
+      - op: emit_intent
+        intent: {kind: destroy, cards: *live_caster}
+      - op: emit_intent
+        intent:
+          kind: deal_group_damage
+          targets:
+            kind: matching
+            filter:
+              kind: all
+              filters: [*board_zone, {kind: controlled_by, player: {kind: actor}}, {kind: card_type, card_type: unit}]
+          amount: {kind: constant, value: 5}

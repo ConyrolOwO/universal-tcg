@@ -1,0 +1,24 @@
+card: riftbound:stalking-wolf
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: inherit}
+  timed_destination: {timing: reaction, zone_kind: battlefield, card_type: unit}
+  additional_cost:
+    stages:
+      - payments:
+          - kind: object
+            action: {kind: destroy}
+            count: [1, 1]
+            candidates:
+              kind: all
+              filters:
+                - {kind: card_type, card_type: unit}
+                - {kind: controlled_by, player: {kind: actor}}
+                - {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+                - kind: any_of
+                  filters:
+                    - {kind: trait, trait_name: Bird}
+                    - {kind: trait, trait_name: Cat}
+                    - {kind: trait, trait_name: Dog}
+                    - {kind: trait, trait_name: Poro}

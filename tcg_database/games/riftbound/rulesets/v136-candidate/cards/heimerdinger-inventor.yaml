@@ -1,0 +1,8 @@
+card: riftbound:heimerdinger-inventor
+static_abilities:
+  - id: rules-inherit-exhaust
+    active_zones: [base, battlefield]
+    layer: traits
+    filter: {kind: entity, entity: {kind: self}}
+    modifiers:
+      - {kind: add_trait, trait_id: inherit_exhaust_abilities}

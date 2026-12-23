@@ -1,0 +1,46 @@
+card: riftbound:hexplosive-minefield
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: named, timing: action}
+  targets:
+    - bind: bombs
+      count: [0, 65535]
+      item_filter:
+        kind: all
+        filters:
+          - {kind: trait, trait_name: Bomb}
+          - {kind: is_token}
+          - {kind: controlled_by, player: {kind: actor}}
+          - {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: emit_intent
+        intent: {kind: destroy, cards: {kind: target, bind: bombs}}
+        bind: destroyed
+      - op: branch
+        condition:
+          kind: compare
+          comparison: {kind: greater}
+          left: &number {kind: outcome_actual_count, outcome: destroyed}
+          right: {kind: constant, value: 0}
+        then:
+          - op: register_delayed_trigger
+            event: {event: ending_step}
+            duration: {kind: until_end_of_turn}
+            body_ref: deploy-together
+            capture_regs: [{kind: int, value: *number}]
+subroutines:
+  - id: deploy-together
+    parameters: [{name: quantity, register_type: int}]
+    body:
+      - op: emit_intent
+        intent:
+          kind: queue_token_plays
+          player: {kind: actor}
+          token_card: riftbound:bomb
+          count: {kind: input, name: quantity}
+          destination: {kind: zone_kind, zone: battlefield}
+          ready: true

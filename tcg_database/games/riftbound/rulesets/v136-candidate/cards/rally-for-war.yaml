@@ -1,0 +1,38 @@
+card: riftbound:rally-for-war
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: inherit}
+  targets:
+    - bind: field
+      count: [1, 1]
+      item_filter:
+        kind: all
+        filters:
+          - {kind: card_type, card_type: battlefield}
+          - {kind: zone_kind, zone: battlefields}
+          - {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+          - kind: compare
+            comparison: {kind: greater}
+            left:
+              kind: count
+              entities:
+                kind: zone_members
+                zone: {kind: associated, relation: site, entity: {kind: current_target}}
+                filter: {kind: card_type, card_type: unit}
+            right: {kind: constant, value: 0}
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: for_each
+        entities: {kind: target, bind: field}
+        bind: site
+        body:
+          - op: emit_intent
+            intent:
+              kind: play_unit_tokens
+              player: {kind: actor}
+              token_card: riftbound:recruit
+              count: {kind: constant, value: 3}
+              destination: {kind: fixed, zone: {kind: associated, relation: site, entity: {kind: register, name: site}}}

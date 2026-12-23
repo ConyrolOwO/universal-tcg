@@ -1,0 +1,21 @@
+card: riftbound:trapping-grounds
+effects:
+  - kind: triggered
+    id: rules-excess
+    active_zones: [battlefields]
+    event:
+      event: attacker_conquer
+      subject: {kind: entity, entity: {kind: self}}
+      condition:
+        kind: compare
+        comparison: {kind: greater_or_equal}
+        left: {kind: counter, entity: {kind: self}, counter: attacking_excess}
+        right: {kind: constant, value: 3}
+    capture: event_actor
+    body:
+      - op: emit_intent
+        intent:
+          kind: play_unit_tokens
+          player: {kind: actor}
+          token_card: riftbound:bird
+          count: {kind: constant, value: 1}

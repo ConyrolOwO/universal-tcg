@@ -1,0 +1,16 @@
+card: riftbound:piltovan-forge
+static_abilities:
+  - id: rules-first-gear-activation
+    active_zones: [battlefields]
+    layer: activation_cost_policy
+    condition: {kind: matches, entity: {kind: self}, filter: {kind: controlled_by, player: {kind: actor}}}
+    filter:
+      kind: all
+      filters:
+        - {kind: card_type, card_type: gear}
+        - {kind: controlled_by, player: {kind: actor}}
+    modifiers:
+      - kind: play_cost_discount
+        adjustment: {resource: energy, amount: {kind: constant, value: 1}}
+        active_turn_only: false
+        first_matching_play_each_turn: true

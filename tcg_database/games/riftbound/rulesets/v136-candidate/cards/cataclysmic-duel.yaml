@@ -1,0 +1,56 @@
+card: riftbound:cataclysmic-duel
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: inherit}
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: call_subroutine
+        name: spare
+        args: [{kind: player, value: {kind: actor}}]
+        bind: mine
+      - op: call_subroutine
+        name: spare
+        args: [{kind: player, value: {kind: opponent, player: {kind: actor}}}]
+        bind: theirs
+      - op: emit_intent
+        intent:
+          kind: destroy
+          cards:
+            kind: matching
+            filter:
+              kind: all
+              filters:
+                - &unit {kind: card_type, card_type: unit}
+                - &board {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+                - {kind: not, filter: {kind: in_set, entities: {kind: register, name: mine}}}
+                - {kind: not, filter: {kind: in_set, entities: {kind: register, name: theirs}}}
+subroutines:
+  - id: spare
+    parameters: [{name: chooser, register_type: player}]
+    return_type: entity_set
+    body:
+      - op: branch
+        condition:
+          kind: compare
+          comparison: {kind: greater}
+          left:
+            kind: count
+            entities: &group
+              kind: matching
+              filter: &units
+                kind: all
+                filters: [*unit, *board, {kind: controlled_by, player: &seat {kind: input, name: chooser}}]
+          right: {kind: constant, value: 1}
+        then:
+          - op: select_cards
+            player: *seat
+            filter: *units
+            count: [1, 1]
+            visibility: public
+            bind: chosen
+          - {op: return, value: {kind: entity_set, value: {kind: register, name: chosen}}}
+        else:
+          - {op: return, value: {kind: entity_set, value: *group}}

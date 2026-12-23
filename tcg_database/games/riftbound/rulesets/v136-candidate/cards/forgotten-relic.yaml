@@ -1,0 +1,36 @@
+card: riftbound:forgotten-relic
+effects:
+  - kind: triggered
+    id: rules-play
+    active_zones: [base, battlefield]
+    event: {event: completed_play, player: {kind: actor}, subject: {kind: entity, entity: {kind: self}}}
+    body: &burn
+      - op: emit_intent
+        intent: {kind: discard_deck_top, player: {kind: actor}, count: {kind: constant, value: 1}}
+  - kind: triggered
+    id: rules-beginning
+    active_zones: [base, battlefield]
+    event: {event: beginning_phase_start, player: {kind: actor}}
+    body: *burn
+  - kind: triggered
+    id: rules-burned-unit
+    active_zones: [base, battlefield]
+    event: {event: linked_card_burned, player: {kind: actor}, subject: {kind: card_type, card_type: unit}}
+    capture: event_amount
+    targets:
+      - bind: ally
+        count: [1, 1]
+        item_filter:
+          kind: all
+          filters:
+            - {kind: controlled_by, player: {kind: actor}}
+            - {kind: card_type, card_type: unit}
+            - {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+    body:
+      - op: emit_intent
+        intent:
+          kind: add_group_modifier
+          targets: {kind: target, bind: ally}
+          layer: add_might
+          modifier: {kind: stat, stat: might, operation: {kind: add}, amount: {kind: input, name: event_amount}}
+          duration: {kind: until_end_of_turn}

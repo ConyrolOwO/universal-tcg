@@ -1,0 +1,43 @@
+card: riftbound:zero-point-inflection
+effects:
+  - kind: triggered
+    id: rules-draw
+    active_zones: [base, battlefield]
+    event:
+      event: completed_play
+      player: {kind: actor}
+      completed_play: {card_only: true}
+    body:
+      - op: emit_intent
+        intent: {kind: draw, player: {kind: actor}, count: {kind: constant, value: 2}}
+  - kind: triggered
+    id: rules-overflow
+    active_zones: [base, battlefield]
+    event:
+      event: cards_drawn
+      player: {kind: actor}
+      condition:
+        kind: compare
+        comparison: {kind: greater_or_equal}
+        left:
+          kind: subtract
+          left:
+            kind: count
+            entities: &hand {kind: zone_members, zone: {kind: owned, zone: hand, owner: {kind: actor}}, filter: {kind: any}}
+          right: {kind: input, name: event_amount}
+        right: {kind: constant, value: 9}
+    capture: event_amount
+    player_target: {kind: opponent, bind: opponent}
+    body:
+      - op: emit_intent
+        intent:
+          kind: move
+          cards: *hand
+          to: {kind: owned, zone: trash, owner: {kind: actor}}
+          reason: discard
+          position: bottom
+          preserve_orientation: true
+      - op: emit_intent
+        intent: {kind: destroy, cards: {kind: matching, filter: {kind: entity, entity: {kind: self}}}}
+      - op: emit_intent
+        intent: {kind: award_points, player: {kind: input, name: opponent}, count: {kind: constant, value: 1}}

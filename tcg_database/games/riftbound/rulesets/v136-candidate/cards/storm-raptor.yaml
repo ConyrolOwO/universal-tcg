@@ -1,0 +1,19 @@
+card: riftbound:storm-raptor
+effects:
+  - kind: triggered
+    id: rules-stunned-casualty
+    active_zones: [base, battlefield]
+    event:
+      event: unit_dies
+      from: {kind: entity_zone, entity: {kind: self}}
+      subject:
+        kind: all
+        filters:
+          - {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+          - kind: compare
+            left: {kind: counter, entity: {kind: current_target}, counter: stunned}
+            comparison: {kind: greater}
+            right: {kind: constant, value: 0}
+    body:
+      - op: emit_intent
+        intent: {kind: draw, player: {kind: actor}, count: {kind: constant, value: 1}}

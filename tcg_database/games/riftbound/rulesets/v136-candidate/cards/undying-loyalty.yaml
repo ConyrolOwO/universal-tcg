@@ -1,0 +1,62 @@
+card: riftbound:undying-loyalty
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: inherit}
+    cost_override:
+      kind: discount
+      adjustments:
+        - resource: energy
+          amount:
+            kind: if
+            condition:
+              kind: compare
+              comparison: {kind: greater}
+              left:
+                kind: count
+                entities:
+                  kind: filtered
+                  entities: {kind: target, bind: revived}
+                  filter:
+                    kind: any_of
+                    filters:
+                      - {kind: trait, trait_name: Bird}
+                      - {kind: trait, trait_name: Cat}
+                      - {kind: trait, trait_name: Dog}
+                      - {kind: trait, trait_name: Poro}
+              right: {kind: constant, value: 0}
+            then: {kind: constant, value: 2}
+            else: {kind: constant, value: 0}
+  targets:
+    - bind: revived
+      count: [1, 1]
+      item_filter:
+        kind: all
+        filters:
+          - {kind: card_type, card_type: unit}
+          - {kind: in_zone, zone: {kind: owned, owner: {kind: actor}, zone: trash}}
+          - kind: compare
+            comparison: {kind: less_or_equal}
+            left: {kind: printed_stat, entity: {kind: current_target}, stat: energy}
+            right: {kind: constant, value: 2}
+          - kind: compare
+            comparison: {kind: less_or_equal}
+            left: {kind: printed_stat, entity: {kind: current_target}, stat: power}
+            right: {kind: constant, value: 1}
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: for_each
+        entities: {kind: target, bind: revived}
+        bind: chosen
+        body:
+          - op: offer_play
+            player: {kind: actor}
+            optional: false
+            grant:
+              origin_zones: [trash]
+              target_filter: {kind: entity, entity: {kind: register, name: chosen}}
+              timing: {kind: immediate}
+              cost_override: {kind: free}
+              duration: {kind: one_shot_immediate}

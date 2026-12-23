@@ -1,0 +1,50 @@
+card: riftbound:insightful-investigator
+effects:
+  - kind: triggered
+    id: rules-play
+    active_zones: [base, battlefield]
+    event: {event: completed_play, player: {kind: actor}, subject: {kind: entity, entity: {kind: self}}}
+    player_target: {kind: opponent, bind: opponent}
+    body:
+      - op: emit_intent
+        intent:
+          kind: reveal_zone_for_resolution
+          zone: &hand {kind: owned, zone: hand, owner: &other {kind: input, name: opponent}}
+          audience: {kind: all}
+      - op: branch
+        condition:
+          kind: all
+          conditions:
+            - kind: compare
+              comparison: {kind: greater_or_equal}
+              left: {kind: player_resource, player: {kind: actor}, resource: experience}
+              right: {kind: constant, value: 2}
+            - kind: compare
+              comparison: {kind: greater}
+              left: {kind: count, entities: {kind: zone_members, zone: *hand, filter: {kind: any}}}
+              right: {kind: constant, value: 0}
+        then:
+          - op: choose_mode
+            player: {kind: actor}
+            modes:
+              - id: pay
+                body:
+                  - op: emit_intent
+                    intent: {kind: add_resource, player: {kind: actor}, resource: experience, count: {kind: constant, value: -2}}
+                  - op: select_cards
+                    player: {kind: actor}
+                    filter: {kind: in_zone, zone: *hand}
+                    count: [1, 1]
+                    visibility: public
+                    bind: selected
+                  - op: emit_intent
+                    intent:
+                      kind: move
+                      cards: {kind: register, name: selected}
+                      to: {kind: owned, zone: trash, owner: *other}
+                      reason: discard
+                      position: bottom
+                      preserve_orientation: true
+                  - op: emit_intent
+                    intent: {kind: draw, player: *other, count: {kind: constant, value: 1}}
+              - {id: decline, body: []}

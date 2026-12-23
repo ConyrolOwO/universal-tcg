@@ -1,0 +1,30 @@
+card: riftbound:nine-tailed-fox
+effects:
+  - kind: triggered
+    id: rules-attacked-site
+    active_zones: [legend]
+    event:
+      event: attack_controlled_site
+      player: {kind: actor}
+      subject: {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+    capture: event_subject
+    body:
+      - op: branch
+        condition:
+          kind: all
+          conditions:
+            - kind: matches
+              entity: &attacker {kind: input, name: event_subject}
+              filter: {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+            - kind: compare
+              left: {kind: derived_stat, stat: might, entity: *attacker}
+              comparison: {kind: greater}
+              right: {kind: constant, value: 1}
+        then:
+          - op: emit_intent
+            intent:
+              kind: add_modifier
+              target: *attacker
+              layer: add_might
+              modifier: {kind: stat, stat: might, operation: {kind: add}, amount: {kind: constant, value: -1}}
+              duration: {kind: until_end_of_turn}

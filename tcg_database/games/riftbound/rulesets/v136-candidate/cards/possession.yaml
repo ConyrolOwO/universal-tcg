@@ -1,0 +1,32 @@
+card: riftbound:possession
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: named, timing: action}
+  targets:
+    - bind: enemy
+      count: [1, 1]
+      item_filter:
+        kind: all
+        filters:
+          - {kind: zone_kind, zone: battlefield}
+          - {kind: card_type, card_type: unit}
+          - {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: emit_intent
+        intent:
+          kind: add_group_modifier
+          targets: &enemy {kind: target, bind: enemy}
+          layer: control
+          modifier: {kind: set_controller, player: {kind: actor}}
+          duration: {kind: static}
+      - op: emit_intent
+        intent:
+          kind: move
+          cards: *enemy
+          to: {kind: owned, zone: base, owner: {kind: actor}}
+          reason: recall
+          preserve_orientation: true

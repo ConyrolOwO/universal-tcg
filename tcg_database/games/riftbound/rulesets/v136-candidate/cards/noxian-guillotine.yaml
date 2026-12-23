@@ -1,0 +1,52 @@
+card: riftbound:noxian-guillotine
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: named, timing: action}
+  targets:
+    - bind: subject
+      count: [1, 1]
+      item_filter:
+        kind: all
+        filters:
+          - {kind: card_type, card_type: unit}
+          - &board {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: branch
+        condition:
+          kind: has_player_history
+          player: {kind: actor}
+          history: turn_finalized_physical_plays
+          excluding: {kind: self}
+        then:
+          - op: emit_intent
+            intent: {kind: destroy, cards: &subject {kind: target, bind: subject}}
+        else:
+          - op: for_each
+            entities: *subject
+            bind: watched
+            body:
+              - op: register_delayed_trigger
+                event:
+                  event: unit_damaged
+                  subject: {kind: entity, entity: &watched {kind: register, name: watched}}
+                duration: {kind: next_occurrences, count: 1, event: {event: turn_ended}}
+                body_ref: kill-damaged
+                capture_regs: [{kind: entity, value: *watched}]
+subroutines:
+  - id: kill-damaged
+    parameters: [{name: watched, register_type: entity}]
+    body:
+      - op: emit_intent
+        intent:
+          kind: destroy
+          cards:
+            kind: matching
+            filter:
+              kind: all
+              filters:
+                - {kind: entity, entity: {kind: input, name: watched}}
+                - *board

@@ -1,0 +1,52 @@
+card: riftbound:scorched-earth
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: named, timing: action}
+  targets:
+    - bind: victims
+      count: [0, 5]
+      item_filter:
+        kind: all
+        filters:
+          - {kind: card_type, card_type: unit}
+          - {kind: zone_kind, zone: battlefield}
+      group_constraint: {kind: same_zone}
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: branch
+        condition:
+          kind: compare
+          comparison: {kind: greater}
+          left: &size {kind: count, entities: &survivors {kind: target, bind: victims}}
+          right: &zero {kind: constant, value: 0}
+        then:
+          - op: bind
+            bind: total
+            value:
+              kind: int
+              value:
+                kind: add
+                left: {kind: constant, value: 5}
+                right: {kind: counter, entity: {kind: self}, counter: local_damage_bonus}
+          - op: allocate_budget
+            player: {kind: actor}
+            candidates: *survivors
+            budget: &total {kind: register, name: total}
+            # CR 355.14.h. If the budget shrank, choose exactly that many
+            # recipients by assigning them 1 and the others 0.
+            min_each:
+              kind: if
+              condition: &short {kind: compare, comparison: {kind: greater}, left: *size, right: *total}
+              then: *zero
+              else: &one {kind: constant, value: 1}
+            max_each: {kind: if, condition: *short, then: *one, else: *total}
+            bind: split
+          - op: emit_intent
+            intent:
+              kind: deal_allocated_damage
+              allocation: {kind: register, name: split}
+              source: {kind: self}
+        else: []

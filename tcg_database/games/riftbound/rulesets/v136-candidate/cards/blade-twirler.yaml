@@ -1,0 +1,14 @@
+card: riftbound:blade-twirler
+effects:
+  - kind: triggered
+    id: rules-first-move
+    active_zones: [base, battlefield]
+    event: {event: move, subject: {kind: entity, entity: {kind: self}}}
+    usage_limit: {kind: per_incarnation_on_capture, count: 1, reset: {kind: per_turn}}
+    player_target: {kind: any_player, bind: chosen_player}
+    body:
+      - op: emit_intent
+        intent:
+          kind: discard_deck_top
+          player: {kind: input, name: chosen_player}
+          count: {kind: constant, value: 1}

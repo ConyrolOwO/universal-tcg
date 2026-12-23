@@ -1,0 +1,88 @@
+card: riftbound:highlander
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: named, timing: reaction}
+    cost_override: {kind: base}
+    duration: {kind: static}
+  targets:
+  - bind: target
+    count: [1, 1]
+    item_filter:
+      kind: all
+      filters:
+      - {kind: card_type, card_type: unit}
+      - {kind: controlled_by, player: {kind: actor}}
+      - kind: any_of
+        filters:
+        - {kind: zone_kind, zone: base}
+        - {kind: zone_kind, zone: battlefield}
+effects:
+- kind: resolve
+  id: rules
+  body:
+  - op: for_each
+    entities: {kind: target, bind: target}
+    bind: unit
+    body:
+    - op: emit_intent
+      intent:
+        kind: register_turn_replacement
+        rule_ref: turn-heal-exhaust-recall
+        subject: {kind: register, name: unit}
+replacements:
+- id: turn-heal-exhaust-recall
+  active_zones: []
+  filter:
+    intent: destroy
+    subject:
+      kind: all
+      filters:
+      - {kind: card_type, card_type: unit}
+      - kind: any_of
+        filters:
+        - {kind: zone_kind, zone: base}
+        - {kind: zone_kind, zone: battlefield}
+  requires_registration: true
+  bind_subject: protected_unit
+  optional: false
+  chooser: {kind: controller, entity: {kind: current_target}}
+  body:
+  - op: replace_original
+  - op: emit_intent
+    intent:
+      kind: set_counter
+      target: {kind: target, bind: protected_unit}
+      counter: damage
+      amount: {kind: constant, value: 0}
+  - op: emit_intent
+    intent:
+      kind: set_orientation
+      target: {kind: target, bind: protected_unit}
+      orientation: exhausted
+  - op: branch
+    condition:
+      kind: not
+      value:
+        kind: zone_equals
+        left:
+          kind: entity_zone
+          entity: {kind: target, bind: protected_unit}
+        right:
+          kind: owned
+          zone: base
+          owner: {kind: controller, entity: {kind: target, bind: protected_unit}}
+    then:
+    - op: emit_intent
+      intent:
+        kind: move
+        cards:
+          kind: entities
+          entities: [{kind: target, bind: protected_unit}]
+        to:
+          kind: owned
+          zone: base
+          owner: {kind: controller, entity: {kind: target, bind: protected_unit}}
+        reason: recall
+        preserve_orientation: true
+    else: []

@@ -1,0 +1,89 @@
+card: riftbound:friendship
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: named, timing: reaction}
+  targets:
+    - bind: chosen
+      count: [1, 1]
+      item_filter:
+        kind: all
+        filters:
+          - &unit {kind: card_type, card_type: unit}
+          - &board {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: emit_intent
+        intent:
+          kind: add_group_modifier
+          targets: {kind: target, bind: chosen}
+          layer: add_might
+          duration: {kind: until_end_of_turn}
+          modifier:
+            kind: stat
+            stat: might
+            operation: {kind: add}
+            amount:
+              kind: add
+              left:
+                kind: add
+                left:
+                  kind: min
+                  left: {kind: constant, value: 1}
+                  right:
+                    kind: count
+                    entities:
+                      kind: matching
+                      filter:
+                        kind: all
+                        filters:
+                          - *unit
+                          - *board
+                          - {kind: controlled_by, player: {kind: actor}}
+                          - {kind: trait, trait_name: Bird}
+                right:
+                  kind: min
+                  left: {kind: constant, value: 1}
+                  right:
+                    kind: count
+                    entities:
+                      kind: matching
+                      filter:
+                        kind: all
+                        filters:
+                          - *unit
+                          - *board
+                          - {kind: controlled_by, player: {kind: actor}}
+                          - {kind: trait, trait_name: Cat}
+              right:
+                kind: add
+                left:
+                  kind: min
+                  left: {kind: constant, value: 1}
+                  right:
+                    kind: count
+                    entities:
+                      kind: matching
+                      filter:
+                        kind: all
+                        filters:
+                          - *unit
+                          - *board
+                          - {kind: controlled_by, player: {kind: actor}}
+                          - {kind: trait, trait_name: Dog}
+                right:
+                  kind: min
+                  left: {kind: constant, value: 1}
+                  right:
+                    kind: count
+                    entities:
+                      kind: matching
+                      filter:
+                        kind: all
+                        filters:
+                          - *unit
+                          - *board
+                          - {kind: controlled_by, player: {kind: actor}}
+                          - {kind: trait, trait_name: Poro}

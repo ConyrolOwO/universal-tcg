@@ -1,0 +1,11 @@
+card: riftbound:tianna-crownguard
+static_abilities:
+  - id: rules-prevent-points
+    active_zones: [battlefield]
+    layer: scoring_policy
+    filter:
+      kind: all
+      filters:
+        - {kind: entity, entity: {kind: self}}
+        - {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+    modifiers: [{kind: add_trait, trait_id: prevent_point_gain}]

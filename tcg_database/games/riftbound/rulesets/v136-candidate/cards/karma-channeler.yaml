@@ -1,0 +1,33 @@
+card: riftbound:karma-channeler
+effects:
+  - kind: triggered
+    id: rules-vision
+    active_zones: &board [base, battlefield]
+    event: {event: play_card, subject: {kind: entity, entity: {kind: self}}}
+    keyword: Vision
+    body:
+      - op: emit_intent
+        intent:
+          kind: inspect_top
+          player: {kind: actor}
+          zone: {kind: owned, zone: deck, owner: {kind: actor}}
+  - kind: triggered
+    id: rules-recycle
+    active_zones: *board
+    event: {event: cards_recycled, player: {kind: actor}}
+    targets:
+      - bind: ally
+        count: [1, 1]
+        item_filter:
+          kind: all
+          filters:
+            - {kind: card_type, card_type: unit}
+            - {kind: controlled_by, player: {kind: actor}}
+            - {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+    body:
+      - op: emit_intent
+        intent:
+          kind: add_counters
+          targets: {kind: target, bind: ally}
+          counter: buff
+          amount: {kind: constant, value: 1}

@@ -1,0 +1,34 @@
+card: riftbound:last-caress
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: named, timing: reaction}
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: emit_intent
+        intent:
+          kind: grant_play_modifier_until_turn_end
+          player: {kind: actor}
+          card_type: unit
+          next_only: true
+          modifier: {kind: extra_destination, zone_kind: battlefield}
+      - op: register_delayed_trigger
+        event: {event: completed_play, player: {kind: actor}, completed_play: {card_type: unit}}
+        duration: {kind: next_occurrences, count: 1, event: {event: turn_ended}}
+        body_ref: buff-unit
+        capture_event_subject: true
+subroutines:
+  - id: buff-unit
+    parameters: [{name: played, register_type: entity}]
+    body:
+      - op: emit_intent
+        intent:
+          kind: add_counters
+          targets:
+            kind: filtered
+            entities: {kind: entities, entities: [{kind: input, name: played}]}
+            filter: {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+          counter: buff
+          amount: {kind: constant, value: 1}

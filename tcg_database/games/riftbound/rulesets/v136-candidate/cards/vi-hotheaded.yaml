@@ -1,0 +1,32 @@
+card: riftbound:vi-hotheaded
+effects:
+  - kind: activated
+    id: rules-double
+    active_zones: [base, battlefield]
+    timing: {kind: named, timing: own_main_priority}
+    cost:
+      stages:
+        - payments:
+            - {kind: resource, resource: energy, amount: {kind: constant, value: 2}}
+            - {kind: resource, resource: power_fury, amount: {kind: constant, value: 1}}
+    condition: {kind: matches, entity: {kind: self}, filter: {kind: controlled_by, player: {kind: actor}}}
+    body:
+      - op: emit_intent
+        intent:
+          kind: add_modifier
+          target: {kind: self}
+          layer: add_might
+          modifier:
+            kind: stat
+            stat: might
+            operation: {kind: add}
+            amount:
+              kind: if
+              condition:
+                kind: compare
+                comparison: {kind: greater}
+                left: {kind: counter, entity: {kind: self}, counter: in_combat}
+                right: {kind: constant, value: 0}
+              then: {kind: derived_stat, entity: {kind: self}, stat: combat_might}
+              else: {kind: derived_stat, entity: {kind: self}, stat: might}
+          duration: {kind: until_end_of_turn}

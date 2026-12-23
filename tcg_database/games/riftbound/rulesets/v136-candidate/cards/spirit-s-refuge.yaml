@@ -1,0 +1,35 @@
+card: riftbound:spirit-s-refuge
+static_abilities:
+  - id: rules-missing-deflect
+    active_zones: &board [base, battlefield]
+    layer: unit_keywords
+    filter:
+      kind: all
+      filters:
+        - {kind: card_type, card_type: unit}
+        - {kind: controlled_by, player: {kind: actor}}
+        - {kind: not, filter: {kind: keyword, keyword: Deflect}}
+        - kind: compare
+          comparison: {kind: greater}
+          left: {kind: counter, counter: buff, entity: {kind: current_target}}
+          right: {kind: constant, value: 0}
+    modifiers:
+      - {kind: add_keyword, keyword: Deflect, argument: {kind: constant, value: 1}}
+effects:
+  - kind: triggered
+    id: rules-buff
+    active_zones: *board
+    event: {event: completed_play, subject: {kind: entity, entity: {kind: self}}}
+    targets:
+      - bind: ally
+        count: [1, 1]
+        item_filter:
+          kind: all
+          filters:
+            - {kind: card_type, card_type: unit}
+            - {kind: controlled_by, player: {kind: actor}}
+            - kind: any_of
+              filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]
+    body:
+      - op: emit_intent
+        intent: {kind: add_counters, targets: {kind: target, bind: ally}, counter: buff, amount: {kind: constant, value: 1}}

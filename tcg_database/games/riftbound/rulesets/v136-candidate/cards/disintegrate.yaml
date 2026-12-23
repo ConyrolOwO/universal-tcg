@@ -1,0 +1,39 @@
+card: riftbound:disintegrate
+play:
+  default:
+    origin_zones: [hand]
+    timing: {kind: named, timing: action}
+  targets:
+    - bind: subject
+      count: [1, 1]
+      item_filter:
+        kind: all
+        filters:
+          - {kind: card_type, card_type: unit}
+          - {kind: zone_kind, zone: battlefield}
+effects:
+  - kind: resolve
+    id: rules
+    body:
+      - op: for_each
+        entities: {kind: target, bind: subject}
+        bind: victim
+        body:
+          - op: register_delayed_trigger
+            event:
+              event: source_spell_kill
+              subject: {kind: entity, entity: &victim {kind: register, name: victim}}
+            duration: {kind: next_occurrences, count: 1, event: {event: turn_ended}}
+            body_ref: draw-on-kill
+            capture_regs: [{kind: entity, value: *victim}]
+          - op: emit_intent
+            intent:
+              kind: deal_damage
+              target: {kind: entity, entity: *victim}
+              amount: {kind: constant, value: 3}
+subroutines:
+  - id: draw-on-kill
+    parameters: [{name: victim, register_type: entity}]
+    body:
+      - op: emit_intent
+        intent: {kind: draw, player: {kind: actor}, count: {kind: constant, value: 1}}

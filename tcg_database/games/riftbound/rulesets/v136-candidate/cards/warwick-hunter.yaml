@@ -1,0 +1,38 @@
+card: riftbound:warwick-hunter
+play:
+  default:
+    origin_zones: [hand, champion]
+    timing: {kind: inherit}
+    cost_override: {kind: base}
+    duration: {kind: static}
+  entry_orientation: ready
+effects:
+  - kind: triggered
+    id: rules-attack
+    active_zones: [battlefield]
+    event: {event: attack, subject: {kind: entity, entity: {kind: self}}}
+    body:
+      - op: branch
+        condition:
+          kind: matches
+          entity: {kind: self}
+          filter:
+            kind: any_of
+            filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]
+        then:
+          - op: emit_intent
+            intent:
+              kind: destroy
+              cards:
+                kind: matching
+                filter:
+                  kind: all
+                  filters:
+                    - {kind: card_type, card_type: unit}
+                    - {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
+                    - {kind: in_zone, zone: {kind: entity_zone, entity: {kind: self}}}
+                    - kind: compare
+                      comparison: {kind: greater}
+                      left: {kind: counter, entity: {kind: current_target}, counter: damage}
+                      right: {kind: constant, value: 0}
+        else: []

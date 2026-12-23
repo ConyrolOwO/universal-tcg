@@ -1,0 +1,12 @@
+card: riftbound:volibear-imposing
+effects:
+  - kind: triggered
+    id: rules-opponent-move
+    active_zones: [base, battlefield]
+    event:
+      event: battlefield_move_group
+      player: {kind: opponent, player: {kind: actor}}
+      subject: {kind: not, filter: {kind: in_zone, zone: {kind: entity_zone, entity: {kind: self}}}}
+    body:
+      - op: emit_intent
+        intent: {kind: draw, player: {kind: actor}, count: {kind: constant, value: 1}}

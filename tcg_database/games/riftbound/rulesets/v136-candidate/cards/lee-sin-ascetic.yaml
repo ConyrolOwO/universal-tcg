@@ -1,0 +1,25 @@
+card: riftbound:lee-sin-ascetic
+static_abilities:
+  - id: rules-buff-capacity
+    active_zones: &board [base, battlefield]
+    layer: traits
+    filter: &me {kind: entity, entity: {kind: self}}
+    modifiers:
+      - {kind: add_trait, trait_id: unlimited_buffs}
+effects:
+  - kind: activated
+    id: rules-buff
+    active_zones: *board
+    timing: {kind: named, timing: own_main_priority}
+    cost:
+      stages:
+        - payments:
+            - {kind: object, action: {kind: exhaust}, candidates: *me, count: [1, 1]}
+    condition: {kind: matches, entity: {kind: self}, filter: {kind: controlled_by, player: {kind: actor}}}
+    body:
+      - op: emit_intent
+        intent:
+          kind: add_counters
+          targets: {kind: matching, filter: *me}
+          counter: buff
+          amount: {kind: constant, value: 1}

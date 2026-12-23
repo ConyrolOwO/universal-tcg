@@ -1,0 +1,42 @@
+card: riftbound:dr-mundo-expert
+static_abilities:
+  - id: rules-might
+    active_zones: [base, battlefield]
+    layer: self_stats
+    filter: {kind: entity, entity: {kind: self}}
+    modifiers:
+      - kind: stat
+        stat: might
+        operation: {kind: add}
+        amount:
+          kind: count
+          entities:
+            kind: zone_members
+            zone: {kind: owned, zone: trash, owner: {kind: controller, entity: {kind: self}}}
+            filter: {kind: any}
+effects:
+  - kind: triggered
+    id: rules-recycle
+    active_zones: [base, battlefield]
+    event: {event: beginning_phase_start, player: {kind: actor}}
+    body:
+      - op: branch
+        condition:
+          kind: compare
+          comparison: {kind: greater}
+          left:
+            kind: count
+            entities: &all {kind: zone_members, zone: &trash {kind: owned, zone: trash, owner: {kind: actor}}, filter: {kind: any}}
+          right: {kind: constant, value: 3}
+        then:
+          - op: select_cards
+            player: {kind: actor}
+            filter: {kind: in_zone, zone: *trash}
+            count: [3, 3]
+            visibility: public
+            bind: recycle
+          - op: emit_intent
+            intent: {kind: move_to_owner, zone: deck, cards: {kind: register, name: recycle}}
+        else:
+          - op: emit_intent
+            intent: {kind: move_to_owner, zone: deck, cards: *all}
