@@ -1,10 +1,13 @@
 # Riftbound 逃生舱（dialect_op）抽象端口签名小表（V7 阶段 1A.1）
-# 覆盖 rulesets/riftbound/v136-candidate/cards/ 全部 952 张卡与 schema-dict.yaml 中的全部 38 个 dialect_op。
+# 覆盖 rulesets/riftbound/v136-candidate/cards/ 全部 1055 张卡与 schema-dict.yaml 中的全部 39 个 dialect_op。
 # 硬约束：导出器遇到任何未在本表登记的 dialect_op 立即报错退出，严禁静默忽略。
 game_id: riftbound
 schema_version: 1
 
 dialect_ops:
+  restrict_opposing_named_play:
+    summary: 按卡种从当前赛制合法牌名中选择，来源在指定区域期间禁止对手新打出同名牌
+
   add_combat_might_snapshot:
     summary: 在触发的战斗期间按自身当前战力倍率叠加战斗战力
     produces:
