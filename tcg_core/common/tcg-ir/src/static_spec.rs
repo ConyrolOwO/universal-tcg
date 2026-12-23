@@ -57,6 +57,22 @@ pub enum StaticTargetZone {
 }
 
 impl<'p> StaticSpecRef<'p> {
+    /// Read literal trait grants for indexing unconditional rules in the host.
+    pub fn trait_grants(&self) -> Result<Vec<SymbolRef<'p>>, PlaySpecError> {
+        let reader = Reader {
+            pack: self.pack,
+            program: self.program,
+        };
+        let mut grants = Vec::new();
+        for &index in &self.modifiers {
+            let fields = reader.fields(self.program.node(index)?)?;
+            if fields.tag == symbol_tag("add_trait") {
+                grants.push(fields.shape(&["trait_id"])?.symbol("trait_id", "trait")?);
+            }
+        }
+        Ok(grants)
+    }
+
     /// The declaration stays on its provider. Its active zones and selection
     /// predicates determine which objects can act as the activation source.
     pub fn activation_grants(&self) -> Result<Vec<TextRef<'p>>, PlaySpecError> {
@@ -153,7 +169,12 @@ impl<'p> StaticSpecRef<'p> {
         target: EntityRef,
     ) -> Result<bool, PlaySpecError> {
         let Some(context) = self
-            .select(host, provider, target, None)
+            .select(
+                host,
+                provider,
+                target,
+                host.controller(provider).or(Some(actor)),
+            )
             .map_err(|_| invalid("target restriction context"))?
         else {
             return Ok(false);

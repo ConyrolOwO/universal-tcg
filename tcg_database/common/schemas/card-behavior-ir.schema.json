@@ -849,13 +849,14 @@
       "type": "object",
       "properties": {
         "resource": {
-          "type": "string"
+          "description": "Without a resource the transfer is unconditional, with no counter option.",
+          "type": [
+            "string",
+            "null"
+          ]
         }
       },
-      "additionalProperties": false,
-      "required": [
-        "resource"
-      ]
+      "additionalProperties": false
     },
     "Cost": {
       "oneOf": [
@@ -6199,6 +6200,23 @@
             "counter",
             "stat",
             "amount"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "kind": {
+              "type": "string",
+              "const": "extra_destination"
+            },
+            "zone_kind": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "kind",
+            "zone_kind"
           ]
         },
         {

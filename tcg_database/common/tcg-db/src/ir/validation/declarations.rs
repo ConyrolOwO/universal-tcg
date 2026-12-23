@@ -35,17 +35,6 @@ pub(super) fn check_card(ctx: &Context<'_>, card: &CardBehaviorIR) -> Check {
     )?;
     for ability in &card.static_abilities {
         check_static(ctx, ability)?;
-        for modifier in &ability.modifiers {
-            if let Modifier::GrantActivation { ability_id } = modifier
-                && !card.effects.iter().any(
-                    |effect| matches!(effect, Effect::Activated { id, .. } if id == ability_id),
-                )
-            {
-                return Err(invalid(
-                    "activation grant must reference a local activated effect",
-                ));
-            }
-        }
     }
 
     unique_names(
@@ -632,11 +621,7 @@ fn check_static(ctx: &Context<'_>, ability: &StaticAbility) -> Check {
     check_filter(ctx, &scope, &ability.filter)?;
     check_condition(ctx, &scope, ability.condition.as_ref())?;
     for modifier in &ability.modifiers {
-        if let Modifier::GrantActivation { ability_id } = modifier {
-            require_name(ability_id, "activated effect")?;
-        } else {
-            check_modifier(ctx, &scope, modifier)?;
-        }
+        check_modifier(ctx, &scope, modifier)?;
     }
     Ok(())
 }
@@ -676,7 +661,15 @@ pub(super) fn check_modifier(ctx: &Context<'_>, scope: &Scope, modifier: &Modifi
         Modifier::SetController { player } => check_player(ctx, scope, player),
         Modifier::Restrict { restriction } => check_restriction(ctx, scope, restriction),
         Modifier::GrantPlay { grant } => check_grant(ctx, scope, grant),
-        Modifier::GrantActivation { .. } => Err(invalid("activation grants must be static")),
+        Modifier::GrantActivation { ability_id } => {
+            require_name(ability_id, "activated effect")?;
+            if !ctx.activated_effects.contains(ability_id.as_str()) {
+                return Err(invalid(
+                    "activation grant must reference a local activated effect",
+                ));
+            }
+            Ok(())
+        }
         Modifier::PlayCostIncrease { resource, amount } => {
             ctx.require("resource", resource)?;
             check_int(ctx, scope, amount)

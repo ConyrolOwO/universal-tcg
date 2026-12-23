@@ -226,6 +226,9 @@ pub enum PlayModifier {
         stat: String,
         amount: u32,
     },
+    ExtraDestination {
+        zone_kind: String,
+    },
     WaivePlacementCost {
         zone_kind: String,
     },
@@ -234,7 +237,8 @@ pub enum PlayModifier {
 #[derive(Clone, Debug, Deserialize, JsonSchema, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ControlAlternative {
-    pub resource: String,
+    /// Without a resource the transfer is unconditional, with no counter option.
+    pub resource: Option<String>,
 }
 
 /// 提交给替代与提交管线的状态变化。牌面基础定义仍由卡库快照提供。

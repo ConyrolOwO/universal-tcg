@@ -381,6 +381,14 @@ fn check_card(dict: &SchemaDict, card: &CardBehaviorIR) -> Check {
     let mut ctx = Context {
         dict,
         subroutines: BTreeMap::new(),
+        activated_effects: card
+            .effects
+            .iter()
+            .filter_map(|effect| match effect {
+                super::declarations::Effect::Activated { id, .. } => Some(id.as_str()),
+                _ => None,
+            })
+            .collect(),
         registered_replacements: card
             .replacements
             .iter()
@@ -449,6 +457,7 @@ fn require_name(name: &str, kind: &str) -> Check {
 struct Context<'a> {
     pub dict: &'a SchemaDict,
     pub subroutines: BTreeMap<&'a str, &'a Subroutine>,
+    pub activated_effects: BTreeSet<&'a str>,
     pub registered_replacements: BTreeSet<&'a str>,
 }
 

@@ -101,6 +101,11 @@ pub enum VmModifier {
     /// Restrict targeting by the opponent of the affected object's live controller.
     RestrictOpponentTargeting,
     GrantPlay(DeclarationRef),
+    /// An activated effect from the card that issued this modifier.
+    GrantActivation {
+        slot: u32,
+        ability: u32,
+    },
     PlayCostDiscount {
         resource: u32,
         discount: EvaluatedDiscount,
@@ -164,9 +169,19 @@ pub enum VmPlayModifier {
         stat: u32,
         amount: u32,
     },
+    ExtraDestination {
+        zone_kind: u32,
+    },
     WaivePlacementCost {
         zone_kind: u32,
     },
+}
+
+/// A mandatory transfer or an optional transfer instead of cancellation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ControlPrice {
+    Unconditional,
+    Pay(u32),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -183,7 +198,7 @@ pub enum VmIntent {
     CounterChainItem {
         item: u32,
         owner_zone: u32,
-        control_instead: Option<u32>,
+        control_instead: Option<ControlPrice>,
     },
     DealDamage {
         target: DamageTarget,
@@ -523,7 +538,13 @@ impl<H: ExprHost> IntentReader<'_, '_, H> {
                 control_instead: args
                     .optional_node("control_instead")?
                     .map(|node| {
-                        self.symbol(Fields::node(self.program, node)?, "resource", "resource")
+                        let fields = Fields::node(self.program, node)?;
+                        match fields.optional("resource") {
+                            None | Some(ArchivedCellValue::Null) => Ok(ControlPrice::Unconditional),
+                            Some(_) => self
+                                .symbol(fields, "resource", "resource")
+                                .map(ControlPrice::Pay),
+                        }
                     })
                     .transpose()?,
             },
@@ -1139,6 +1160,9 @@ impl<H: ExprHost> IntentReader<'_, '_, H> {
                 stat: self.symbol(fields, "stat", "stat")?,
                 amount: number("amount")?,
             },
+            t if t == symbol_tag("extra_destination") => VmPlayModifier::ExtraDestination {
+                zone_kind: self.symbol(fields, "zone_kind", "zone")?,
+            },
             t if t == symbol_tag("waive_placement_cost") => VmPlayModifier::WaivePlacementCost {
                 zone_kind: self.symbol(fields, "zone_kind", "zone")?,
             },
@@ -1230,6 +1254,10 @@ impl<H: ExprHost> IntentReader<'_, '_, H> {
             t if t == symbol_tag("restrict") => {
                 VmModifier::Restriction(self.declaration(args.node_id("restriction")?)?)
             }
+            t if t == symbol_tag("grant_activation") => VmModifier::GrantActivation {
+                slot: self.slot,
+                ability: args.string("ability_id")?,
+            },
             t if t == symbol_tag("grant_play") => {
                 VmModifier::GrantPlay(self.declaration(args.node_id("grant")?)?)
             }

@@ -220,8 +220,11 @@ fn check_intent(ctx: &Context<'_>, scope: &Scope, intent: &Intent) -> Check {
             owner_zone,
             control_instead,
         } => {
-            if let Some(alternative) = control_instead {
-                ctx.require("resource", &alternative.resource)?;
+            if let Some(resource) = control_instead
+                .as_ref()
+                .and_then(|rule| rule.resource.as_ref())
+            {
+                ctx.require("resource", resource)?;
             }
             if matches!(item, ChainItemExpr::Current {}) {
                 return Err(invalid("a counter must refer to a lower item"));
@@ -313,6 +316,9 @@ fn check_intent(ctx: &Context<'_>, scope: &Scope, intent: &Intent) -> Check {
                     ctx.require("counter", counter)?;
                     ctx.require("stat", stat)
                 }
+                PlayModifier::ExtraDestination { zone_kind } if *next_only => {
+                    ctx.require("zone", zone_kind)
+                }
                 PlayModifier::WaivePlacementCost { zone_kind } if !*next_only => {
                     ctx.require("zone", zone_kind)
                 }
@@ -330,6 +336,23 @@ fn check_intent(ctx: &Context<'_>, scope: &Scope, intent: &Intent) -> Check {
             }
         }
         Intent::PayCost { cost } => {
+            if let crate::ir::declarations::Cost::AnyResource {
+                payer: None,
+                resources,
+                amount,
+            } = cost.as_ref()
+                && scope.replacement
+            {
+                if resources.is_empty()
+                    || resources.iter().collect::<BTreeSet<_>>().len() != resources.len()
+                {
+                    return Err(invalid("expected a nonempty set of resources"));
+                }
+                for resource in resources {
+                    ctx.require("resource", resource)?;
+                }
+                return check_int(ctx, scope, amount);
+            }
             let crate::ir::declarations::Cost::VariableResource { resources, bind } = cost.as_ref()
             else {
                 return Err(invalid(

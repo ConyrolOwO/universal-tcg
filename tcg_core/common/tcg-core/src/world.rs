@@ -169,8 +169,19 @@ impl fmt::Display for WorldError {
 
 impl std::error::Error for WorldError {}
 
+/// 按接收区域的所有者和在场来源匹配移区替代。配置取自规则包，不保存对局实体引用。
+#[derive(Clone, Debug)]
+pub struct ZoneRedirect {
+    pub provider: CardDefId,
+    pub active_kinds: Vec<u8>,
+    pub destination: ZoneId,
+    pub except_from: ZoneId,
+    pub redirect_to: ZoneId,
+}
+
 /// 区位、实体和有序成员位于一个连续数据块内。
 pub struct WorldState {
+    redirects: Arc<[ZoneRedirect]>,
     storage: Arc<Storage>,
     trail: UndoTrail,
     seats: u8,
@@ -185,6 +196,7 @@ impl Clone for WorldState {
     fn clone(&self) -> Self {
         Self {
             storage: Arc::clone(&self.storage),
+            redirects: Arc::clone(&self.redirects),
             trail: UndoTrail::default(),
             seats: self.seats,
             identity: world_identity(),
@@ -202,6 +214,7 @@ impl WorldState {
         }
         Ok(Self {
             storage: Arc::default(),
+            redirects: Arc::default(),
             trail: UndoTrail::default(),
             seats,
             identity: world_identity(),
@@ -381,6 +394,40 @@ impl WorldState {
         Ok(())
     }
 
+    /// 安装规则包的不可变路由表。调用方在创建对局时提供，分支共享配置。
+    pub fn with_zone_redirects(mut self, rules: Arc<[ZoneRedirect]>) -> Self {
+        self.redirects = rules;
+        self
+    }
+
+    /// 在推进化身之前求出实际目的地。同区重排和豁免来源保持原位。
+    pub fn move_destination(&self, from: ZoneId, to: ZoneId) -> ZoneId {
+        if from == to {
+            return to;
+        }
+        for rule in self
+            .redirects
+            .iter()
+            .filter(|r| r.destination == to && r.except_from != from)
+        {
+            let Some(owner) = self.zone(to).and_then(|zone| zone.owner) else {
+                continue;
+            };
+            if (0..self.zone_count()).map(ZoneId).any(|zone| {
+                self.zone(zone)
+                    .is_some_and(|z| rule.active_kinds.contains(&z.kind))
+                    && self.members(zone).unwrap_or_default().iter().any(|&id| {
+                        self.entity(id).is_some_and(|card| {
+                            card.definition == rule.provider && card.controller == owner
+                        })
+                    })
+            }) {
+                return rule.redirect_to;
+            }
+        }
+        to
+    }
+
     /// 移动实体，`to.slot` 为移除原位置后的最终区内下标。
     pub fn move_entity(
         &mut self,
@@ -389,6 +436,15 @@ impl WorldState {
         incarnation_change: IncarnationChange,
     ) -> Result<(), WorldError> {
         let from = self.locate(entity).ok_or(WorldError::NoEntity(entity))?;
+        let destination = self.move_destination(from.zone, to.zone);
+        let to = if destination != to.zone {
+            Location {
+                zone: destination,
+                slot: self.zone_len(destination)? as u16,
+            }
+        } else {
+            to
+        };
         let same_zone = from.zone == to.zone;
         let available = self.zone_len(to.zone)? - usize::from(same_zone);
         if usize::from(to.slot) > available {

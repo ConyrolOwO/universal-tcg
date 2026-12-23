@@ -199,6 +199,19 @@ impl<H: ExprHost + ?Sized> EvalContext<'_, '_, H> {
         Evaluator::new(self).bool(node)
     }
 
+    /// Type and optional origin guards on a copied activation describe its
+    /// provider. Orientation, counters and all effect operands use the recipient.
+    pub fn inherited_condition(
+        &self,
+        node: u32,
+        provider: EntityRef,
+        use_provider_zone: bool,
+    ) -> Result<bool> {
+        let mut evaluator = Evaluator::new(self);
+        evaluator.inherited_from = Some((provider, use_provider_zone));
+        evaluator.bool(node)
+    }
+
     pub fn filter(&self, node: u32, candidate: EntityRef) -> Result<bool> {
         Evaluator::new(self).filter_for(node, candidate)
     }
@@ -348,6 +361,7 @@ struct Evaluator<'ctx, 'a, 'p, H: ?Sized> {
     context: &'ctx EvalContext<'a, 'p, H>,
     candidate: Option<EntityRef>,
     root_candidate: Option<EntityRef>,
+    inherited_from: Option<(EntityRef, bool)>,
     active: [u32; MAX_DEPTH],
     depth: usize,
     declaration_conjunct_depth: Option<usize>,
@@ -359,6 +373,7 @@ impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
             context,
             candidate: None,
             root_candidate: None,
+            inherited_from: None,
             active: [0; MAX_DEPTH],
             depth: 0,
             declaration_conjunct_depth: None,
@@ -777,6 +792,16 @@ impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
             .ok_or(EvalError::Unavailable("current candidate"))?;
         self.node(index, |this, node| {
             let host = this.context.host;
+            let entity = match this.inherited_from {
+                Some((provider, use_zone))
+                    if entity == this.context.source
+                        && (node.tag == tag::CARD_TYPE
+                            || use_zone && matches!(node.tag, tag::IN_ZONE | tag::ZONE_KIND)) =>
+                {
+                    provider
+                }
+                _ => entity,
+            };
             match node.tag {
                 tag::ANY => Ok(true),
                 tag::ENTITY => Ok(entity == this.entity(node.child("entity")?)?),

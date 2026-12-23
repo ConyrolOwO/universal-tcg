@@ -32,13 +32,39 @@ pub use inspect_prefix::{
 pub use inspect_top::{TopInspection, TopInspectionDecision};
 pub(crate) use intent::orientation as decode_orientation;
 pub use intent::{
-    AttachmentEligibility, Audience, DamageTarget, MoveReason, Orientation, Placement, VmDamageHit,
-    VmIntent, VmKeywordGrant, VmModifier, VmMoveRoute, VmPlayModifier, VmTokenDestination,
+    AttachmentEligibility, Audience, ControlPrice, DamageTarget, MoveReason, Orientation,
+    Placement, VmDamageHit, VmIntent, VmKeywordGrant, VmModifier, VmMoveRoute, VmPlayModifier,
+    VmTokenDestination,
 };
 pub use snapshot::VmSnapshotError;
 
 pub type Bindings = BTreeMap<u32, VmValue>;
 pub type TargetBindings = BTreeMap<u32, Vec<EntityRef>>;
+
+/// Evaluate a two-instruction, non-interactive replacement against the
+/// pre-commit view. The caller has already matched its subject and filter.
+pub fn replacement_intent(
+    rule: &crate::replacement_spec::ReplacementSpecRef<'_>,
+    context: &EvalContext<'_, '_, impl ExprHost>,
+) -> Result<VmIntent, VmError> {
+    let [cancel, emit] = *rule.body.as_slice() else {
+        return Err(VmError::Malformed("expected a single replacement intent"));
+    };
+    let program = rule.program();
+    if program.opcode(cancel)? != Opcode::ReplaceOriginal
+        || program.opcode(emit)? != Opcode::EmitIntent
+    {
+        return Err(VmError::Malformed("invalid replacement body"));
+    }
+    let fields = Fields::new(program, program.instruction_fields(emit)?);
+    intent::IntentReader {
+        pack: context.pack,
+        program,
+        slot: rule.slot_index,
+        context,
+    }
+    .intent(fields.node_id("intent")?, rule.card)
+}
 
 pub(crate) fn evaluate_modifier(
     context: &EvalContext<'_, '_, impl ExprHost>,
@@ -2121,6 +2147,25 @@ fn chain_item(
         VmValue::ChainItem(item) => Ok(item),
         _ => Err(VmError::Malformed("expected a chain item register")),
     }
+}
+
+/// Evaluate a signed binding against a fresh world, e.g. when a replacement
+/// leaves the object referenced by a follow-up grant in its original zone.
+pub fn evaluate_binding(
+    context: &EvalContext<'_, '_, impl ExprHost>,
+    instruction: u32,
+    current: Option<u32>,
+) -> Result<(u32, VmValue), VmError> {
+    let program = context.program;
+    if program.opcode(instruction)? != Opcode::Bind {
+        return Err(VmError::Malformed("expected a binding"));
+    }
+    let fields = Fields::new(program, program.instruction_fields(instruction)?);
+    let name = string_id(context.pack, fields.string("bind")?)?;
+    Ok((
+        name,
+        operand(context, program, fields.node_id("value")?, current)?,
+    ))
 }
 
 fn operand(

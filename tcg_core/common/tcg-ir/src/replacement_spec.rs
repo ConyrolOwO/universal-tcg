@@ -51,6 +51,31 @@ impl<'a> ReplacementSpecRef<'a> {
         self.program
     }
 
+    /// Decode a replacement's explicit payment before offering its optional
+    /// branch. The host commits this fee atomically with the replacement.
+    pub fn payment_at(&self, index: usize) -> Result<super::PaymentRef<'a>, PlaySpecError> {
+        let invalid = || PlaySpecError::InvalidField("replacement payment");
+        let &instruction = self.body.get(index).ok_or_else(invalid)?;
+        if self.program.opcode(instruction)? != tcg_pack::Opcode::EmitIntent {
+            return Err(invalid());
+        }
+        let reader = Reader {
+            pack: self.pack,
+            program: self.program,
+        };
+        let value = self
+            .program
+            .instruction_fields(instruction)?
+            .iter()
+            .find(|field| field.key.to_native() == tcg_pack::symbol_tag("intent"))
+            .ok_or_else(invalid)?;
+        let intent = reader
+            .node(&value.value, "intent")?
+            .expect_tag("pay_cost")?
+            .shape(&["cost"])?;
+        reader.payment(intent.value("cost")?)
+    }
+
     /// Match against the live pre-commit world. A present outer result means
     /// the replacement qualifies and carries an optional chooser.
     pub fn qualify(
