@@ -83,7 +83,10 @@ pub(super) fn settled(
     r: &Value,
     t: &Value,
 ) -> bool {
-    if prev.kind() != "playCard" || c.target_zone.is_none() || c.targets.len() != 1 {
+    if !matches!(prev.kind(), "playCard" | "playStandby")
+        || c.target_zone.is_none()
+        || c.targets.len() != 1
+    {
         return false;
     }
     let Some(ev) = effect(prev, c, r, t) else {

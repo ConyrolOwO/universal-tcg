@@ -10,8 +10,15 @@ fn receipt(ev: &Evidence<'_>, prior: &Evidence<'_>) -> Option<()> {
     let item = &u["resolutionScope"]["lifecycle"]["item"];
     let resolving = prior.event("resolutionItemResolving")?;
     let reveal = prior.event("cardsRevealed")?;
-    let end = ev.event("resolutionItemSettled")?;
     let same_item = |p: &Value| p["itemId"] == item["itemId"] && p["chainId"] == item["chainId"];
+    let mut matching_end = ev
+        .events
+        .iter()
+        .filter(|e| e["type"] == "resolutionItemSettled" && same_item(&e["payload"]));
+    let end = &matching_end.next()?["payload"];
+    if matching_end.next().is_some() {
+        return None;
+    }
     (f["purpose"] == "effect"
         && f["displayVisibility"] == "reveal"
         && f["minSelections"] == 0
@@ -25,7 +32,6 @@ fn receipt(ev: &Evidence<'_>, prior: &Evidence<'_>) -> Option<()> {
         && item["itemKind"] == "spell"
         && item["chainId"].is_string()
         && same_item(resolving)
-        && same_item(end)
         && end["sourceCardId"] == source
         && end["sourcePlayer"] == actor
         && end["outcome"] == "resolved"
@@ -43,16 +49,25 @@ fn receipt(ev: &Evidence<'_>, prior: &Evidence<'_>) -> Option<()> {
             == 1
         && ev.events.iter().all(|e| {
             e["commandId"] == ev.command["commandId"]
-                && matches!(
-                    e["type"].as_str(),
+                && match e["type"].as_str() {
                     Some(
                         "targetsChosen"
-                            | "pausedFramePopped"
-                            | "resolutionItemSettled"
-                            | "resolutionChainClosed"
-                            | "actionLoopObserved"
-                    )
-                )
+                        | "pausedFramePopped"
+                        | "resolutionChainClosed"
+                        | "actionLoopObserved",
+                    ) => true,
+                    Some("resolutionItemAdded") => {
+                        e["payload"]["chainId"] == item["chainId"]
+                            && e["payload"]["itemKind"] == "skill"
+                    }
+                    Some("resolutionItemSettled") => {
+                        same_item(&e["payload"])
+                            || (e["payload"]["chainId"] == item["chainId"]
+                                && e["payload"]["itemKind"] == "skill"
+                                && e["payload"]["outcome"] == "fizzled")
+                    }
+                    _ => false,
+                }
         }))
     .then_some(())
 }

@@ -81,13 +81,41 @@ fn power(c: &Intent, p: &Prompt<'_>, actor: &str, card: &str, inline: bool) -> O
         || cost["cardInstanceId"] != card
         || cost["autoTap"] != 0
         || cost["tapToLock"] != 0
-        || !c.gains.is_empty()
         || c.tap != 0
     {
         return None;
     }
     let auto = cost["autoFlip"].as_object()?;
     let manual = cost["flipToLock"].as_object()?;
+    if let [Some(gear)] = c.gains[..] {
+        let [gid] = cost["autoGainCards"].as_array()?.as_slice() else {
+            return None;
+        };
+        let gained = p.event("energyGained")?;
+        let colored = gained["colored"].as_object()?;
+        return (c.recycle.is_empty()
+            && gid.is_string()
+            && p.command["issuedBy"] == actor
+            && (inline
+                || c.kind() != "confirmPromptChoice"
+                || (yes_no(p)? && p.command["payload"]["cardInstanceId"] == card))
+            && gained["playerId"] == actor
+            && gained["generic"] == 0
+            && colored.len() == 1
+            && colored.values().next()? == 1
+            && manual == colored
+            && auto.is_empty()
+            && !p.span.iter().any(|e| {
+                matches!(
+                    e["type"].as_str(),
+                    Some("runeReclaimed" | "flippedRunesRecycled")
+                )
+            }))
+        .then_some(gear);
+    }
+    if !c.gains.is_empty() {
+        return None;
+    }
     match c.kind() {
         "confirmPromptChoice" | "chooseTargets" if inline || c.kind() == "confirmPromptChoice" => {
             let [Some(rune)] = c.recycle[..] else {
@@ -151,13 +179,33 @@ fn pays(
     choice: &SessionInput,
     rune: u16,
 ) -> Option<()> {
-    let zone = s.duel().zones().owned(q.actor, SeatZone::RuneDeck)?;
-    let before = s.duel().world().members(zone)?;
+    let duel = s.duel();
+    let zone = duel.zones().owned(q.actor, SeatZone::RuneDeck)?;
+    let runes_zone = duel.zones().owned(q.actor, SeatZone::Runes)?;
+    let before = duel.world().members(zone)?;
+    let target_id = tcg_core::EntityId(rune);
+    let target_zone = duel.world().locate(target_id)?.zone;
     let mut probe = s.clone();
     probe.submit(q.actor, q.request, choice).ok()?;
     let after = probe.duel().world().members(zone)?;
-    (after.starts_with(before) && after.len() == before.len() + 1 && after.last()?.0 == rune)
-        .then_some(())
+    if target_zone == runes_zone {
+        (after.starts_with(before) && after.len() == before.len() + 1 && after.last()?.0 == rune)
+            .then_some(())
+    } else {
+        let before_state = duel.world().entity(target_id)?;
+        let after_state = probe.duel().world().entity(target_id)?;
+        let on_board = duel.zones().owned(q.actor, SeatZone::Base) == Some(target_zone)
+            || duel
+                .zones()
+                .active_battlefields(duel.world())
+                .any(|z| z == target_zone);
+        (on_board
+            && before_state.controller == q.actor
+            && before_state.orientation == tcg_riftbound::setup::READY
+            && after_state.orientation == tcg_riftbound::turn::EXHAUSTED
+            && after == before)
+            .then_some(())
+    }
 }
 
 fn banish(p: &Prompt<'_>) -> Option<SessionInput> {
@@ -206,6 +254,7 @@ fn banish(p: &Prompt<'_>) -> Option<SessionInput> {
 // CR 370.1.c.1。替代发生在原查看内，地点在此时声明，付款和子项定案却可能晚于原效果。
 struct Play {
     inline: bool,
+    confirm_index: Option<usize>,
     index: usize,
     card: u16,
     zone: u16,
@@ -253,7 +302,7 @@ fn play(steps: &[Intent], from: usize, r: &Value, t: &Value) -> Option<Play> {
     {
         return None;
     }
-    for fee in steps.iter().skip(from + 1) {
+    for (offset, fee) in steps.iter().enumerate().skip(from + 1) {
         if fee.seat != c.seat || !matches!(fee.kind(), "chooseTargets" | "confirmPromptChoice") {
             return None;
         }
@@ -278,7 +327,32 @@ fn play(steps: &[Intent], from: usize, r: &Value, t: &Value) -> Option<Play> {
         {
             continue;
         }
-        let played = payment.event("cardPlayed")?;
+        let (confirm_index, bill_intent, bill_prompt) = if !inline
+            && fee.kind() == "confirmPromptChoice"
+            && fee.accepted == Some(true)
+            && !payment.span.iter().any(|e| e["type"] == "cardPlayed")
+        {
+            yes_no(&payment)?.then_some(())?;
+            let next_fee = steps.get(offset + 1)?;
+            if next_fee.kind() != "chooseTargets"
+                || next_fee.seat != c.seat
+                || next_fee.source.command_index != fee.i() + 1
+            {
+                return None;
+            }
+            let next_payment = Prompt::read(next_fee, r, t)?;
+            if payment.event("pausedFramePushed")?["frame"]["frameId"]
+                != next_payment.frame["frameId"]
+                || !same(child, item(&next_payment.frame["resume"]))
+                || next_payment.frame["resume"]["sourceCardId"] != card
+            {
+                return None;
+            }
+            (Some(fee.source.command_index), next_fee, next_payment)
+        } else {
+            (None, fee, payment)
+        };
+        let played = bill_prompt.event("cardPlayed")?;
         let price = &played["paidCost"];
         if (!inline && resume["sourceCardId"] != card)
             || played["playerId"] != actor
@@ -290,7 +364,7 @@ fn play(steps: &[Intent], from: usize, r: &Value, t: &Value) -> Option<Play> {
             || price["energy"] != 0
             || price["returnEnergy"] != 1
             || price["total"] != 1
-            || !payment.span.iter().any(|e| {
+            || !bill_prompt.span.iter().any(|e| {
                 e["type"] == "resolutionItemConfirmed"
                     && same(child, &e["payload"])
                     && e["payload"]["targetIds"] == json!([card])
@@ -300,10 +374,11 @@ fn play(steps: &[Intent], from: usize, r: &Value, t: &Value) -> Option<Play> {
         }
         return Some(Play {
             inline,
-            index: fee.source.command_index,
+            confirm_index,
+            index: bill_intent.source.command_index,
             card: id,
             zone: c.dest?,
-            rune: power(fee, &payment, actor, card, inline)?,
+            rune: power(bill_intent, &bill_prompt, actor, card, inline)?,
         });
     }
     None
@@ -345,6 +420,12 @@ impl Pending {
 
     pub(super) fn complete(&self) -> bool {
         self.0.is_empty()
+    }
+
+    pub(super) fn skip_confirm(&self, cmd: &Intent) -> bool {
+        self.0
+            .front()
+            .is_some_and(|plan| plan.confirm_index == Some(cmd.source.command_index))
     }
 
     pub(super) fn due(&self, prev: &Intent, cmd: Option<&Intent>) -> Option<(usize, bool)> {
@@ -854,6 +935,7 @@ mod tests {
     fn linked_payments_cannot_skip_a_pending_child() {
         let mut pending = Pending::default();
         pending.0.push_back(Play {
+            confirm_index: None,
             index: 8,
             card: 1,
             rune: 2,

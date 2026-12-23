@@ -262,24 +262,41 @@ impl<'a> Record<'a> {
     ) -> Option<Unit> {
         let actor = &self.command["issuedBy"];
         let source = play.command["payload"]["cardInstanceId"].as_str()?;
-        let paid = self.event("costPaid")?;
         let played = self.event("cardPlayed")?;
-        if play.command["type"] != "playCard"
+        let (ok_source, from_hand) = match play.command["type"].as_str() {
+            Some("playCard") => {
+                let paid = self.event("costPaid")?;
+                (
+                    paid["cardInstanceId"] == source
+                        && paid["playerId"] == *actor
+                        && played["fromZone"] == "hand"
+                        && played["targetLocation"] == play.command["payload"]["targetLocation"],
+                    true,
+                )
+            }
+            Some("playStandby") => (
+                self.event("costPaid").is_none_or(|paid| {
+                    paid["cardInstanceId"] == source && paid["playerId"] == *actor
+                }) && played["fromZone"] == "standby"
+                    && played["targetLocation"]["zone"] == "battlefield"
+                    && played["targetLocation"]["battlefieldId"]
+                        == play.command["payload"]["battlefieldId"],
+                false,
+            ),
+            _ => return None,
+        };
+        if !ok_source
             || play.command["issuedBy"] != *actor
             || prompt["resume"]["sourceCardId"] != source
             || prompt["maxSelections"] != 0
             || previous.command["payload"]["targetIds"] != prompt["displaySet"]
-            || paid["cardInstanceId"] != source
-            || paid["playerId"] != *actor
             || played["playerId"] != *actor
             || played["cardInstanceId"] != source
-            || played["fromZone"] != "hand"
             || !matches!(played["toZone"].as_str(), Some("unitArea" | "battlefield"))
-            || played["targetLocation"] != play.command["payload"]["targetLocation"]
         {
             return None;
         }
-        added_unit(previous.frame, self.frame, seat, true)
+        added_unit(previous.frame, self.frame, seat, from_hand)
     }
 }
 
