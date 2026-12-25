@@ -77,26 +77,147 @@ def sha256_file(path: str | Path) -> str:
     return h.hexdigest()
 
 
-def build_student_config(tier: str, *, card_id_dropout: float = 0.1) -> V4ModelConfig:
+def build_student_config(
+    tier: str,
+    *,
+    card_id_dropout: float = 0.1,
+    value_head_residual_dim: int = 0,
+) -> V4ModelConfig:
     """按容量档位构造蒸馏学生模型配置
 
     Args:
         tier: 学生容量档位（`tiny` / `s2` / `base`）。
         card_id_dropout: 训练期卡牌 ID 嵌入丢弃率。
+        value_head_residual_dim: 公开价值头隐藏残差维度（默认 `0` 关闭，支持如 `128`）。
 
     Returns:
         对应的 `V4ModelConfig`。
 
     Raises:
-        ValueError: 未知容量档位。
+        ValueError: 未知容量档位或残差维度为负。
     """
+    if value_head_residual_dim < 0:
+        raise ValueError(f"value_head_residual_dim must be nonnegative, got {value_head_residual_dim}")
     if tier == "tiny":
-        return V4ModelConfig.tiny(card_id_dropout=card_id_dropout)
+        return V4ModelConfig.tiny(
+            card_id_dropout=card_id_dropout,
+            value_head_residual_dim=value_head_residual_dim,
+        )
     if tier == "s2":
-        return V4ModelConfig.s2(card_id_dropout=card_id_dropout)
+        return V4ModelConfig.s2(
+            card_id_dropout=card_id_dropout,
+            value_head_residual_dim=value_head_residual_dim,
+        )
     if tier == "base":
-        return V4ModelConfig.base(card_id_dropout=card_id_dropout)
+        return V4ModelConfig.base(
+            card_id_dropout=card_id_dropout,
+            value_head_residual_dim=value_head_residual_dim,
+        )
     raise ValueError(f"unsupported student tier: {tier!r}")
+
+
+def resolve_student_value_head_residual_dim(
+    cli_dim: int,
+    *,
+    init_cfg: V4ModelConfig | None = None,
+    resume_dim: int = 0,
+) -> int:
+    """解析蒸馏学生应采用的公开价值头隐藏残差维度
+
+    优先级与契约：
+    - 若 `--resume` 断点已携带非零 `value_head_residual_dim`，必须保持一致并自动恢复；
+    - 若热启动 `--init-student` 已携带非零 `value_head_residual_dim`，缺省自动继承，显式指定须一致；
+    - 若热启动父网残差维度为 0 而命令行指定正值，允许经 `warm_start_with_new_modules` 零初始化挂接新残差分支；
+    - 冷启动时直接使用命令行指定值（支持 `s2` + `128` 等扩容配置）。
+
+    Args:
+        cli_dim: 命令行 `--value-head-residual-dim` 传入值（`0` 表示自动继承或关闭）。
+        init_cfg: 可选的 `--init-student` 母本配置。
+        resume_dim: 可选的 `--resume` 断点模型配置中的残差维度。
+
+    Returns:
+        最终生效的 `value_head_residual_dim`。
+
+    Raises:
+        ValueError: 参数为负，或显式指定值与已有热启动/续训残差维度冲突。
+    """
+    if cli_dim < 0 or resume_dim < 0:
+        raise ValueError(f"value_head_residual_dim must be nonnegative, got cli={cli_dim}, resume={resume_dim}")
+    if resume_dim > 0:
+        if cli_dim > 0 and cli_dim != resume_dim:
+            raise ValueError(f"--value-head-residual-dim ({cli_dim}) conflicts with resume checkpoint ({resume_dim})")
+        return resume_dim
+    if init_cfg is not None:
+        init_dim = int(init_cfg.value_head_residual_dim)
+        if cli_dim > 0:
+            if init_dim > 0 and cli_dim != init_dim:
+                raise ValueError(f"--value-head-residual-dim ({cli_dim}) conflicts with --init-student ({init_dim})")
+            return cli_dim
+        return init_dim
+    return cli_dim
+
+
+def should_early_stop(
+    *,
+    is_warm_start: bool,
+    eval_winrate: float,
+    early_stop_winrate: float,
+    warm_early_stop_winrate: float = 0.495,
+    warm_early_stop_spec_acc: float = 0.92,
+    specialist_top1_acc: float | None = None,
+    has_specialists: bool = True,
+) -> tuple[bool, str]:
+    """区分冷启动与热启动的 D2 蒸馏早停判定
+
+    冷启动沿用单阈值 `eval_winrate >= early_stop_winrate`；热启动（`--init-student` 或续训携带
+    `parent_sha256`）因初始即与母本 ~50% 对等，改为双条件门禁：全局胜率不低于
+    `warm_early_stop_winrate` 且专精教师 Top-1 拟合率达到 `warm_early_stop_spec_acc`（无专精教师时
+    仅核验胜率门禁）。当 `early_stop_winrate <= 0` 时全局关闭早停。
+
+    Args:
+        is_warm_start: 当前训练是否属于热启动学生。
+        eval_winrate: D2 周期换席抽测相对母本的全局胜率。
+        early_stop_winrate: 冷启动早停胜率阈值（`<= 0` 全局关闭早停）。
+        warm_early_stop_winrate: 热启动全局胜率下限阈值（`<= 0` 关闭热启动早停）。
+        warm_early_stop_spec_acc: 热启动专精教师 Top-1 拟合率下限阈值。
+        specialist_top1_acc: 本评估窗口内的专精教师动作 Top-1 拟合率；尚无专精样本时为 `None`。
+        has_specialists: 当前路由是否注册了至少一个专精教师。
+
+    Returns:
+        `(triggered, reason)` 二元组。
+    """
+    if early_stop_winrate <= 0.0:
+        return False, "early_stop disabled (early_stop_winrate <= 0)"
+    if not is_warm_start:
+        if eval_winrate >= early_stop_winrate:
+            return (
+                True,
+                f"cold_start winrate {eval_winrate * 100:.2f}% >= {early_stop_winrate * 100:.2f}%",
+            )
+        return (
+            False,
+            f"cold_start winrate {eval_winrate * 100:.2f}% < {early_stop_winrate * 100:.2f}%",
+        )
+    if warm_early_stop_winrate <= 0.0:
+        return False, "warm_start early_stop disabled (warm_early_stop_winrate <= 0)"
+    wr_ok = eval_winrate >= warm_early_stop_winrate
+    if has_specialists:
+        spec_ok = specialist_top1_acc is not None and specialist_top1_acc >= warm_early_stop_spec_acc
+        spec_desc = f"{specialist_top1_acc * 100:.2f}%" if specialist_top1_acc is not None else "n/a"
+    else:
+        spec_ok = True
+        spec_desc = "no_specialists"
+    if wr_ok and spec_ok:
+        return (
+            True,
+            f"warm_start dual gate met (winrate {eval_winrate * 100:.2f}% >= {warm_early_stop_winrate * 100:.2f}%, "
+            f"spec_top1 {spec_desc} >= {warm_early_stop_spec_acc * 100:.2f}%)",
+        )
+    return (
+        False,
+        f"warm_start dual gate pending (winrate {eval_winrate * 100:.2f}%/{warm_early_stop_winrate * 100:.2f}%, "
+        f"spec_top1 {spec_desc}/{warm_early_stop_spec_acc * 100:.2f}%)",
+    )
 
 
 def resolve_deck_index(raw_key: str, deck_ids: Sequence[str]) -> int:
@@ -1078,23 +1199,59 @@ def build_distill_optimizer(
     weight_decay: float = 1e-4,
     value_lr_scale: float = 0.25,
     value_weight_decay: float = 1e-2,
+    value_residual_lr_scale: float = 1.5,
     device: torch.device,
 ) -> torch.optim.AdamW:
-    """按规格构造学生优化器（公开价值头独立 `0.25x` 学习率与 `1e-2` 权重衰减）"""
-    value_params = [p for name, p in student.named_parameters() if name.startswith("encoder.value_head.")]
+    """按规格构造学生优化器（公开价值主头 `0.25x`、价值残差分支独立 `1.5x` 放大）
+
+    Args:
+        student: 待优化的蒸馏学生模型。
+        lr: 主干峰值学习率。
+        weight_decay: 主干与价值残差分支的权重衰减。
+        value_lr_scale: 基础公开价值头学习率缩放倍率（默认 `0.25`）。
+        value_weight_decay: 基础公开价值头权重衰减（默认 `1e-2`）。
+        value_residual_lr_scale: `encoder.value_head.residual.*` 独立学习率缩放倍率（默认 `1.5`）。
+        device: 训练设备，CUDA 时自动启用融合 AdamW。
+
+    Returns:
+        配置好分组学习率倍率的 `AdamW` 优化器；无残差分支时维持 2 组以向后兼容旧断点。
+    """
+    value_residual_params = [
+        p for name, p in student.named_parameters() if name.startswith("encoder.value_head.residual.")
+    ]
+    value_params = [
+        p
+        for name, p in student.named_parameters()
+        if name.startswith("encoder.value_head.") and not name.startswith("encoder.value_head.residual.")
+    ]
     base_params = [p for name, p in student.named_parameters() if not name.startswith("encoder.value_head.")]
-    return torch.optim.AdamW(
-        [
-            {"params": base_params, "lr": lr, "weight_decay": weight_decay, "lr_scale": 1.0},
+    param_groups: list[dict[str, Any]] = [
+        {
+            "params": base_params,
+            "lr": lr,
+            "weight_decay": weight_decay,
+            "lr_scale": 1.0,
+            "group_name": "base",
+        },
+        {
+            "params": value_params,
+            "lr": lr * value_lr_scale,
+            "weight_decay": value_weight_decay,
+            "lr_scale": value_lr_scale,
+            "group_name": "value_head",
+        },
+    ]
+    if value_residual_params:
+        param_groups.append(
             {
-                "params": value_params,
-                "lr": lr * value_lr_scale,
-                "weight_decay": value_weight_decay,
-                "lr_scale": value_lr_scale,
-            },
-        ],
-        fused=device.type == "cuda",
-    )
+                "params": value_residual_params,
+                "lr": lr * value_residual_lr_scale,
+                "weight_decay": weight_decay,
+                "lr_scale": value_residual_lr_scale,
+                "group_name": "value_head_residual",
+            }
+        )
+    return torch.optim.AdamW(param_groups, fused=device.type == "cuda")
 
 
 def _draw_safe_seed(rng: random.Random) -> int:
@@ -1897,6 +2054,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     cli.add_argument("--tier", choices=("tiny", "s2", "base"), default="tiny", help="学生模型容量档位（默认 tiny）")
     cli.add_argument("--enable-transition", action="store_true", help="为学生启用 trans28.v1 decoder.reranker")
+    cli.add_argument(
+        "--value-head-residual-dim",
+        type=int,
+        default=0,
+        help="学生公开价值头隐藏残差维度（0 表示继承 --init-student/--resume 配置或关闭，>0 显式指定如 128）",
+    )
     cli.add_argument("--init-student", type=Path, help="可选的学生初始推理权重 .safetensors（支持 V7 热启动自检）")
     cli.add_argument("--resume", type=Path, help="从已有蒸馏 latest.pt 断点冷启动续训")
     cli.add_argument("--card-id-dropout", type=float, default=0.1, help="学生训练期卡牌 ID 嵌入丢弃率")
@@ -1925,6 +2088,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     cli.add_argument("--weight-decay", type=float, default=1e-4, help="主干 AdamW 权重衰减（规格 1e-4）")
     cli.add_argument("--value-weight", type=float, default=0.25, help="公开价值 BCE 权重 lambda_v（规格 0.25）")
     cli.add_argument("--value-lr-scale", type=float, default=0.25, help="价值头学习率缩放倍率（规格 0.25）")
+    cli.add_argument(
+        "--value-residual-lr-scale",
+        type=float,
+        default=1.5,
+        help="公开价值头残差分支（encoder.value_head.residual.*）学习率缩放倍率（默认 1.5）",
+    )
     cli.add_argument("--value-weight-decay", type=float, default=1e-2, help="价值头独立权重衰减（规格 1e-2）")
     cli.add_argument("--z-loss-weight", type=float, default=1e-4, help="配分函数平方正则权重（规格 1e-4）")
     cli.add_argument(
@@ -1948,7 +2117,22 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     cli.add_argument("--eval-pairs", type=int, default=216, help="每次 D2 快速抽测的同发牌换席簇数（216 簇 = 432 局）")
     cli.add_argument("--eval-envs", type=int, default=72, help="抽测每卡并发槽位数")
     cli.add_argument(
-        "--early-stop-winrate", type=float, default=0.45, help="D2 抽测对母本早停胜率阈值（默认 0.45；<= 0 关闭早停）"
+        "--early-stop-winrate",
+        type=float,
+        default=0.45,
+        help="冷启动 D2 抽测对母本早停胜率阈值（默认 0.45；<= 0 全局关闭早停）",
+    )
+    cli.add_argument(
+        "--warm-early-stop-winrate",
+        type=float,
+        default=0.495,
+        help="热启动（--init-student）D2 抽测早停全局胜率下限（默认 0.495；<= 0 关闭热启动早停）",
+    )
+    cli.add_argument(
+        "--warm-early-stop-spec-acc",
+        type=float,
+        default=0.92,
+        help="热启动（--init-student）D2 早停所需的专精教师 Top-1 拟合率下限（默认 0.92）",
     )
     cli.add_argument("--snapshot-every-steps", type=int, default=1000, help="导出学生推理快照的更新步间隔")
     cli.add_argument("--checkpoint-every-steps", type=int, default=1000, help="保存完整续训断点的更新步间隔")
@@ -2002,6 +2186,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         cli.error("max-specialist-share must lie in (0, 1]")
     if args.lr <= 0.0 or args.min_lr <= 0.0 or args.min_lr > args.lr:
         cli.error("require 0 < min-lr <= lr")
+    if args.value_head_residual_dim < 0:
+        cli.error("value-head-residual-dim must be nonnegative")
+    if args.value_lr_scale <= 0.0 or args.value_residual_lr_scale <= 0.0:
+        cli.error("value-lr-scale and value-residual-lr-scale must be positive")
+    if not 0.0 <= args.warm_early_stop_spec_acc <= 1.0:
+        cli.error("warm-early-stop-spec-acc must lie in [0, 1]")
     return args
 
 
@@ -2089,9 +2279,12 @@ def main(argv: Sequence[str] | None = None) -> None:
 
         init_cfg = read_v4_config_from_safetensors(args.init_student) if args.init_student is not None else None
         resume_trans_dim = 0
+        resume_val_res_dim = 0
         if args.resume is not None and args.resume.is_file():
             resume_ckpt_hdr = torch.load(args.resume, map_location="cpu", weights_only=False)
-            resume_trans_dim = int((resume_ckpt_hdr.get("model_config") or {}).get("transition_dim", 0))
+            resume_model_cfg = resume_ckpt_hdr.get("model_config") or {}
+            resume_trans_dim = int(resume_model_cfg.get("transition_dim", 0))
+            resume_val_res_dim = int(resume_model_cfg.get("value_head_residual_dim", 0))
             del resume_ckpt_hdr
         student_transition_dim = (
             28
@@ -2100,11 +2293,17 @@ def main(argv: Sequence[str] | None = None) -> None:
             )
             else 0
         )
+        student_val_res_dim = resolve_student_value_head_residual_dim(
+            args.value_head_residual_dim,
+            init_cfg=init_cfg,
+            resume_dim=resume_val_res_dim,
+        )
         student_cfg = replace(
             build_student_config(args.tier, card_id_dropout=args.card_id_dropout),
             use_deck_summary=False,
             own_deck_only=False,
             transition_dim=student_transition_dim,
+            value_head_residual_dim=student_val_res_dim,
         )
         student = V4Model(student_cfg, table).to(device)
         parent_sha256: str | None = None
@@ -2130,6 +2329,7 @@ def main(argv: Sequence[str] | None = None) -> None:
             weight_decay=args.weight_decay,
             value_lr_scale=args.value_lr_scale,
             value_weight_decay=args.value_weight_decay,
+            value_residual_lr_scale=args.value_residual_lr_scale,
             device=device,
         )
 
@@ -2254,6 +2454,9 @@ def main(argv: Sequence[str] | None = None) -> None:
         t_window = t_start
         window_trained = 0
         group_accum = np.zeros(8, dtype=np.float64)
+        eval_spec_accum = np.zeros(2, dtype=np.float64)
+        last_spec_top1_acc: float | None = None
+        is_warm_start = (args.init_student is not None) or (parent_sha256 is not None)
         early_stopped = False
         last_eval: dict[str, Any] | None = None
 
@@ -2377,6 +2580,10 @@ def main(argv: Sequence[str] | None = None) -> None:
                     ],
                     dtype=np.float64,
                 )
+                eval_spec_accum += np.array(
+                    [grp_sums["spec_n"], grp_sums["spec_top1_sum"]],
+                    dtype=np.float64,
+                )
 
                 if global_step % args.log_interval == 0:
                     g_tensor = torch.as_tensor(group_accum, dtype=torch.float64, device=device)
@@ -2472,12 +2679,20 @@ def main(argv: Sequence[str] | None = None) -> None:
                     if world_size > 1:
                         dist.barrier()
 
-            # D2 阶段周期同发牌换席抽测对 50k 母本，达到 45% 立即早停交接 RL。
+            # D2 阶段周期同发牌换席抽测对母本，按冷/热启动早停契约决定是否提前交接 RL。
             if (
                 args.eval_every_frames > 0
                 and collected_frames >= args.d1_frames
                 and collected_frames >= next_eval_frames
             ):
+                spec_eval_tensor = torch.as_tensor(eval_spec_accum, dtype=torch.float64, device=device)
+                if world_size > 1:
+                    dist.all_reduce(spec_eval_tensor, op=dist.ReduceOp.SUM)
+                spec_eval_n, spec_eval_top1_sum = spec_eval_tensor.cpu().tolist()
+                eval_spec_accum.fill(0.0)
+                if spec_eval_n > 0:
+                    last_spec_top1_acc = float(spec_eval_top1_sum / spec_eval_n)
+
                 eval_row = evaluate_student_vs_base(
                     ext,
                     pack=args.pack,
@@ -2496,7 +2711,12 @@ def main(argv: Sequence[str] | None = None) -> None:
                     device=device,
                     use_bf16=use_bf16,
                 )
-                eval_row.update(step=global_step, collected_frames=collected_frames, beta=round(beta, 4))
+                eval_row.update(
+                    step=global_step,
+                    collected_frames=collected_frames,
+                    beta=round(beta, 4),
+                    eval_specialist_top1_acc=(round(last_spec_top1_acc, 4) if last_spec_top1_acc is not None else None),
+                )
                 last_eval = eval_row
                 while next_eval_frames <= collected_frames:
                     next_eval_frames += args.eval_every_frames
@@ -2524,11 +2744,13 @@ def main(argv: Sequence[str] | None = None) -> None:
                     )
                     with evals_path.open("a", encoding="utf-8") as ef:
                         ef.write(json.dumps(eval_row, ensure_ascii=False) + "\n")
+                    spec_top1_str = f"{last_spec_top1_acc:.3f}" if last_spec_top1_acc is not None else "None"
                     print(
                         f"[V6-Distill Eval frames={collected_frames:,}] vs_base={wr * 100:.2f}% "
                         f"({eval_row['eval_wins']}/{eval_row['eval_games']}, "
                         f"non_spec={eval_row['eval_non_specialist_winrate']}, "
                         f"spec={eval_row['eval_specialist_winrate']}, "
+                        f"spec_top1={spec_top1_str}, "
                         f"err={eval_row['eval_error_games']}, cap={eval_row['eval_cap_games']})",
                         flush=True,
                     )
@@ -2537,12 +2759,20 @@ def main(argv: Sequence[str] | None = None) -> None:
 
                 if eval_row["eval_error_games"] > 0:
                     raise RuntimeError(f"eval_error_games={eval_row['eval_error_games']} > 0")
-                if args.early_stop_winrate > 0.0 and wr >= args.early_stop_winrate:
+                stop_now, stop_reason = should_early_stop(
+                    is_warm_start=is_warm_start,
+                    eval_winrate=wr,
+                    early_stop_winrate=args.early_stop_winrate,
+                    warm_early_stop_winrate=args.warm_early_stop_winrate,
+                    warm_early_stop_spec_acc=args.warm_early_stop_spec_acc,
+                    specialist_top1_acc=last_spec_top1_acc,
+                    has_specialists=bool(router.specialists),
+                )
+                if stop_now:
                     early_stopped = True
                     if rank == 0:
                         print(
-                            f"[V6-Distill EarlyStop] winrate {wr * 100:.2f}% >= "
-                            f"{args.early_stop_winrate * 100:.2f}% at {collected_frames:,} frames; handing off to RL.",
+                            f"[V6-Distill EarlyStop] {stop_reason} at {collected_frames:,} frames; handing off to RL.",
                             flush=True,
                         )
                 if world_size > 1:

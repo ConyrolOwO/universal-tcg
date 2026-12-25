@@ -47,6 +47,7 @@ class LeagueSnapshot:
         hole_patch_priority: 新毕业克星的补洞高优标志（主网胜率回升至 >= 0.5 后自动清除）。
         grad_winrate: 克星毕业时对静止靶的最终胜率（可剥削度代理指标）。
         forced_deck_id: 可选构筑克星（DE）锁定构筑标识；非空时抽到该对手强制其执此本命构筑。
+        forced_deck_ids: 可选多构筑综合克星（Bundle DE）锁定的多套构筑清单；非空时每局从中均匀抽选一套。
     """
 
     snapshot_id: str
@@ -59,6 +60,15 @@ class LeagueSnapshot:
     hole_patch_priority: bool = False
     grad_winrate: float | None = None
     forced_deck_id: str | None = None
+    forced_deck_ids: tuple[str, ...] | None = None
+
+    def forced_deck_choices(self) -> tuple[str, ...]:
+        """返回该快照锁定的全部本命构筑清单（单套或多套综合克星统一口径）"""
+        if self.forced_deck_ids:
+            return tuple(self.forced_deck_ids)
+        if self.forced_deck_id:
+            return (self.forced_deck_id,)
+        return ()
 
     @property
     def main_winrate(self) -> float:
@@ -433,14 +443,23 @@ class PFSPLeague:
         Args:
             state: `state_dict()` 返回的联赛状态（向后兼容不含新字段的旧断点）。
         """
+
+        def _load_snap(raw: dict[str, Any]) -> LeagueSnapshot:
+            data = dict(raw)
+            raw_ids = data.get("forced_deck_ids")
+            if raw_ids is not None:
+                norm = tuple(str(x).strip() for x in raw_ids if str(x).strip())
+                data["forced_deck_ids"] = norm or None
+            return LeagueSnapshot(**data)
+
         win_size = int(state.get("exploiter_window_size", 1024))
         league = PFSPLeague(
             max_history=int(state["max_history"]),
             self_play_prob=float(state["self_play_prob"]),
             history_prob=float(state["history_prob"]),
             exploiter_prob=float(state["exploiter_prob"]),
-            snapshots=[LeagueSnapshot(**snap) for snap in state.get("snapshots", [])],
-            draining_snapshots=[LeagueSnapshot(**snap) for snap in state.get("draining_snapshots", [])],
+            snapshots=[_load_snap(snap) for snap in state.get("snapshots", [])],
+            draining_snapshots=[_load_snap(snap) for snap in state.get("draining_snapshots", [])],
             max_draining=int(state.get("max_draining", 32)),
             max_exploiters=int(state["max_exploiters"]),
             exploiter_reset_interval=int(state["exploiter_reset_interval"]),

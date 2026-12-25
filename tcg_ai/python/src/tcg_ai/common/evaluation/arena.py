@@ -30,6 +30,7 @@ from tcg_ai.common.checkpoint.weights import (
     build_v4_model_from_safetensors,
     load_v4_inference_safetensors_compat,
     read_v4_config_from_safetensors,
+    validate_action_rules_match,
 )
 from tcg_ai.common.feat4 import V4Model, V4ModelConfig, adapt_batch
 from tcg_ai.common.features.card_table import CardFeatureTable, load_aligned_card_features
@@ -724,7 +725,7 @@ def _play_panel_games(
     pool: Any,
     *,
     controllers: dict[str, V4Model],
-    target_deck: int,
+    target_deck: int | Sequence[int],
     panel_pairs: int,
     mirror_pairs: int = 0,
     num_envs: int,
@@ -736,17 +737,24 @@ def _play_panel_games(
     device: torch.device,
     use_bf16: bool,
 ) -> tuple[list[dict[str, Any]], int, int, float]:
-    """按 E3 赛程执行指定臂，允许克星探针独立缓存同发牌母本臂"""
+    """按 E3 赛程执行指定臂，支持单套或多套综合克星，并允许探针缓存同发牌母本臂"""
     for model in controllers.values():
         model.eval()
     arms = [name for name in ("candidate", "baseline") if name in controllers]
-    other_decks = [i for i in range(len(pool.deck_ids)) if i != target_deck]
+    target_decks = (int(target_deck),) if isinstance(target_deck, int) else tuple(int(i) for i in target_deck)
+    if not target_decks:
+        raise ValueError("specialist panel requires at least 1 target deck")
+    target_set = set(target_decks)
+    other_decks = [i for i in range(len(pool.deck_ids)) if i not in target_set]
+    if not other_decks:
+        other_decks = [i for i in range(len(pool.deck_ids)) if i != target_decks[0]]
     if not other_decks:
         raise ValueError("specialist panel requires at least 2 decks")
 
     games: list[dict[str, Any]] = []
     if mirror_pairs > 0:
         for pair in range(mirror_pairs):
+            focal_deck = target_decks[pair % len(target_decks)]
             deal_seed = seed + 127 * pair
             for seat in (0, 1):
                 games.append(
@@ -755,10 +763,11 @@ def _play_panel_games(
                         "job": "mirror",
                         "pair": pair,
                         "seed": deal_seed,
-                        "d0": target_deck,
-                        "d1": target_deck,
+                        "d0": focal_deck,
+                        "d1": focal_deck,
+                        "target_deck": focal_deck,
                         "target_seat": seat,
-                        "opponent": target_deck,
+                        "opponent": focal_deck,
                         "arm": "candidate",
                     }
                 )
@@ -769,10 +778,11 @@ def _play_panel_games(
         if pair % len(other_decks) == 0:
             order = list(other_decks)
             rng.shuffle(order)
+        focal_deck = target_decks[pair % len(target_decks)]
         opp_deck = order[pair % len(other_decks)]
         deal_seed = seed + 1_000_000 + 127 * pair
         for seat in (0, 1):
-            d0, d1 = (target_deck, opp_deck) if seat == 0 else (opp_deck, target_deck)
+            d0, d1 = (focal_deck, opp_deck) if seat == 0 else (opp_deck, focal_deck)
             for arm in arms:
                 games.append(
                     {
@@ -782,6 +792,7 @@ def _play_panel_games(
                         "seed": deal_seed,
                         "d0": d0,
                         "d1": d1,
+                        "target_deck": focal_deck,
                         "target_seat": seat,
                         "opponent": opp_deck,
                         "arm": arm,
@@ -916,7 +927,7 @@ def run_specialist_panel_eval(
     candidate_model: V4Model,
     baseline_model: V4Model,
     rival_model: V4Model,
-    target_deck: int,
+    target_deck: int | Sequence[int],
     panel_pairs: int,
     mirror_pairs: int = 0,
     num_envs: int = 144,
@@ -930,13 +941,17 @@ def run_specialist_panel_eval(
     device: torch.device,
     use_bf16: bool,
 ) -> dict[str, Any]:
-    """按 V6 E3 凯南主面板协议执行异构同发牌四局簇评测（支持 `tiny_route` vs `50k` 执凯南对 `50k` 控制 35 套）"""
+    """按 V6 E3 主面板协议执行异构同发牌四局簇评测（支持单套或多套综合克星）"""
     deck_ids = list(pool.deck_ids)
-    other_decks = [i for i in range(len(deck_ids)) if i != target_deck]
+    target_decks = (int(target_deck),) if isinstance(target_deck, int) else tuple(int(i) for i in target_deck)
+    target_set = set(target_decks)
+    other_decks = [i for i in range(len(deck_ids)) if i not in target_set]
+    if not other_decks:
+        other_decks = [i for i in range(len(deck_ids)) if i != target_decks[0]]
     games, error_games, cap_games, elapsed = _play_panel_games(
         pool,
         controllers={"candidate": candidate_model, "baseline": baseline_model, "rival": rival_model},
-        target_deck=target_deck,
+        target_deck=target_decks,
         panel_pairs=panel_pairs,
         mirror_pairs=mirror_pairs,
         num_envs=num_envs,
@@ -999,6 +1014,30 @@ def run_specialist_panel_eval(
         for opp_idx, pairs_list in sorted(by_opp.items())
     }
 
+    by_target: dict[int, list[tuple[int, int]]] = defaultdict(list)
+    if len(target_decks) > 1:
+        panel_clusters_t: dict[int, list[dict[str, Any]]] = defaultdict(list)
+        for g in games:
+            if "won" in g and g["job"] == "panel":
+                panel_clusters_t[g["pair"]].append(g)
+        for _p, rows in sorted(panel_clusters_t.items()):
+            if len(rows) != 4:
+                continue
+            t_idx = int(rows[0].get("target_deck", target_decks[0]))
+            c_sum = sum(int(r["won"]) for r in rows if r["arm"] == "candidate")
+            b_sum = sum(int(r["won"]) for r in rows if r["arm"] == "baseline")
+            by_target[t_idx].append((c_sum, b_sum))
+
+    per_target = {
+        deck_ids[t_idx]: {
+            "clusters": len(pairs_list),
+            "candidate_rate": round(sum(x[0] for x in pairs_list) / max(2 * len(pairs_list), 1), 4),
+            "baseline_rate": round(sum(x[1] for x in pairs_list) / max(2 * len(pairs_list), 1), 4),
+            "net_pp": round((sum(x[0] - x[1] for x in pairs_list) * 100.0) / max(2 * len(pairs_list), 1), 2),
+        }
+        for t_idx, pairs_list in sorted(by_target.items())
+    }
+
     result: dict[str, Any] = {
         "feat_abi_version": "feat4",
         "feature_sets": {
@@ -1007,8 +1046,16 @@ def run_specialist_panel_eval(
             "rival": rival_model.config.feature_set,
         },
         "mode": "specialist_panel",
-        "target_deck_index": target_deck,
-        "target_deck_id": deck_ids[target_deck],
+        "target_deck_index": target_decks[0],
+        "target_deck_id": deck_ids[target_decks[0]],
+        **(
+            {
+                "target_deck_indices": list(target_decks),
+                "target_deck_ids": [deck_ids[i] for i in target_decks],
+            }
+            if len(target_decks) > 1
+            else {}
+        ),
         **_decode_report(
             decode_mode, candidate=candidate_model.config, baseline=baseline_model.config, rival=rival_model.config
         ),
@@ -1030,6 +1077,7 @@ def run_specialist_panel_eval(
             "net_ci95_pp": net_ci,
             "flips": flips,
             "by_opponent_deck": per_opp,
+            **({"by_target_deck": per_target} if per_target else {}),
         },
     }
 
@@ -1118,6 +1166,11 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     cli.add_argument("--bootstrap-reps", type=int, default=20000, help="发牌簇 Bootstrap 重抽次数")
     cli.add_argument("--bootstrap-seed", type=int, default=181213, help="发牌簇 Bootstrap 随机种子")
     cli.add_argument("--compat-load", action="store_true", help="允许按卡牌 ID 名称映射加载跨卡包权重")
+    cli.add_argument(
+        "--closed-decklist",
+        action="store_true",
+        help="开启闭表模式（known_to_viewer=False），隐藏对手未曝光牌表",
+    )
     cli.add_argument("--enable-synergy", action="store_true", help="显式开启 feat4.1 动态协同侧车池通道")
     cli.add_argument("--synergy-sidecar", type=Path, help="TCGSYN01 协同侧车 .synergy.bin 路径（缺省按卡包自动匹配）")
     cli.add_argument("--synergy-permute-seed", type=int, help="E3 对照臂卡槽随机重排确定性种子")
@@ -1150,6 +1203,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         weight_files.append(args.opponent_weights)
     if args.baseline_weights is not None:
         weight_files.append(args.baseline_weights)
+    for weight_path in weight_files:
+        validate_action_rules_match(weight_path, rules)
     configs = [inference_config(p) for p in weight_files]
     any_deck_summary = any(c.use_deck_summary for c in configs)
 
@@ -1168,7 +1223,15 @@ def main(argv: Sequence[str] | None = None) -> None:
         pool_kwargs["synergy_sidecar"] = str(sidecar_path)
         if args.synergy_permute_seed is not None:
             pool_kwargs["synergy_permute_seed"] = int(args.synergy_permute_seed)
-    pool = ext.Feat4EnvPool(str(args.pack), str(args.decks), args.num_envs, known_to_viewer=True, **pool_kwargs)
+    known_to_viewer = not bool(args.closed_decklist)
+    decklist_visibility = "closed" if args.closed_decklist else "open"
+    pool = ext.Feat4EnvPool(
+        str(args.pack),
+        str(args.decks),
+        args.num_envs,
+        known_to_viewer=known_to_viewer,
+        **pool_kwargs,
+    )
     rules.check_pool(pool)
     card_ids = list(pool.card_ids)
     table = load_aligned_card_features(
@@ -1332,6 +1395,14 @@ def main(argv: Sequence[str] | None = None) -> None:
         payload = results[opponents[0]] if len(opponents) == 1 else {"weights": str(args.weights), "results": results}
 
     payload["action_rules"] = rules.metadata()
+    payload["decklist_visibility"] = decklist_visibility
+    if args.specialist_panel_deck is not None or args.greedy or args.temperature <= 0.0:
+        primary_decode = (
+            "leaf_greedy" if configs[0].transition_dim and args.decode_mode == "step_greedy" else str(args.decode_mode)
+        )
+    else:
+        primary_decode = f"sample_t{args.temperature:g}"
+    payload["primary_decode_metric"] = primary_decode
     if sidecar_path is not None:
         payload["synergy_sidecar"] = str(sidecar_path)
         payload["synergy_sidecar_sha256"] = _sha256_file(sidecar_path)

@@ -33,7 +33,7 @@ def _old_module(module, monkeypatch):
     return old
 
 
-def _two_updates(cli, pool, transition_dim):
+def _two_updates(cli, pool, transition_dim, *, update_kwargs=None):
     torch.manual_seed(7183)
     rng = random.Random(8179)
     generator = torch.Generator().manual_seed(10013)
@@ -85,7 +85,15 @@ def _two_updates(cli, pool, transition_dim):
         )
         assert stats["error_games"] == 0 and rollout.policy_mask.any()
         metrics = cli.run_chunked_rnad_update(
-            model, reference, critic, optimizer, rollout, device=_CPU, chunk_steps=2, keep_k_chunks=1
+            model,
+            reference,
+            critic,
+            optimizer,
+            rollout,
+            device=_CPU,
+            chunk_steps=2,
+            keep_k_chunks=1,
+            **(update_kwargs or {}),
         )
         assert forwards and metrics["pre_clip_grad_norm"] > 0
         yield (
@@ -97,13 +105,13 @@ def _two_updates(cli, pool, transition_dim):
 
 @pytest.mark.parametrize("transition_dim", [0, 28])
 def test_default_main_matches_pre_v3(ext, pack_path, decks_dir, monkeypatch, transition_dim):
-    """真实对局跨重置对比全部编码前向、行为概率、主网和特权网更新及诊断指标"""
+    """对照 5dc2f44e 验证 legacy 平滑模式逐位零漂移，同时核验新默认 smooth_terminal_only=True 生效"""
     with monkeypatch.context() as patch:
         _old_module(stage2_runner, patch)
         old = _old_module(train, patch)
         assert old.run_chunked_rnad_update is not train.run_chunked_rnad_update
 
-    def _run(cli):
+    def _run(cli, *, update_kwargs=None):
         pool = ext.Feat4EnvPool(
             pack_path,
             decks_dir,
@@ -112,13 +120,29 @@ def test_default_main_matches_pre_v3(ext, pack_path, decks_dir, monkeypatch, tra
             enable_privileged=True,
             enable_transition=bool(transition_dim),
         )
-        return list(_two_updates(cli, pool, transition_dim))
+        return list(_two_updates(cli, pool, transition_dim, update_kwargs=update_kwargs))
 
     with torch.random.fork_rng(devices=[]):
-        before, after = _run(old), _run(train)
-    for step, ((xs, params, metrics), (ys, updated, actual)) in enumerate(zip(before, after, strict=True), 1):
+        before = _run(old)
+        after_legacy = _run(train, update_kwargs={"smooth_terminal_only": False})
+        after_default = _run(train)
+
+    # 1) 显式传入 smooth_terminal_only=False 时，与修复前提交 5dc2f44e 必须严格逐位一致。
+    for step, ((xs, params, metrics), (ys, updated, actual)) in enumerate(zip(before, after_legacy, strict=True), 1):
         forward_diff = max(float((x - y).abs().max()) for x, y in zip(xs, ys, strict=True))
         max_abs_diff = float((params - updated).abs().max())
-        print(f"trans={transition_dim} step={step} forward={forward_diff} max_abs_diff={max_abs_diff}")
+        print(f"trans={transition_dim} step={step} legacy_forward={forward_diff} legacy_param_diff={max_abs_diff}")
         assert forward_diff == max_abs_diff == 0.0
         assert metrics == actual
+
+    # 2) 新默认 smooth_terminal_only=True：首步前向、策略损失与特权评论家损失完全一致，
+    #    仅公开价值 TD 目标因消除非终局复合收缩而产生预期差异且数值有限。
+    (xs1, params1, metrics1), (zs1, updated1, default1) = before[0], after_default[0]
+    step1_forward_diff = max(float((x - z).abs().max()) for x, z in zip(xs1, zs1, strict=True))
+    assert step1_forward_diff == 0.0
+    for key in ("loss_policy", "loss_v_priv", "z_loss", "logit_l2", "entropy", "kl_to_reg", "ess"):
+        assert default1[key] == metrics1[key]
+    assert default1["loss_v_pub"] != metrics1["loss_v_pub"]
+    assert float((params1 - updated1).abs().max()) > 0.0
+    for _, _, step_metrics in after_default:
+        assert all(torch.isfinite(torch.tensor(val)) for val in step_metrics.values())

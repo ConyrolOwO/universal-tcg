@@ -582,6 +582,296 @@ fn decode_snapshot(bytes: &[u8]) -> Result<DecodedSnapshot, String> {
     })
 }
 
+/// Default hidden-zone freedom thresholds for online endgame resampling.
+#[allow(dead_code)]
+pub const DEFAULT_MIN_OPP_UNKNOWN_HAND: usize = 2;
+#[allow(dead_code)]
+pub const DEFAULT_MIN_OPP_UNKNOWN_DECK: usize = 8;
+
+/// Measured hidden-zone freedom degrees for a post-mulligan slot from the acting seat's view.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
+pub struct HiddenFreedomStats {
+    pub actor: u8,
+    pub opp_unknown_hand: usize,
+    pub opp_unknown_deck: usize,
+    pub opp_unknown_concealed: usize,
+    pub passes_gate: bool,
+}
+
+/// Configurable gate rejecting degenerate states where hidden-zone resampling collapses.
+#[allow(dead_code)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HiddenFreedomGate {
+    pub min_opp_unknown_hand: usize,
+    pub min_opp_unknown_deck: usize,
+}
+
+impl Default for HiddenFreedomGate {
+    fn default() -> Self {
+        Self {
+            min_opp_unknown_hand: DEFAULT_MIN_OPP_UNKNOWN_HAND,
+            min_opp_unknown_deck: DEFAULT_MIN_OPP_UNKNOWN_DECK,
+        }
+    }
+}
+
+#[allow(dead_code)]
+impl HiddenFreedomGate {
+    /// Returns `true` when opponent unknown hand or deck size meets the resampling threshold.
+    pub fn accepts(&self, opp_unknown_hand: usize, opp_unknown_deck: usize) -> bool {
+        opp_unknown_hand >= self.min_opp_unknown_hand
+            || opp_unknown_deck >= self.min_opp_unknown_deck
+    }
+}
+
+/// Cached in-memory prototype of a validated post-mulligan slot for O(1) online resets.
+#[allow(dead_code)]
+#[derive(Clone)]
+pub struct PrototypeEntry {
+    pub id: String,
+    pub deck_ids: [String; 2],
+    pub turn: u32,
+    pub actor: u8,
+    pub freedom: HiddenFreedomStats,
+    slot: Slot,
+}
+
+/// In-memory bank of validated post-mulligan `Slot` prototypes (supporting both catalog decks
+/// and ArenaBar `custom_decks`) enabling O(1) `Slot::clone` resets without Turn-0 replay.
+#[allow(dead_code)]
+#[derive(Clone, Default)]
+pub struct EndgamePrototypeBank {
+    gate: HiddenFreedomGate,
+    prototypes: Vec<PrototypeEntry>,
+    index_by_id: BTreeMap<String, usize>,
+}
+
+#[allow(dead_code)]
+impl EndgamePrototypeBank {
+    /// Create an empty bank with the default hidden-freedom gate (`opp_hand >= 2 || opp_deck >= 8`).
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Create an empty bank with a custom hidden-freedom gate.
+    pub fn with_gate(gate: HiddenFreedomGate) -> Self {
+        Self {
+            gate,
+            prototypes: Vec::new(),
+            index_by_id: BTreeMap::new(),
+        }
+    }
+
+    /// Return the configured hidden-zone freedom gate.
+    pub fn gate(&self) -> HiddenFreedomGate {
+        self.gate
+    }
+
+    /// Number of registered prototypes.
+    pub fn len(&self) -> usize {
+        self.prototypes.len()
+    }
+
+    /// Returns `true` if no prototypes are registered.
+    pub fn is_empty(&self) -> bool {
+        self.prototypes.is_empty()
+    }
+
+    /// Borrow prototype metadata by index.
+    pub fn get(&self, proto_idx: usize) -> Option<&PrototypeEntry> {
+        self.prototypes.get(proto_idx)
+    }
+
+    /// Look up a prototype index by its unique identifier.
+    pub fn index_of(&self, id: &str) -> Option<usize> {
+        self.index_by_id.get(id).copied()
+    }
+
+    /// Measure opponent unknown hidden-zone freedom degrees on an active post-mulligan slot.
+    pub fn measure_slot_hidden_freedom(
+        pool: &EnvPool,
+        slot_id: usize,
+        gate: HiddenFreedomGate,
+    ) -> Result<HiddenFreedomStats, String> {
+        let slot = pool.slot(slot_id)?;
+        let State::Main(session, req) = &slot.state else {
+            return Err("hidden-freedom check requires an active post-mulligan slot".into());
+        };
+        let actor = req.actor;
+        let other = SeatId::new(1 - actor.index()).ok_or("invalid opponent")?;
+        let decks = [
+            det_deck(EnvPool::slot_deck(&pool.catalog, slot, 0)),
+            det_deck(EnvPool::slot_deck(&pool.catalog, slot, 1)),
+        ];
+        let layout = session
+            .duel()
+            .assignment_layout(actor, decks)
+            .map_err(|e| e.to_string())?;
+        let mut opp_unknown_hand = 0usize;
+        let mut opp_unknown_deck = 0usize;
+        let mut opp_unknown_concealed = 0usize;
+        for oz in &layout.zones {
+            if oz.seat == other {
+                match oz.placement {
+                    HiddenPlacement::Hand => opp_unknown_hand += oz.slots,
+                    HiddenPlacement::Deck => opp_unknown_deck += oz.slots,
+                    HiddenPlacement::Concealed => opp_unknown_concealed += oz.slots,
+                    _ => {}
+                }
+            }
+        }
+        let passes_gate = gate.accepts(opp_unknown_hand, opp_unknown_deck);
+        Ok(HiddenFreedomStats {
+            actor: actor.index(),
+            opp_unknown_hand,
+            opp_unknown_deck,
+            opp_unknown_concealed,
+            passes_gate,
+        })
+    }
+
+    /// Validate hidden-zone freedom and `WorldPlan` compatibility on `slot_id`, then cache an
+    /// in-memory `Slot` clone under `id` for O(1) subsequent resets.
+    pub fn register_prototype_from_slot(
+        &mut self,
+        pool: &EnvPool,
+        slot_id: usize,
+        id: impl Into<String>,
+    ) -> Result<usize, String> {
+        let id = id.into();
+        if id.trim().is_empty() {
+            return Err("prototype id must be non-empty".into());
+        }
+        if self.index_by_id.contains_key(&id) {
+            return Err(format!("duplicate prototype id '{id}'"));
+        }
+        let freedom = Self::measure_slot_hidden_freedom(pool, slot_id, self.gate)?;
+        if !freedom.passes_gate {
+            return Err(format!(
+                "slot {slot_id} failed hidden-freedom gate: opp_unknown_hand={} (min {}), opp_unknown_deck={} (min {})",
+                freedom.opp_unknown_hand,
+                self.gate.min_opp_unknown_hand,
+                freedom.opp_unknown_deck,
+                self.gate.min_opp_unknown_deck
+            ));
+        }
+        let slot = pool.slot(slot_id)?;
+        let State::Main(session, req) = &slot.state else {
+            return Err(
+                "register_prototype_from_slot requires an active post-mulligan slot".into(),
+            );
+        };
+        let actor = req.actor;
+        let own = EnvPool::slot_deck(&pool.catalog, slot, usize::from(actor.index()));
+        let opp = EnvPool::slot_deck(&pool.catalog, slot, 1 - usize::from(actor.index()));
+        let opponent = match pool.visibility {
+            OppDecklistVisibility::KnownToViewer => OpponentDeck::KnownToViewer(opp),
+            OppDecklistVisibility::UnknownToViewer => OpponentDeck::UnknownToViewer(Some(opp)),
+        };
+        let _ = WorldPlan::new(
+            session,
+            *req,
+            pool.pack,
+            Some(slot.first),
+            slot.history.for_viewer(actor),
+            own,
+            opponent,
+        )?;
+        let deck_ids = [
+            EnvPool::slot_deck(&pool.catalog, slot, 0).deck_id.clone(),
+            EnvPool::slot_deck(&pool.catalog, slot, 1).deck_id.clone(),
+        ];
+        let entry = PrototypeEntry {
+            id: id.clone(),
+            deck_ids,
+            turn: session.duel().turn().turn(),
+            actor: actor.index(),
+            freedom,
+            slot: slot.clone(),
+        };
+        let idx = self.prototypes.len();
+        self.prototypes.push(entry);
+        self.index_by_id.insert(id, idx);
+        Ok(idx)
+    }
+
+    /// O(1) clone of a cached prototype into `dest_slot` without Turn-0 replay.
+    pub fn clone_prototype_into_slot(
+        &self,
+        pool: &mut EnvPool,
+        proto_idx: usize,
+        dest_slot: usize,
+    ) -> Result<(), String> {
+        if dest_slot >= pool.slots.len() {
+            return Err("destination slot out of range".into());
+        }
+        let entry = self
+            .prototypes
+            .get(proto_idx)
+            .ok_or("prototype index out of range")?;
+        let mut cloned = entry.slot.clone();
+        cloned.suppress_basic_runes = pool.suppress_basic_runes;
+        pool.slots[dest_slot] = Some(cloned);
+        Ok(())
+    }
+
+    /// O(1) clone of a cached prototype into `dest_slot`, immediately followed by legal
+    /// `WorldPlan` hidden-zone and deck-order resampling.
+    pub fn clone_prototype_resampled(
+        &self,
+        pool: &mut EnvPool,
+        proto_idx: usize,
+        dest_slot: usize,
+        sample_seed: u64,
+        world_seed: u64,
+    ) -> Result<(), String> {
+        if dest_slot >= pool.slots.len() {
+            return Err("destination slot out of range".into());
+        }
+        let entry = self
+            .prototypes
+            .get(proto_idx)
+            .ok_or("prototype index out of range")?;
+        let mut cloned = entry.slot.clone();
+        let (actor, assignment) = {
+            let State::Main(session, req) = &cloned.state else {
+                return Err("prototype requires an active main request".into());
+            };
+            let actor = req.actor;
+            let own = EnvPool::slot_deck(&pool.catalog, &cloned, usize::from(actor.index()));
+            let opp = EnvPool::slot_deck(&pool.catalog, &cloned, 1 - usize::from(actor.index()));
+            let opponent = match pool.visibility {
+                OppDecklistVisibility::KnownToViewer => OpponentDeck::KnownToViewer(opp),
+                OppDecklistVisibility::UnknownToViewer => OpponentDeck::UnknownToViewer(Some(opp)),
+            };
+            let plan = WorldPlan::new(
+                session,
+                *req,
+                pool.pack,
+                Some(cloned.first),
+                cloned.history.for_viewer(actor),
+                own,
+                opponent,
+            )?;
+            let assignment = plan.sample(sample_seed)?;
+            (actor.index(), assignment)
+        };
+        apply_overlay_to_slot(
+            pool.pack,
+            &pool.catalog,
+            pool.visibility,
+            &mut cloned,
+            actor,
+            &assignment,
+            world_seed,
+        )?;
+        cloned.suppress_basic_runes = pool.suppress_basic_runes;
+        pool.slots[dest_slot] = Some(cloned);
+        Ok(())
+    }
+}
+
 fn push_trace(slot: &mut Slot, entry: TraceEntry) {
     if let Some(trace) = slot.trace.as_mut() {
         Arc::make_mut(trace).push(entry);
@@ -597,31 +887,33 @@ fn apply_overlay_to_slot(
     assignment: &WorldAssignment,
     world_seed: u64,
 ) -> Result<(), String> {
-    let State::Main(session, req) = &slot.state else {
-        return Err("overlay requires an active post-mulligan slot".into());
+    let (fork, actor, req_copy) = {
+        let State::Main(session, req) = &slot.state else {
+            return Err("overlay requires an active post-mulligan slot".into());
+        };
+        if req.actor.index() != actor_idx {
+            return Err("overlay actor disagrees with active request actor".into());
+        }
+        let actor = req.actor;
+        let own = EnvPool::slot_deck(catalog, slot, usize::from(actor.index()));
+        let opp = EnvPool::slot_deck(catalog, slot, 1 - usize::from(actor.index()));
+        let opponent = match visibility {
+            OppDecklistVisibility::KnownToViewer => OpponentDeck::KnownToViewer(opp),
+            OppDecklistVisibility::UnknownToViewer => OpponentDeck::UnknownToViewer(Some(opp)),
+        };
+        let plan = WorldPlan::new(
+            session,
+            *req,
+            pack,
+            Some(slot.first),
+            slot.history.for_viewer(actor),
+            own,
+            opponent,
+        )?;
+        let fork = plan.submit(assignment, world_seed)?;
+        (fork, actor, *req)
     };
-    if req.actor.index() != actor_idx {
-        return Err("overlay actor disagrees with active request actor".into());
-    }
-    let actor = req.actor;
-    let own = &catalog[slot.decks[usize::from(actor.index())]];
-    let opp = &catalog[slot.decks[1 - usize::from(actor.index())]];
-    let opponent = match visibility {
-        OppDecklistVisibility::KnownToViewer => OpponentDeck::KnownToViewer(opp),
-        OppDecklistVisibility::UnknownToViewer => OpponentDeck::UnknownToViewer(Some(opp)),
-    };
-    let plan = WorldPlan::new(
-        session,
-        *req,
-        pack,
-        Some(slot.first),
-        slot.history.for_viewer(actor),
-        own,
-        opponent,
-    )?;
-    let fork = plan.submit(assignment, world_seed)?;
     let history = slot.history.for_search(&fork, actor);
-    let req_copy = *req;
     slot.history = history;
     slot.state = State::Main(Box::new(fork), req_copy);
     slot.seed = world_seed;
@@ -645,12 +937,18 @@ impl EnvPool {
         let State::Main(session, req) = &slot.state else {
             return Err("save_snapshot requires an active post-mulligan slot".into());
         };
+        if slot.custom_decks.is_some() {
+            return Err(
+                "cannot save catalog-indexed TCGENDG snapshot for a custom_decks/human-replay slot; register it in EndgamePrototypeBank instead"
+                    .into(),
+            );
+        }
         let trace = slot
             .trace
             .as_ref()
-            .ok_or("cannot snapshot synthetic or untracked slot")?;
-        let d0 = &self.catalog[slot.decks[0]];
-        let d1 = &self.catalog[slot.decks[1]];
+            .ok_or("cannot snapshot synthetic, human-replay, or untracked slot (trace is None)")?;
+        let d0 = Self::slot_deck(&self.catalog, slot, 0);
+        let d1 = Self::slot_deck(&self.catalog, slot, 1);
         let id = pack_identity(self.pack);
         let boundary = compute_boundary(session, *req, self.pack)?;
         let snap = DecodedSnapshot {
@@ -752,10 +1050,10 @@ impl EnvPool {
                             *req,
                             self.pack,
                             Some(slot.first),
-                            Self::opponent_for(
+                            Self::opponent_for_slot(
                                 &self.catalog,
                                 self.visibility,
-                                &slot.decks,
+                                &slot,
                                 req.actor,
                             ),
                             slot.history.for_viewer(req.actor),
@@ -826,8 +1124,8 @@ impl EnvPool {
                 return Err("snapshot requires an active main request".into());
             };
             let actor = req.actor;
-            let own = &self.catalog[slot.decks[usize::from(actor.index())]];
-            let opp = &self.catalog[slot.decks[1 - usize::from(actor.index())]];
+            let own = Self::slot_deck(&self.catalog, &slot, usize::from(actor.index()));
+            let opp = Self::slot_deck(&self.catalog, &slot, 1 - usize::from(actor.index()));
             let opponent = match self.visibility {
                 OppDecklistVisibility::KnownToViewer => OpponentDeck::KnownToViewer(opp),
                 OppDecklistVisibility::UnknownToViewer => OpponentDeck::UnknownToViewer(Some(opp)),
@@ -882,8 +1180,8 @@ impl EnvPool {
             };
             let before_digest = compute_boundary(session, *req, self.pack)?.world_sha256;
             let actor = req.actor;
-            let own = &self.catalog[dst.decks[usize::from(actor.index())]];
-            let opp = &self.catalog[dst.decks[1 - usize::from(actor.index())]];
+            let own = Self::slot_deck(&self.catalog, &dst, usize::from(actor.index()));
+            let opp = Self::slot_deck(&self.catalog, &dst, 1 - usize::from(actor.index()));
             let opponent = match self.visibility {
                 OppDecklistVisibility::KnownToViewer => OpponentDeck::KnownToViewer(opp),
                 OppDecklistVisibility::UnknownToViewer => OpponentDeck::UnknownToViewer(Some(opp)),
@@ -953,8 +1251,8 @@ impl EnvPool {
             let actor = req.actor;
             let other = SeatId::new(1 - actor.index()).ok_or("invalid opponent")?;
             let decks = [
-                det_deck(&self.catalog[dst.decks[0]]),
-                det_deck(&self.catalog[dst.decks[1]]),
+                det_deck(Self::slot_deck(&self.catalog, &dst, 0)),
+                det_deck(Self::slot_deck(&self.catalog, &dst, 1)),
             ];
             let duel = session.duel();
             let world = duel.world();
@@ -1074,8 +1372,8 @@ impl EnvPool {
     ) -> Result<EndgameMetrics, String> {
         let State::Main(session, req) = &slot.state else {
             let deck_ids = [
-                catalog[slot.decks[0]].deck_id.clone(),
-                catalog[slot.decks[1]].deck_id.clone(),
+                Self::slot_deck(catalog, slot, 0).deck_id.clone(),
+                Self::slot_deck(catalog, slot, 1).deck_id.clone(),
             ];
             let actor = match &slot.state {
                 State::Mulligan(o, _) => match o.advance() {
@@ -1272,8 +1570,8 @@ impl EnvPool {
         };
         let phase_tag = phase_tag_for(session, *req);
         let deck_ids = [
-            catalog[slot.decks[0]].deck_id.clone(),
-            catalog[slot.decks[1]].deck_id.clone(),
+            Self::slot_deck(catalog, slot, 0).deck_id.clone(),
+            Self::slot_deck(catalog, slot, 1).deck_id.clone(),
         ];
 
         let (public_board_fingerprint, exact_state_fingerprint, deck_orders_sha256) =
@@ -1597,8 +1895,8 @@ impl EnvPool {
             win_target: duel.turn().scores().victory_target(),
             phase_tag: phase_tag_for(session, *req),
             deck_ids: [
-                self.catalog[slot.decks[0]].deck_id.clone(),
-                self.catalog[slot.decks[1]].deck_id.clone(),
+                Self::slot_deck(&self.catalog, slot, 0).deck_id.clone(),
+                Self::slot_deck(&self.catalog, slot, 1).deck_id.clone(),
             ],
             chain_items,
             battlefields,
@@ -1906,5 +2204,149 @@ mod tests {
                 assert_eq!(m[0].exact_state_fingerprint, m[1].exact_state_fingerprint);
             }
         }
+    }
+
+    #[test]
+    fn hidden_freedom_gate_boundary_checks() {
+        let gate = HiddenFreedomGate::default();
+        assert_eq!(gate.min_opp_unknown_hand, 2);
+        assert_eq!(gate.min_opp_unknown_deck, 8);
+        assert!(gate.accepts(2, 0));
+        assert!(gate.accepts(1, 8));
+        assert!(gate.accepts(0, 8));
+        assert!(gate.accepts(2, 8));
+        assert!(!gate.accepts(1, 7));
+        assert!(!gate.accepts(0, 0));
+
+        let strict = HiddenFreedomGate {
+            min_opp_unknown_hand: 3,
+            min_opp_unknown_deck: 12,
+        };
+        assert!(!strict.accepts(2, 11));
+        assert!(strict.accepts(3, 0));
+        assert!(strict.accepts(0, 12));
+    }
+
+    #[test]
+    fn prototype_bank_empty_defaults() {
+        let bank = EndgamePrototypeBank::new();
+        assert!(bank.is_empty());
+        assert_eq!(bank.len(), 0);
+        assert_eq!(bank.gate(), HiddenFreedomGate::default());
+        assert!(bank.get(0).is_none());
+        assert!(bank.index_of("missing").is_none());
+    }
+
+    #[test]
+    #[ignore = "requires signed V136 card data"]
+    fn prototype_bank_custom_decks_o1_clone_and_resampled_invariants() {
+        let (pack, decks) = crate::riftbound::tests::real_pack_and_decks().expect("V136 required");
+        let mut pool = EnvPool::new_with_payment(
+            &pack,
+            &decks,
+            4,
+            OppDecklistVisibility::KnownToViewer,
+            PaymentVersion::Auto,
+        )
+        .unwrap()
+        .with_privileged(true)
+        .with_fold_equivalent_runes(true)
+        .with_skip_forced(true);
+
+        // Use two non-zero catalog decks so a bug reading catalog[0] is immediately exposed.
+        let d0_idx = usize::from(pool.catalog.len() > 1);
+        let d1_idx = if pool.catalog.len() > 2 { 2 } else { d0_idx };
+        pool.reset(&[
+            (d0_idx, d1_idx, 20261225),
+            (0, 0, 1),
+            (0, 0, 2),
+            (0, 0, 3),
+        ])
+        .unwrap();
+        advance_n_tactical(&mut pool, 0, 22);
+        assert!(pool.winner(0).unwrap().is_none());
+
+        // Attach custom_decks and clear trace/decks just like load_human_replay_game does.
+        let mut custom0 = pool.catalog[d0_idx].clone();
+        let mut custom1 = pool.catalog[d1_idx].clone();
+        custom0.deck_id = "human_custom_seat0".into();
+        custom1.deck_id = "human_custom_seat1".into();
+        {
+            let slot = pool.slots[0].as_mut().unwrap();
+            slot.decks = [0, 0];
+            slot.custom_decks = Some(Arc::new([custom0, custom1]));
+            slot.trace = None;
+        }
+
+        // Verify all fixed catalog-indexing helpers honor custom_decks instead of catalog[0].
+        let metrics = pool.endgame_metrics_for_slots(&[0]).unwrap().remove(0);
+        assert_eq!(
+            metrics.deck_ids,
+            [
+                "human_custom_seat0".to_owned(),
+                "human_custom_seat1".to_owned()
+            ]
+        );
+        let summary_json = pool.slot_board_summary(0).unwrap();
+        assert!(summary_json.contains("human_custom_seat0"));
+        assert!(summary_json.contains("human_custom_seat1"));
+        assert!(
+            pool.save_snapshot(0)
+                .unwrap_err()
+                .contains("EndgamePrototypeBank")
+        );
+
+        let orig_world = pool.decision(0).unwrap().into_world();
+        assert!(pool.mutate_slot_worldplan(0, 1, 11111, 22222).unwrap());
+        assert_eq!(pool.decision(1).unwrap().into_world(), orig_world);
+        assert!(
+            pool.mutate_slot_deck_order(0, 2, 33333, 44444, false)
+                .unwrap()
+        );
+        assert_eq!(pool.decision(2).unwrap().into_world(), orig_world);
+
+        // Hidden-freedom gate rejects impossible thresholds and accepts default thresholds.
+        let mut strict_bank = EndgamePrototypeBank::with_gate(HiddenFreedomGate {
+            min_opp_unknown_hand: 99,
+            min_opp_unknown_deck: 99,
+        });
+        assert!(
+            strict_bank
+                .register_prototype_from_slot(&pool, 0, "impossible")
+                .unwrap_err()
+                .contains("hidden-freedom gate")
+        );
+
+        let mut bank = EndgamePrototypeBank::new();
+        let idx = bank
+            .register_prototype_from_slot(&pool, 0, "human_proto_0")
+            .unwrap();
+        assert_eq!(idx, 0);
+        assert_eq!(bank.len(), 1);
+        assert_eq!(bank.index_of("human_proto_0"), Some(0));
+        assert!(bank.get(0).unwrap().freedom.passes_gate);
+        assert!(
+            bank.register_prototype_from_slot(&pool, 0, "human_proto_0")
+                .unwrap_err()
+                .contains("duplicate prototype id")
+        );
+
+        // O(1) exact clone into slot 3 preserves exact state and custom_decks bit-for-bit.
+        bank.clone_prototype_into_slot(&mut pool, idx, 3).unwrap();
+        assert_eq!(pool.decision(3).unwrap().into_world(), orig_world);
+        let m_exact = pool.endgame_metrics_for_slots(&[3]).unwrap().remove(0);
+        assert_eq!(
+            m_exact.exact_state_fingerprint,
+            metrics.exact_state_fingerprint
+        );
+        assert_eq!(m_exact.deck_ids, metrics.deck_ids);
+
+        // O(1) resampled clone preserves public feat4 IR while changing hidden deck order.
+        bank.clone_prototype_resampled(&mut pool, idx, 3, 55555, 66666)
+            .unwrap();
+        assert_eq!(pool.decision(3).unwrap().into_world(), orig_world);
+        let m_resamp = pool.endgame_metrics_for_slots(&[3]).unwrap().remove(0);
+        assert_eq!(m_resamp.deck_ids, metrics.deck_ids);
+        assert_ne!(m_resamp.deck_orders_sha256, metrics.deck_orders_sha256);
     }
 }

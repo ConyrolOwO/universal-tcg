@@ -390,6 +390,39 @@ impl Feat4EnvPool {
                 .map_err(invalid)
         })
     }
+    /// Load all non-forced post-mulligan native-V2 decision states of a human `.kernel_replay.json`
+    /// into slots `0..N` for paired counterfactual policy/value evaluation.
+    #[pyo3(signature=(replay_path, *, seed=20261224, max_slots=None))]
+    fn load_human_replay_game<'py>(
+        &mut self,
+        py: Python<'py>,
+        replay_path: &str,
+        seed: u64,
+        max_slots: Option<usize>,
+    ) -> PyResult<Vec<Bound<'py, PyDict>>> {
+        let rows = py.allow_threads(|| {
+            self.lock()?
+                .core
+                .load_human_replay_game(Path::new(replay_path), seed, max_slots)
+                .map_err(invalid)
+        })?;
+        rows.into_iter()
+            .map(
+                |(slot_id, decision_idx, total_decisions, actor, human_winner, turn, is_priority_choice, human_path)| {
+                    let d = PyDict::new(py);
+                    d.set_item("slot_id", slot_id)?;
+                    d.set_item("decision_idx", decision_idx)?;
+                    d.set_item("total_decisions", total_decisions)?;
+                    d.set_item("actor", actor)?;
+                    d.set_item("human_winner", human_winner)?;
+                    d.set_item("turn", turn)?;
+                    d.set_item("is_priority_choice", is_priority_choice)?;
+                    d.set_item("human_path", human_path)?;
+                    Ok(d)
+                },
+            )
+            .collect()
+    }
     /// Fast metadata-only scan of active slots and acting seats without encoding world graphs.
     fn active_actors<'py>(&self, py: Python<'py>) -> PyResult<Bound<'py, PyDict>> {
         let info = py.allow_threads(|| self.lock()?.core.active_actors().map_err(invalid))?;

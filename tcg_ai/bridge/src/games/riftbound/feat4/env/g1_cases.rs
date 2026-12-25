@@ -224,6 +224,7 @@ impl EnvPool {
             first: a,
             fixed_first: Some(a),
             decks: [deck; 2],
+            custom_decks: None,
             opening_seed: seed,
             seed,
             personas: [0; 2],

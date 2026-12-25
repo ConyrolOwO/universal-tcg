@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import argparse
+import base64
 import hashlib
 import json
 import math
 import os
 import random
 import shutil
+import sys
 import threading
 import time
 from collections import defaultdict
@@ -22,13 +24,16 @@ from typing import TYPE_CHECKING, Any
 import numpy as np
 import torch
 import torch.distributed as dist
+import yaml
 
+from tcg_ai.common.assets import asset_path, data_root, load_release
 from tcg_ai.common.checkpoint.weights import (
     build_v4_model_from_safetensors,
     read_v4_config_from_safetensors,
     save_v4_inference_safetensors,
     warm_start_with_new_modules,
 )
+from tcg_ai.common.cli import recipes as recipes_mod
 from tcg_ai.common.cli.recipes import dry_run, parse_recipe
 from tcg_ai.common.feat4 import FEAT4_COLUMNS, PrivilegedCritic, V4Model, V4ModelConfig, adapt_batch
 from tcg_ai.common.features.batch import _prepare_batch
@@ -45,6 +50,7 @@ from tcg_ai.common.training.distributed.async_p0 import (
     LagAndRegBoundaryMonitor,
     RejectionLedger,
     RoleDeficitScheduler,
+    Stage2ValueUpdateConfig,
     VersionCreditController,
     apply_rank_cpu_affinity,
     denominator_version_tag,
@@ -56,6 +62,7 @@ from tcg_ai.common.training.distributed.collectives import (
     cosine_lr,
     init_distributed,
 )
+from tcg_ai.common.training.endgame_curriculum import EndgameCurriculumConfig, EndgameResetMixScheduler
 from tcg_ai.common.training.league.league import LeagueSnapshot, PFSPLeague
 from tcg_ai.common.training.learner.stage2_runner import (
     CompiledSnapshotCache,
@@ -71,6 +78,176 @@ if TYPE_CHECKING:
     from tcg_ai.common.cli.exploiter_slots import _ExploiterSlotScheduler
 
 _CHAIN_COL = FEAT4_COLUMNS["global"].index("is_chain_window")
+_V8_MAIN_RECIPE_EXT: dict[str, type] = {
+    "smooth_terminal_only": bool,
+    "value_head_residual_dim": int,
+    "value_residual_max_grad_norm": float,
+    "enable_raw_head": bool,
+    "pub_priv_raw_blend": float,
+    "num_envs": int,
+    "unroll_steps": int,
+    "learner_chunk_steps": int,
+    "keep_k_chunks": int,
+    "bf16": bool,
+}
+_V8_MAIN_BOOL_OPTIONAL: frozenset[str] = frozenset({"smooth_terminal_only", "enable_raw_head"})
+
+
+def _parse_main_recipe(cli: argparse.ArgumentParser, argv: Sequence[str] | None) -> argparse.Namespace:
+    """解析主训配方，兼容原有固定 schema 配方及含 V8 价值修复扩展字段的新配方"""
+    tokens = list(sys.argv[1:] if argv is None else argv)
+    probe = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    probe.add_argument("--recipe", type=Path)
+    known, _ = probe.parse_known_args(tokens)
+    if known.recipe is None or "--help" in tokens or "-h" in tokens:
+        return parse_recipe(cli, argv, worker=False)
+    recipe_path = known.recipe
+    if recipe_path.parent == Path(".") and not recipe_path.is_file():
+        recipe_path = recipes_mod.RECIPES / recipe_path.with_suffix(".yaml").name
+    try:
+        raw = yaml.safe_load(recipe_path.read_text(encoding="utf-8"))
+    except (OSError, yaml.YAMLError):
+        return parse_recipe(cli, argv, worker=False)
+    raw_opts = raw.get("options") if isinstance(raw, dict) else None
+    ext_keys = set(raw_opts) & set(_V8_MAIN_RECIPE_EXT) if isinstance(raw_opts, dict) else set()
+    if not ext_keys:
+        return parse_recipe(cli, argv, worker=False)
+
+    cli.add_argument("--recipe", type=Path, help="内置配方名或显式 YAML 路径")
+    cli.add_argument("--dry-run", action="store_true", help="验证并输出实际参数，不启动训练")
+    try:
+        assert isinstance(raw_opts, dict)
+        ext_opts: dict[str, Any] = {}
+        for key in sorted(ext_keys):
+            typ = _V8_MAIN_RECIPE_EXT[key]
+            val = raw_opts[key]
+            if type(val) is not typ or (typ is float and not math.isfinite(val)):
+                raise ValueError(f"invalid extended recipe value {key}={val!r}")
+            ext_opts[key] = val
+        base_raw = {**raw, "options": {k: v for k, v in raw_opts.items() if k not in ext_keys}}
+        provided = {t.split("=", 1)[0] for t in tokens if t.startswith("--")}
+        release = load_release()
+        flags = recipes_mod._expand(base_raw, False, provided, release)
+        for key, value in ext_opts.items():
+            flag = "--" + key.replace("_", "-")
+            if flag in provided or "--no-" + flag[2:] in provided:
+                continue
+            if isinstance(value, bool):
+                if value:
+                    flags.append(flag)
+                elif key in _V8_MAIN_BOOL_OPTIONAL:
+                    flags.append("--no-" + flag[2:])
+            else:
+                flags += [flag, str(value)]
+    except (ValueError, KeyError, OSError, TypeError, yaml.YAMLError) as err:
+        cli.error(f"{recipe_path}: {err}")
+    args = cli.parse_args([*flags, *tokens])
+    args.recipe = recipe_path
+    args.recipe_kind = raw["kind"]
+    try:
+        asset_path("main_pack", args.pack, release=release)
+        asset_path("embeddings", args.embeddings, release=release)
+        if not args.resume:
+            asset_path(raw["initial_model"], args.init_checkpoint, release=release)
+        elif not args.resume.is_file():
+            raise FileNotFoundError(f"missing --resume {args.resume}, TCG_DATA_DIR={data_root()}")
+        if not args.decks.is_dir():
+            raise FileNotFoundError(f"missing --decks {args.decks}, TCG_DATA_DIR={data_root()}")
+    except (ValueError, KeyError, OSError) as err:
+        cli.error(str(err))
+    return args
+
+
+def build_value_update_config(
+    args: argparse.Namespace,
+    *,
+    enable_raw_head: bool | None = None,
+) -> Stage2ValueUpdateConfig:
+    """将解析后的 CLI 参数封装为透传至 `async_p0` 与 `stage2_runner` 的价值更新配置
+
+    Args:
+        args: `parse_args` 返回的参数命名空间。
+        enable_raw_head: 可选覆写值（例如续训自动检测到断点已含 `delta_raw` 时强制开启）。
+
+    Returns:
+        完成边界校验的 `Stage2ValueUpdateConfig`。
+    """
+    eff_raw = bool(args.enable_raw_head) if enable_raw_head is None else bool(enable_raw_head)
+    return Stage2ValueUpdateConfig(
+        smooth_terminal_only=bool(args.smooth_terminal_only),
+        value_residual_max_grad_norm=float(args.value_residual_max_grad_norm),
+        pub_priv_raw_blend=float(args.pub_priv_raw_blend),
+        enable_raw_head=eff_raw,
+    )
+
+
+def load_holdout_series_file(path: Path | None) -> set[str]:
+    """读取可选 `--endgame-holdout-series` 额外禁入 `series_id` 清单文件
+
+    支持逐行文本（忽略空行与 `#` 注释）、JSON 字符串数组或含 `holdout_series` 键的 JSON 对象。
+
+    Args:
+        path: 禁入清单文件路径；为 `None` 时返回空集合。
+
+    Returns:
+        去空白后的禁入 `series_id` 字符串集合。
+
+    Raises:
+        FileNotFoundError: 指定路径不存在。
+        ValueError: JSON 格式不符合数组或 `holdout_series` 字段约定。
+    """
+    if path is None:
+        return set()
+    if not path.is_file():
+        raise FileNotFoundError(f"missing --endgame-holdout-series file: {path}")
+    raw_text = path.read_text(encoding="utf-8")
+    if path.suffix.lower() == ".json":
+        payload = json.loads(raw_text)
+        if isinstance(payload, list):
+            items = payload
+        elif isinstance(payload, dict) and isinstance(payload.get("holdout_series"), list):
+            items = payload["holdout_series"]
+        else:
+            raise ValueError(f"invalid holdout series JSON {path}: expected list or dict with 'holdout_series'")
+        return {str(x).strip() for x in items if str(x).strip()}
+    out: set[str] = set()
+    for line in raw_text.splitlines():
+        token = line.split("#", 1)[0].strip()
+        if token:
+            out.add(token)
+    return out
+
+
+def build_endgame_curriculum(
+    args: argparse.Namespace,
+    *,
+    pack_sha256: str | None = None,
+) -> EndgameResetMixScheduler | None:
+    """按 CLI 参数初始化可选的错题残局课表调度器（未传 `--endgame-bank-jsonl` 时零开销返回 `None`）
+
+    Args:
+        args: `parse_args` 返回的训练参数命名空间。
+        pack_sha256: 可选当前规则包 SHA-256，用于阻止跨包错位残局进入训练池。
+
+    Returns:
+        通过留出集零泄漏校验的 `EndgameResetMixScheduler`；未启用残局库时返回 `None`。
+    """
+    if args.endgame_bank_jsonl is None:
+        return None
+    extra_holdout = load_holdout_series_file(args.endgame_holdout_series)
+    cfg = EndgameCurriculumConfig(
+        mix_prob_start=0.0,
+        mix_prob_end=float(args.endgame_mix_prob),
+        ramp_start_step=0,
+        ramp_steps=int(args.endgame_warmup_updates),
+        expected_pack_sha256=pack_sha256,
+    )
+    return EndgameResetMixScheduler.from_jsonl(
+        args.endgame_bank_jsonl,
+        config=cfg,
+        holdout_series=extra_holdout,
+        allow_partition_mixed_jsonl=True,
+    )
 
 
 def _sha256_file(path: Path) -> str:
@@ -220,6 +397,8 @@ class _SlotEpisode:
     decisions: list[list[list[int]]] = field(default_factory=list)
     opponent_greedy: bool | None = None
     opponent_temperature: float | None = None
+    endgame_record_id: str | None = None
+    endgame_actor: int = 0
 
     def _bind_opponent(self, rng: random.Random, temperature: float | None, greedy_prob: float) -> None:
         if self.opponent_greedy is None and (temperature is not None or greedy_prob > 0):
@@ -350,6 +529,79 @@ def parse_external_anchors(raw_specs: Sequence[str] | None) -> list[tuple[str, P
     return parsed
 
 
+def load_deck_ids_from_dir(decks_dir: Path) -> tuple[str, ...]:
+    """从构筑目录读取全部规范排序的构筑 ID 列表
+
+    Args:
+        decks_dir: 存放构筑 JSON 文件的目录路径。
+
+    Returns:
+        按字典序排列、去重后的构筑 ID 元组（取 JSON 文件名去后缀）。
+
+    Raises:
+        FileNotFoundError: 目录不存在。
+        ValueError: 目录中未找到任何 `.json` 构筑文件。
+    """
+    if not decks_dir.is_dir():
+        raise FileNotFoundError(f"external anchor decks directory not found: {decks_dir}")
+    deck_ids = tuple(sorted({p.stem for p in decks_dir.glob("*.json") if p.is_file()}))
+    if not deck_ids:
+        raise ValueError(f"no deck JSON files found in external anchor decks directory: {decks_dir}")
+    return deck_ids
+
+
+def register_external_anchors(
+    league: PFSPLeague,
+    external_anchors: Sequence[tuple[str, Path, str | None]],
+    *,
+    forced_deck_ids: tuple[str, ...] | None = None,
+) -> tuple[list[str], list[str]]:
+    """注册不可淘汰外部锚点，并按需为已有锚点绑定或刷新限定构筑池
+
+    Args:
+        league: 目标 PFSP 联赛对象。
+        external_anchors: `parse_external_anchors` 返回的锚点规格列表。
+        forced_deck_ids: 可选限定构筑清单；非空时仅锁定锚点对手席从此清单抽牌，
+            主网席仍从完整卡池抽牌。若已有锚点构筑清单发生变化，会同步重置其旧统计量以重新标定真实胜率。
+
+    Returns:
+        `(added_ids, updated_ids)` 二元组，分别表示新注册与更新构筑池的锚点 ID 列表。
+    """
+    fd_single = forced_deck_ids[0] if forced_deck_ids else None
+    fd_multi = forced_deck_ids if (forced_deck_ids and len(forced_deck_ids) > 1) else None
+    active_by_id = {s.snapshot_id: s for s in league.snapshots}
+    draining_ids = {s.snapshot_id for s in league.draining_snapshots}
+    added_ids: list[str] = []
+    updated_ids: list[str] = []
+
+    for anchor_id, anchor_path, _anchor_sha in external_anchors:
+        existing = active_by_id.get(anchor_id)
+        if existing is not None:
+            if forced_deck_ids is not None and existing.forced_deck_choices() != forced_deck_ids:
+                existing.forced_deck_id = fd_single
+                existing.forced_deck_ids = fd_multi
+                existing.wins_against_main = 1.0
+                existing.games_against_main = 2.0
+                updated_ids.append(anchor_id)
+            continue
+        if anchor_id in draining_ids:
+            continue
+        snap = LeagueSnapshot(
+            snapshot_id=anchor_id,
+            role="exploiter",
+            step=0,
+            checkpoint_path=str(anchor_path),
+            pinned=True,
+            hole_patch_priority=False,
+            forced_deck_id=fd_single,
+            forced_deck_ids=fd_multi,
+        )
+        league.register(snap)
+        active_by_id[anchor_id] = snap
+        added_ids.append(anchor_id)
+    return added_ids, updated_ids
+
+
 def poll_external_exploiters(
     ext_dir: Path,
     league: PFSPLeague,
@@ -387,10 +639,18 @@ def poll_external_exploiters(
                 continue
             grad_wr = float(meta["grad_winrate"]) if meta.get("grad_winrate") is not None else None
             step = int(meta.get("target_update", update))
+            raw_decks = meta.get("forced_deck_ids")
+            forced_deck_ids: tuple[str, ...] | None = None
+            if isinstance(raw_decks, list):
+                norm_decks = tuple(dict.fromkeys(str(x).strip() for x in raw_decks if str(x).strip()))
+                if norm_decks:
+                    forced_deck_ids = norm_decks
             raw_deck = meta.get("forced_deck_id")
-            forced_deck = str(raw_deck).strip() if raw_deck else None
+            forced_deck = str(raw_deck).strip() if raw_deck else (forced_deck_ids[0] if forced_deck_ids else None)
+            if forced_deck_ids is not None and len(forced_deck_ids) == 1:
+                forced_deck_ids = None
             pinned = bool(meta.get("pinned", False))
-            new_entries.append((sid, step, str(w_path), grad_wr, forced_deck, pinned))
+            new_entries.append((sid, step, str(w_path), grad_wr, forced_deck, forced_deck_ids, pinned))
             known.add(sid)
 
     if world_size > 1:
@@ -402,7 +662,7 @@ def poll_external_exploiters(
     if new_entries:
         with league_lock:
             known = {s.snapshot_id for s in (*league.snapshots, *league.draining_snapshots)}
-            for sid, step, w_path, grad_wr, forced_deck, pinned in new_entries:
+            for sid, step, w_path, grad_wr, forced_deck, forced_deck_ids, pinned in new_entries:
                 if sid in known:
                     continue
                 league.register(
@@ -415,16 +675,22 @@ def poll_external_exploiters(
                         hole_patch_priority=True,
                         grad_winrate=grad_wr,
                         forced_deck_id=forced_deck,
+                        forced_deck_ids=forced_deck_ids,
                     )
                 )
                 admitted_ids.append(sid)
                 known.add(sid)
         if rank == 0 and admitted_ids:
-            for sid, _step, _wp, grad_wr, forced_deck, pinned in new_entries:
+            for sid, _step, _wp, grad_wr, forced_deck, forced_deck_ids, pinned in new_entries:
                 if sid in admitted_ids:
                     wr_str = f"{grad_wr * 100:.2f}%" if grad_wr is not None else "n/a"
-                    kind = "DE" if forced_deck else "ME"
-                    deck_tag = f" forced_deck={forced_deck}" if forced_deck else ""
+                    kind = "DE" if (forced_deck or forced_deck_ids) else "ME"
+                    if forced_deck_ids:
+                        deck_tag = f" forced_decks={list(forced_deck_ids)}"
+                    elif forced_deck:
+                        deck_tag = f" forced_deck={forced_deck}"
+                    else:
+                        deck_tag = ""
                     print(
                         f"[V7-League u{update:05d}] Admitted external {kind} {sid} "
                         f"(grad_wr={wr_str}{deck_tag}, pinned={pinned}, hole_patch_priority=True)",
@@ -438,6 +704,55 @@ def _episode_deck_label(ep: _SlotEpisode, deck_ids: Sequence[str] | None) -> str
         return "unknown"
     idx = ep.setup[ep.learner_seat] if ep.learner_seat in (0, 1) else ep.setup[0]
     return str(deck_ids[idx]) if 0 <= idx < len(deck_ids) else f"deck_{idx}"
+
+
+def _try_reset_slot_to_endgame(
+    pool: Any,
+    slot: int,
+    sample: Any,
+    *,
+    deck_index_map: dict[str, int] | None,
+    rng: random.Random,
+    max_forced: int,
+) -> tuple[bool, tuple[int, int, int] | None]:
+    """尝试将单个并发槽重置到指定错题残局（优先快照暗区重采样，回退 Turn-0 前缀重放）"""
+    d0_idx = deck_index_map.get(sample.deck0, 0) if deck_index_map is not None else 0
+    d1_idx = deck_index_map.get(sample.deck1, 0) if deck_index_map is not None else 0
+    if sample.snapshot_b64 and hasattr(pool, "load_snapshot_resampled"):
+        try:
+            blob = base64.b64decode(sample.snapshot_b64)
+            try:
+                pool.load_snapshot_resampled(
+                    slot,
+                    blob,
+                    rng.getrandbits(63) or 1,
+                    rng.getrandbits(63) or 1,
+                )
+            except Exception:  # noqa: BLE001
+                pool.load_snapshot_exact(slot, blob)
+            winners, errors, _ = pool.fold_forced_slots([slot], max_forced=max_forced)
+            if errors[0] is None and winners[0] is None:
+                return True, (d0_idx, d1_idx, int(sample.seed))
+        except Exception:  # noqa: BLE001
+            pass
+
+    if deck_index_map is None or sample.deck0 not in deck_index_map or sample.deck1 not in deck_index_map:
+        return False, None
+    try:
+        reset_kwargs: dict[str, Any] = {}
+        if sample.first_seat is not None:
+            reset_kwargs["first_seat"] = int(sample.first_seat)
+        pool.reset_slots([(slot, d0_idx, d1_idx, int(sample.seed))], **reset_kwargs)
+        winners, errors, _ = pool.fold_forced_slots([slot], max_forced=max_forced)
+        if errors[0] is not None or winners[0] is not None:
+            return False, None
+        for step_wire in sample.action_prefix:
+            winners, errors, _ = pool.step_resilient_and_fold_forced([(slot, step_wire)], max_forced=max_forced)
+            if errors[0] is not None or winners[0] is not None:
+                return False, None
+        return True, (d0_idx, d1_idx, int(sample.seed))
+    except Exception:  # noqa: BLE001
+        return False, None
 
 
 def _reset_and_fold_slots(
@@ -456,10 +771,13 @@ def _reset_and_fold_slots(
     league_lock: threading.RLock | None = None,
     rejection_ledger: RejectionLedger | None = None,
     deck_ids: Sequence[str] | None = None,
-    forced_learner_deck_idx: int | None = None,
+    forced_learner_deck_idx: int | Sequence[int] | None = None,
     slot_scheduler: _ExploiterSlotScheduler | None = None,
     opponent_temperature: float | None = None,
     opponent_greedy_prob: float = 0.0,
+    endgame_curriculum: EndgameResetMixScheduler | None = None,
+    endgame_step: int = 0,
+    endgame_lock: threading.RLock | None = None,
 ) -> tuple[int, int]:
     """并行重置指定槽位并自动折叠开局可能存在的强制单步，返回 `(err_cnt, done_cnt)`"""
     err_cnt = 0
@@ -470,6 +788,39 @@ def _reset_and_fold_slots(
     if specialist_pool and (exploiter_mode or league is not None):
         raise ValueError("specialist OpponentPool cannot be combined with general PFSPLeague or exploiter_mode")
     deck_indices = list(range(num_decks)) if deck_weights is not None else None
+    deck_index_map = {dk: idx for idx, dk in enumerate(deck_ids)} if deck_ids is not None else None
+    if endgame_curriculum is not None and not exploiter_mode and not specialist_pool and pending:
+        if endgame_lock is not None:
+            with endgame_lock:
+                eg_plans = endgame_curriculum.plan_slot_resets(pending, step=endgame_step, rng=rng)
+        else:
+            eg_plans = endgame_curriculum.plan_slot_resets(pending, step=endgame_step, rng=rng)
+        remaining: list[int] = []
+        for plan in eg_plans:
+            if plan.mode == "endgame" and plan.sample is not None:
+                ok, eg_setup = _try_reset_slot_to_endgame(
+                    pool,
+                    plan.slot_id,
+                    plan.sample,
+                    deck_index_map=deck_index_map,
+                    rng=rng,
+                    max_forced=max_forced,
+                )
+                if ok:
+                    gid = next_game_id[0]
+                    next_game_id[0] += 1
+                    episodes[plan.slot_id] = _SlotEpisode(
+                        role="self",
+                        snapshot_id="self",
+                        learner_seat=-1,
+                        game_id=gid,
+                        setup=eg_setup,
+                        endgame_record_id=plan.sample.record_id,
+                        endgame_actor=int(plan.sample.actor),
+                    )
+                    continue
+            remaining.append(plan.slot_id)
+        pending = remaining
     while pending:
         games = []
         if specialist_pool:
@@ -533,10 +884,15 @@ def _reset_and_fold_slots(
                     if slot_scheduler is None:
                         l_seat = rng.randrange(2)
                         if forced_learner_deck_idx is not None:
+                            chosen_l_deck = (
+                                forced_learner_deck_idx
+                                if isinstance(forced_learner_deck_idx, int)
+                                else rng.choice(tuple(forced_learner_deck_idx))
+                            )
                             if l_seat == 0:
-                                d0 = forced_learner_deck_idx
+                                d0 = chosen_l_deck
                             else:
-                                d1 = forced_learner_deck_idx
+                                d1 = chosen_l_deck
                     episodes[s] = _SlotEpisode(
                         role="exploiter_train",
                         snapshot_id="main_frozen",
@@ -561,15 +917,15 @@ def _reset_and_fold_slots(
                         episodes[s] = _SlotEpisode(role="self", snapshot_id="self", learner_seat=-1, game_id=gid)
                     else:
                         l_seat = rng.randrange(2)
-                        if snap.forced_deck_id and deck_ids is not None:
-                            try:
-                                f_idx = list(deck_ids).index(snap.forced_deck_id)
+                        forced_choices = snap.forced_deck_choices()
+                        if forced_choices and deck_index_map is not None:
+                            valid_indices = [deck_index_map[dk] for dk in forced_choices if dk in deck_index_map]
+                            if valid_indices:
+                                f_idx = rng.choice(valid_indices)
                                 if l_seat == 0:
                                     d1 = f_idx
                                 else:
                                     d0 = f_idx
-                            except ValueError:
-                                pass
                         episodes[s] = _SlotEpisode(
                             role=role,
                             snapshot_id=snap.snapshot_id,
@@ -1046,11 +1402,14 @@ def _collect_unroll(
     stage_side_effects: bool = False,
     league_lock: threading.RLock | None = None,
     rejection_ledger: RejectionLedger | None = None,
-    forced_learner_deck_idx: int | None = None,
+    forced_learner_deck_idx: int | Sequence[int] | None = None,
     slot_scheduler: _ExploiterSlotScheduler | None = None,
     opponent_temperature: float | None = None,
     opponent_greedy_prob: float = 0.0,
     record_all_paths: bool = False,
+    endgame_curriculum: EndgameResetMixScheduler | None = None,
+    endgame_step_ref: Sequence[int] | None = None,
+    endgame_lock: threading.RLock | None = None,
 ) -> tuple[RolloutBatch, dict[str, Any]]:
     """并发采样一段自博弈，记录学习帧与联赛结果"""
 
@@ -1086,6 +1445,7 @@ def _collect_unroll(
     exp_train_scores: list[float] = []
     league_results: list[tuple[str, float]] = []
     league_results_v2: list[tuple[int, int, str, float]] = []
+    endgame_outcomes: list[tuple[str, float]] = []
 
     learner_model.eval()
     if main_frozen_model is not None:
@@ -1377,6 +1737,8 @@ def _collect_unroll(
                         exp_train_games += 1
                         exp_train_scores.append(exp_score)
                     else:
+                        if ep.endgame_record_id is not None:
+                            endgame_outcomes.append((ep.endgame_record_id, float(int(winner) == ep.endgame_actor)))
                         if ep.role == "history":
                             history_games += 1
                             won_f = float(int(winner) == ep.learner_seat)
@@ -1429,6 +1791,9 @@ def _collect_unroll(
                 slot_scheduler=slot_scheduler,
                 opponent_temperature=opponent_temperature,
                 opponent_greedy_prob=opponent_greedy_prob,
+                endgame_curriculum=endgame_curriculum,
+                endgame_step=(int(endgame_step_ref[0]) if endgame_step_ref else 0),
+                endgame_lock=endgame_lock,
             )
             if timing is not None:
                 timing.stop("rollout_rust")
@@ -1506,6 +1871,7 @@ def _collect_unroll(
         "exp_train_scores": exp_train_scores,
         "league_results": league_results,
         "league_results_v2": league_results_v2,
+        **({"endgame_outcomes": endgame_outcomes} if endgame_curriculum is not None else {}),
     }
     if stage_side_effects:
         stats["staged_diagnostics"] = eff_diag
@@ -1684,6 +2050,54 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     cli.add_argument("--pub-vtrace-weight", type=float, default=0.5)
     cli.add_argument("--pub-value-smoothing", type=float, default=0.03)
+    cli.add_argument(
+        "--smooth-terminal-only",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="仅对真实终局有效帧施加公开胜率标签平滑（默认开启），传 --no-smooth-terminal-only 用于旧版 A/B 消融",
+    )
+    cli.add_argument(
+        "--value-residual-max-grad-norm",
+        type=float,
+        default=1.0,
+        help="公开价值宽残差旁路独立梯度裁剪上限（默认 1.0；设为 0 则沿用主网联合梯度裁剪）",
+    )
+    cli.add_argument(
+        "--pub-priv-raw-blend",
+        type=float,
+        default=0.0,
+        help="将无偏原奖特权价值混合入公开价值目标的比例 α ∈ [0, 1]（默认 0.0 关闭；>0 需开启 --enable-raw-head）",
+    )
+    cli.add_argument(
+        "--enable-raw-head",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="为特权评论家挂载零初始化 385 参数无偏原奖线性头 delta_raw（默认关闭以保持存量断点 100% 兼容）",
+    )
+    cli.add_argument(
+        "--endgame-bank-jsonl",
+        type=Path,
+        default=None,
+        help="可选错题残局库 JSONL 路径（自动隔离 holdout 并按 8 类均衡 + 在线 EMA 优先注入残局重置）",
+    )
+    cli.add_argument(
+        "--endgame-mix-prob",
+        type=float,
+        default=0.0,
+        help="稳态错题残局重置混合比例（默认 0.0 关闭；配合 --endgame-bank-jsonl 可设如 0.15）",
+    )
+    cli.add_argument(
+        "--endgame-warmup-updates",
+        type=int,
+        default=500,
+        help="错题残局混合比例从 0.0 爬坡至 --endgame-mix-prob 的更新步数（默认 500）",
+    )
+    cli.add_argument(
+        "--endgame-holdout-series",
+        type=Path,
+        default=None,
+        help="可选额外禁入留出集 series_id 清单文件（文本逐行或 JSON 数组，强化零泄漏隔离）",
+    )
     league_grp = cli.add_mutually_exclusive_group()
     league_grp.add_argument("--enable-league", dest="enable_league", action="store_true", default=True)
     league_grp.add_argument("--disable-league", dest="enable_league", action="store_false")
@@ -1712,6 +2126,12 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         "--external-anchor",
         action="append",
         help="注册不可淘汰的外部固定锚点 [<id>=]<path>[@<sha256>]（可重复传入）",
+    )
+    cli.add_argument(
+        "--external-anchor-decks-dir",
+        type=Path,
+        default=None,
+        help="可选构筑目录：将目录内全部构筑绑定为外部锚点的 forced_deck_ids（仅锁定克星席，主网席仍抽全卡池）",
     )
     cli.add_argument(
         "--external-exploiter-dir",
@@ -1779,7 +2199,7 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     )
     cli.add_argument("--device", choices=("auto", "cuda", "cpu"), default="auto")
     cli.add_argument("--seed", type=int, default=20261210)
-    args = parse_recipe(cli, argv, worker=False)
+    args = _parse_main_recipe(cli, argv)
     if args.threaded_prefetch:
         if args.profile_timing:
             cli.error("--threaded-prefetch cannot share the synchronous --profile-timing timer across threads")
@@ -1849,6 +2269,20 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
         cli.error("pub-vtrace-weight must be nonnegative and finite")
     if not 0.0 <= args.pub_value_smoothing <= 1.0:
         cli.error("pub-value-smoothing must be in [0, 1]")
+    if not math.isfinite(args.value_residual_max_grad_norm) or args.value_residual_max_grad_norm < 0.0:
+        cli.error("--value-residual-max-grad-norm must be finite and >= 0")
+    if not math.isfinite(args.pub_priv_raw_blend) or not 0.0 <= args.pub_priv_raw_blend <= 1.0:
+        cli.error("--pub-priv-raw-blend must be finite and in [0, 1]")
+    if args.pub_priv_raw_blend > 0.0 and not args.enable_raw_head:
+        cli.error("--pub-priv-raw-blend > 0 requires --enable-raw-head")
+    if not math.isfinite(args.endgame_mix_prob) or not 0.0 <= args.endgame_mix_prob <= 1.0:
+        cli.error("--endgame-mix-prob must be finite and in [0, 1]")
+    if args.endgame_warmup_updates < 0:
+        cli.error("--endgame-warmup-updates must be nonnegative")
+    if args.endgame_mix_prob > 0.0 and args.endgame_bank_jsonl is None:
+        cli.error("--endgame-mix-prob > 0 requires --endgame-bank-jsonl")
+    if args.endgame_holdout_series is not None and args.endgame_bank_jsonl is None:
+        cli.error("--endgame-holdout-series requires --endgame-bank-jsonl")
     if args.resume and args.init_checkpoint:
         cli.error("--resume and --init-checkpoint are mutually exclusive")
     if args.reheat_reranker and (not args.init_checkpoint or not args.enable_transition):
@@ -1982,7 +2416,9 @@ def _learner_optimizer(
     reranker_params = list(reranker.parameters()) if reranker is not None else []
     val_res = model.encoder.value_head.residual
     val_res_params = list(val_res.parameters()) if val_res is not None else []
-    excluded = {id(p) for p in (*reranker_params, *val_res_params)}
+    raw_head = getattr(critic, "delta_raw", None)
+    raw_head_params = list(raw_head.parameters()) if raw_head is not None else []
+    excluded = {id(p) for p in (*reranker_params, *val_res_params, *raw_head_params)}
     if excluded:
         params = [p for p in params if id(p) not in excluded]
     groups = [{"params": params}]
@@ -1990,6 +2426,8 @@ def _learner_optimizer(
         groups.append({"params": reranker_params, "name": "reranker", "lr": args.lr * args.reranker_lr_mult})
     if val_res_params:
         groups.append({"params": val_res_params, "name": "value_residual", "lr": args.lr * args.value_residual_lr_mult})
+    if raw_head_params:
+        groups.append({"params": raw_head_params, "name": "critic_raw_head", "lr": args.lr})
     return torch.optim.AdamW(groups, lr=args.lr, weight_decay=args.weight_decay, fused=device.type == "cuda")
 
 
@@ -2076,6 +2514,27 @@ def _upgrade_transition(
     for key in ("model", "reg_net"):
         ckpt[key] = _with_reranker(ckpt[key], model)
     _append_optimizer_group(ckpt["optimizer"], optimizer, "reranker")
+
+
+def _with_critic_raw_head(state: dict[str, torch.Tensor], critic: PrivilegedCritic) -> dict[str, torch.Tensor]:
+    """向未含无偏原奖头的旧特权评论家断点补入严格零初始化的 `delta_raw` 参数"""
+    prefix = "delta_raw."
+    if any(k.startswith(prefix) for k in state):
+        raise ValueError("legacy critic checkpoint contains undeclared delta_raw parameters")
+    head = critic.delta_raw
+    if head is None or torch.count_nonzero(head.weight) or torch.count_nonzero(head.bias):
+        raise ValueError("critic raw head warm start requires strictly zero delta_raw weights and bias")
+    return {**state, **{prefix + k: v for k, v in head.state_dict().items()}}
+
+
+def _upgrade_critic_raw_head(
+    ckpt: dict[str, Any],
+    critic: PrivilegedCritic,
+    optimizer: torch.optim.AdamW,
+) -> None:
+    """续训时原地为特权评论家挂接零初始化 `delta_raw` 并完整保留所有既有 AdamW 动量"""
+    ckpt["critic"] = _with_critic_raw_head(ckpt["critic"], critic)
+    _append_optimizer_group(ckpt["optimizer"], optimizer, "critic_raw_head")
 
 
 def _upgrade_value_residual(
@@ -2223,8 +2682,13 @@ def main() -> None:
             raise ValueError("Stage 2 requires a plain feat4 or trans28.v1 backbone")
         args.tier = resolved_tier
 
+        saved_has_raw_head = bool(ckpt is not None and "delta_raw.weight" in ckpt.get("critic", {}))
+        value_cfg = build_value_update_config(args, enable_raw_head=(args.enable_raw_head or saved_has_raw_head))
+        endgame_curriculum = build_endgame_curriculum(args, pack_sha256=pack_sha256)
+        endgame_lock = threading.RLock() if endgame_curriculum is not None else None
+
         model = V4Model(cfg, table).to(device)
-        critic = PrivilegedCritic(cfg).to(device)
+        critic = PrivilegedCritic(cfg, enable_raw_head=value_cfg.enable_raw_head).to(device)
         reg_net = V4Model(cfg, table).to(device).requires_grad_(False).eval()
 
         hotstart_from_safetensors = (
@@ -2313,6 +2777,8 @@ def main() -> None:
                 _upgrade_value_residual(ckpt, model, optimizer)
                 if parent_sha256 is None:
                     parent_sha256 = _sha256_file(args.resume)
+            if value_cfg.enable_raw_head and not saved_has_raw_head:
+                _upgrade_critic_raw_head(ckpt, critic, optimizer)
             model.load_state_dict(ckpt["model"])
             critic.load_state_dict(ckpt["critic"])
             reg_net.load_state_dict(ckpt["reg_net"])
@@ -2326,6 +2792,8 @@ def main() -> None:
                 league = _league_config(args, ckpt["league"])
                 if args.reset_exploiters:
                     league.snapshots = [s for s in league.snapshots if not (s.role == "exploiter" and not s.pinned)]
+            if endgame_curriculum is not None and ckpt.get("endgame_curriculum_state") is not None:
+                endgame_curriculum.load_state_dict(ckpt["endgame_curriculum_state"])
             del ckpt
 
         broadcast_modules(model, critic, reg_net)
@@ -2389,29 +2857,32 @@ def main() -> None:
         # 注册不可淘汰的外部固定锚点（如 mainlineA_u10427 / M1_star_pureB / M1_15h / armB_15gpuh）。
         if league is not None and args.external_anchor:
             external_anchors = parse_external_anchors(args.external_anchor)
-            known_ids = {s.snapshot_id for s in (*league.snapshots, *league.draining_snapshots)}
-            added_anchors: list[str] = []
-            for anchor_id, anchor_path, _anchor_sha in external_anchors:
-                if anchor_id in known_ids:
-                    continue
-                league.register(
-                    LeagueSnapshot(
-                        snapshot_id=anchor_id,
-                        role="exploiter",
-                        step=0,
-                        checkpoint_path=str(anchor_path),
-                        pinned=True,
-                        hole_patch_priority=False,
+            anchor_forced_decks: tuple[str, ...] | None = None
+            if args.external_anchor_decks_dir is not None:
+                anchor_forced_decks = load_deck_ids_from_dir(args.external_anchor_decks_dir)
+                pool_deck_set = set(pool.deck_ids)
+                missing_decks = [dk for dk in anchor_forced_decks if dk not in pool_deck_set]
+                if missing_decks:
+                    raise ValueError(
+                        f"external anchor decks missing from training pool ({len(missing_decks)}): {missing_decks[:5]}"
                     )
-                )
-                added_anchors.append(anchor_id)
-                known_ids.add(anchor_id)
+            added_anchors, updated_anchors = register_external_anchors(
+                league,
+                external_anchors,
+                forced_deck_ids=anchor_forced_decks,
+            )
+            deck_note = f" forced_decks={len(anchor_forced_decks)}" if anchor_forced_decks else ""
             if rank == 0 and added_anchors:
                 print(
-                    f"[V7-League] Registered {len(added_anchors)} pinned external anchors: {added_anchors} "
-                    f"(probs self={league.self_play_prob:.2f} hist={league.history_prob:.2f} "
+                    f"[V7-League] Registered {len(added_anchors)} pinned external anchors: {added_anchors}"
+                    f"{deck_note} (probs self={league.self_play_prob:.2f} hist={league.history_prob:.2f} "
                     f"exp={league.exploiter_prob:.2f} hole_patch={league.hole_patch_prob:.2f} "
                     f"evict={league.exploiter_eviction_mode})",
+                    flush=True,
+                )
+            if rank == 0 and updated_anchors:
+                print(
+                    f"[V7-League] Updated pinned external anchors{deck_note} (EMA reset): {updated_anchors}",
                     flush=True,
                 )
 
@@ -2430,6 +2901,7 @@ def main() -> None:
                 update=start_update,
             )
 
+        endgame_step_ref = [start_update]
         main_episodes = [_SlotEpisode() for _ in range(args.num_envs)]
         _reset_and_fold_slots(
             pool,
@@ -2446,6 +2918,9 @@ def main() -> None:
             league_lock=league_lock,
             rejection_ledger=rejection_ledger,
             deck_ids=list(pool.deck_ids),
+            endgame_curriculum=endgame_curriculum,
+            endgame_step=start_update,
+            endgame_lock=endgame_lock,
         )
 
         denom_version = denominator_version_tag(
@@ -2485,6 +2960,9 @@ def main() -> None:
             prefetch_executor=prefetch_executor,
             league_lock=league_lock,
             rejection_ledger=rejection_ledger,
+            endgame_curriculum=endgame_curriculum,
+            endgame_step_ref=endgame_step_ref,
+            endgame_lock=endgame_lock,
         )
         if args.async_dual_stream:
             double_buffer = DoubleBufferedPublicPolicy(
@@ -2517,6 +2995,7 @@ def main() -> None:
                 collect_fn=_async_collect_callback,
                 fault_channel=fault_channel,
                 rejection_ledger=rejection_ledger,
+                value_update_config=value_cfg,
             )
 
         num_params = sum(p.numel() for p in model.parameters())
@@ -2531,6 +3010,9 @@ def main() -> None:
                 f"snapshot_gpu_cache={args.snapshot_gpu_cache} "
                 f"fold_runes={args.fold_equivalent_runes} proposal={args.proposal_mode} "
                 f"threaded_prefetch={args.threaded_prefetch} pub_vtrace_weight={args.pub_vtrace_weight} "
+                f"value_fix=(term_only={value_cfg.smooth_terminal_only},"
+                f"res_clip={value_cfg.effective_residual_grad_norm()},"
+                f"raw_head={value_cfg.enable_raw_head},raw_blend={value_cfg.pub_priv_raw_blend}) "
                 f"guards=(lr_clip={args.log_ratio_clip},v_clip={args.vtrace_value_clip},"
                 f"adv_clip={args.adv_clip},neg_floor={args.neg_prob_floor},"
                 f"p2_drop={args.policy_card_id_dropout},ent={args.entropy_coef},"
@@ -2555,6 +3037,7 @@ def main() -> None:
 
         for update in range(start_update + 1, args.total_updates + 1):
             final_update = update
+            endgame_step_ref[0] = update
             train_stream = torch.cuda.current_stream(device) if device.type == "cuda" else None
             timing = (
                 Stage2Timing(device, stream=train_stream if dual_runner is not None else None)
@@ -2670,6 +3153,22 @@ def main() -> None:
                     with league_lock:
                         league.record_results_ordered(all_v2)
 
+            if endgame_curriculum is not None:
+                local_eg: list[tuple[str, float]] = r_stats.get("endgame_outcomes", [])
+                if world_size > 1:
+                    gathered_eg: list[list[tuple[str, float]]] = [None] * world_size  # type: ignore[list-item]
+                    dist.all_gather_object(gathered_eg, local_eg)
+                    all_eg = [item for sub in gathered_eg for item in sub]
+                else:
+                    all_eg = local_eg
+                if all_eg:
+                    assert endgame_lock is not None
+                    with endgame_lock:
+                        endgame_curriculum.record_outcomes(all_eg)
+
+            value_runner_kwargs = (
+                dual_runner.runner_update_kwargs() if dual_runner is not None else value_cfg.runner_kwargs()
+            )
             metrics = run_chunked_rnad_update(
                 model,
                 reg_net,
@@ -2695,6 +3194,7 @@ def main() -> None:
                 grad_clip=args.grad_clip,
                 timing=timing,
                 keep_k_chunks=args.keep_k_chunks,
+                **value_runner_kwargs,
             )
 
             public_updated = not in_critic_warmup
@@ -2804,10 +3304,14 @@ def main() -> None:
                         "async_dual_stream": bool(args.async_dual_stream),
                         "async_max_lag": int(args.async_max_lag),
                         "policy_version": int(policy_version),
+                        "value_update_config": value_cfg.metadata_dict(),
                         "rejection_ledger": rejection_ledger.summary_dict(),
                     }
                     if isinstance(opp_mgr, RoleDeficitScheduler):
                         checkpoint_meta["role_scheduler"] = opp_mgr.metrics()
+                    if endgame_curriculum is not None:
+                        checkpoint_meta["endgame_curriculum_state"] = endgame_curriculum.state_dict()
+                        checkpoint_meta["endgame_curriculum"] = endgame_curriculum.summary_metrics(step=update)
                     ckpt_kwargs = dict(
                         update=update,
                         tier=args.tier,
@@ -2870,6 +3374,11 @@ def main() -> None:
                         "league_snapshots": len(league.snapshots) if league is not None else 0,
                         "league_draining": len(league.draining_snapshots) if league is not None else 0,
                         "trans_cov": int(g_vec[6].item()) / max(1, int(g_vec[5].item())),
+                        **(
+                            {"endgame_mix_prob": round(endgame_curriculum.mix_prob_at(update), 6)}
+                            if endgame_curriculum is not None
+                            else {}
+                        ),
                         **({"role_scheduler": opp_mgr.metrics()} if isinstance(opp_mgr, RoleDeficitScheduler) else {}),
                         **{k: round(v, 5) for k, v in metrics.items()},
                         **{k: round(v, 4) for k, v in c_diag.items()},
@@ -2905,6 +3414,10 @@ def main() -> None:
                 "threaded_prefetch": args.threaded_prefetch,
                 "pub_vtrace_weight": args.pub_vtrace_weight,
                 "pub_value_smoothing": args.pub_value_smoothing,
+                "smooth_terminal_only": value_cfg.smooth_terminal_only,
+                "value_residual_max_grad_norm": value_cfg.effective_residual_grad_norm(),
+                "pub_priv_raw_blend": value_cfg.pub_priv_raw_blend,
+                "enable_raw_head": value_cfg.enable_raw_head,
                 "keep_k_chunks": int(args.keep_k_chunks),
                 "policy_version": int(policy_version),
                 "total_updates": final_update,
@@ -2919,6 +3432,11 @@ def main() -> None:
                 "lag_reg_monitor": lag_reg_monitor.summary_dict(),
                 "rejection_ledger": rejection_ledger.summary_dict(),
                 **({"role_scheduler": opp_mgr.metrics()} if isinstance(opp_mgr, RoleDeficitScheduler) else {}),
+                **(
+                    {"endgame_curriculum": endgame_curriculum.summary_metrics(step=final_update)}
+                    if endgame_curriculum is not None
+                    else {}
+                ),
                 "elapsed_seconds": round(elapsed, 2),
                 "latest_checkpoint": str(latest_ckpt),
                 "inference_weights": str(latest_inf),

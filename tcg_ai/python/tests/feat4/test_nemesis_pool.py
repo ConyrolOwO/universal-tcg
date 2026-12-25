@@ -429,3 +429,78 @@ def test_de_forced_deck_locking_and_grad_accum_smoke(ext, pack_path, decks_dir, 
     assert de_rows[0]["error_games"] == 0
     assert de_rows[0]["steps"] == 2
     assert math.isfinite(de_rows[0]["kl_to_init"])
+
+
+def test_external_anchor_forced_decks_dir_and_asymmetric_scheduler(tmp_path):
+    """验证外部锚点绑定 36 套限定构筑、续训刷新重置 EMA 与非对称调度（仅锁克星席，主网仍抽大池）"""
+    import random
+
+    from tcg_ai.common.training.distributed.async_p0 import RoleDeficitScheduler
+
+    t36_dir = tmp_path / "t36"
+    t36_dir.mkdir()
+    for idx in range(36):
+        (t36_dir / f"tour_{idx:02d}.json").write_text("{}", encoding="utf-8")
+    anchor_decks = s2_mod.load_deck_ids_from_dir(t36_dir)
+    assert len(anchor_decks) == 36
+    assert anchor_decks[0] == "tour_00" and anchor_decks[-1] == "tour_35"
+
+    w_a = tmp_path / "a.safetensors"
+    w_b = tmp_path / "b.safetensors"
+    w_a.write_bytes(b"a")
+    w_b.write_bytes(b"b")
+    specs = [("nemesis_v2", w_a, None), ("v6_10427", w_b, None)]
+
+    # 模拟续训前：nemesis_v2 已在池内（无限定构筑，带旧 OOD 高胜率统计），v6_10427 为新锚点。
+    league = PFSPLeague(self_play_prob=0.0, history_prob=0.0, exploiter_prob=1.0)
+    league.register(
+        LeagueSnapshot(
+            snapshot_id="nemesis_v2",
+            role="exploiter",
+            step=0,
+            checkpoint_path=str(w_a),
+            wins_against_main=35.0,
+            games_against_main=50.0,
+            pinned=True,
+        )
+    )
+    added, updated = s2_mod.register_external_anchors(league, specs, forced_deck_ids=anchor_decks)
+    assert added == ["v6_10427"]
+    assert updated == ["nemesis_v2"]
+
+    snap_nem = league.find_snapshot("nemesis_v2")
+    snap_v6 = league.find_snapshot("v6_10427")
+    assert snap_nem is not None and snap_nem.forced_deck_choices() == anchor_decks
+    assert snap_nem.wins_against_main == pytest.approx(1.0)
+    assert snap_nem.games_against_main == pytest.approx(2.0)
+    assert snap_v6 is not None and snap_v6.forced_deck_choices() == anchor_decks
+
+    # 再次调用应完全幂等且保留新统计量。
+    snap_nem.wins_against_main = 8.0
+    snap_nem.games_against_main = 20.0
+    added2, updated2 = s2_mod.register_external_anchors(league, specs, forced_deck_ids=anchor_decks)
+    assert added2 == [] and updated2 == []
+    assert snap_nem.games_against_main == pytest.approx(20.0)
+
+    # 非对称调度：500 套大池（464 人类 + 36 赛场），克星席必须始终落在后 36 套，主网席覆盖全池。
+    all_decks = [f"ab_{i:04d}" for i in range(464)] + list(anchor_decks)
+    t36_indices = set(range(464, 500))
+    sched = RoleDeficitScheduler(active_history=1, active_exploiter=2, refresh_games=8)
+    rng = random.Random(20261225)
+    main_seen: set[int] = set()
+    opp_seen: set[int] = set()
+    for _ in range(100):
+        t1 = sched.next_ticket(league=league, num_decks=len(all_decks), rng=rng, deck_ids=all_decks)
+        t2 = sched.next_ticket(league=league, num_decks=len(all_decks), rng=rng, deck_ids=all_decks)
+        assert t1.role == "exploiter" and t2.role == "exploiter"
+        assert t1.learner_seat == 1 - t2.learner_seat
+        opp_d1 = t1.d1 if t1.learner_seat == 0 else t1.d0
+        main_d1 = t1.d0 if t1.learner_seat == 0 else t1.d1
+        opp_d2 = t2.d1 if t2.learner_seat == 0 else t2.d0
+        main_d2 = t2.d0 if t2.learner_seat == 0 else t2.d1
+        assert opp_d1 == opp_d2 and opp_d1 in t36_indices
+        assert main_d1 == main_d2
+        opp_seen.add(opp_d1)
+        main_seen.add(main_d1)
+    assert any(idx < 464 for idx in main_seen)
+    assert len(opp_seen) >= 15

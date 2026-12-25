@@ -5,9 +5,10 @@ import json
 import math
 import os
 import tempfile
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import asdict, replace
 from pathlib import Path
+from typing import Any
 
 import torch
 from safetensors import safe_open
@@ -15,6 +16,7 @@ from safetensors.torch import save_file
 
 from tcg_ai.common.features.card_table import CardFeatureTable
 from tcg_ai.common.features.contracts import CARD_ID_OFFSET, compute_card_ids_sha256
+from tcg_ai.common.features.rules import Feat4Rules
 from tcg_ai.common.models.belief_net import BeliefNet
 from tcg_ai.common.models.config import FEAT4_ABI_VERSION, V4ModelConfig
 from tcg_ai.common.models.policy import V4Model
@@ -22,6 +24,96 @@ from tcg_ai.common.models.policy import V4Model
 _GATE = "encoder.deck_gate"
 _FEATURE_FIELDS = ("num_syn_bits", "syn_entity_scalars", "deck_graph", "transition_dim")
 _ADDITIVE_FIELDS = (*_FEATURE_FIELDS, "value_head_residual_dim")
+_ACTION_RULES_KEYS = ("fold_equivalent_runes", "payment_version", "suppress_basic_runes")
+
+
+def _normalize_action_rules(rules: Feat4Rules | Mapping[str, Any]) -> dict[str, bool | int]:
+    """将动作规则规范化为持久化校验所需的最小三元组字典"""
+    if isinstance(rules, Feat4Rules):
+        raw: Mapping[str, Any] = rules.metadata()
+    elif isinstance(rules, Mapping):
+        raw = rules
+    else:
+        raise ValueError("action_rules must be Feat4Rules or a mapping")
+    missing = [key for key in _ACTION_RULES_KEYS if key not in raw]
+    if missing:
+        raise ValueError(f"action_rules missing required keys: {missing}")
+    fold = raw["fold_equivalent_runes"]
+    pv = raw["payment_version"]
+    suppress = raw["suppress_basic_runes"]
+    if type(fold) is not bool or type(suppress) is not bool:
+        raise ValueError("fold_equivalent_runes and suppress_basic_runes must be boolean")
+    if type(pv) is not int or pv not in (0, 1, 2):
+        raise ValueError("payment_version must be 0, 1 or 2")
+    return {
+        "fold_equivalent_runes": fold,
+        "payment_version": pv,
+        "suppress_basic_runes": suppress,
+    }
+
+
+def _parse_action_rules_json(raw: str) -> dict[str, bool | int]:
+    """解析并校验 safetensors 元数据中的 `action_rules_json`"""
+    try:
+        parsed = json.loads(raw)
+    except json.JSONDecodeError as exc:
+        raise ValueError("invalid feat4 metadata: action_rules_json") from exc
+    if not isinstance(parsed, dict) or set(parsed.keys()) != set(_ACTION_RULES_KEYS):
+        raise ValueError("invalid feat4 metadata: action_rules_json")
+    return _normalize_action_rules(parsed)
+
+
+def read_action_rules_from_safetensors(path: str | Path) -> dict[str, bool | int] | None:
+    """从公开推理 safetensors 元数据读取已绑定的动作支付规则
+
+    Args:
+        path: 公开推理 `.safetensors` 文件路径。
+
+    Returns:
+        含 `payment_version`、`suppress_basic_runes`、`fold_equivalent_runes` 的字典；
+        旧版未写入 `action_rules_json` 的权重返回 `None`。
+
+    Raises:
+        ValueError: 元数据中存在损坏或非法的 `action_rules_json`。
+    """
+    with safe_open(str(path), framework="pt", device="cpu") as reader:
+        meta = reader.metadata() or {}
+    raw = meta.get("action_rules_json")
+    if raw is None:
+        return None
+    return _parse_action_rules_json(raw)
+
+
+def validate_action_rules_match(
+    path: str | Path,
+    rules: Feat4Rules | Mapping[str, Any],
+    *,
+    strict: bool = False,
+) -> dict[str, bool | int] | None:
+    """核验推理权重内嵌动作规则与当前评测/推理配置一致，阻断静默失配
+
+    Args:
+        path: 公开推理 `.safetensors` 文件路径。
+        rules: 当前评测或推理所用的 `Feat4Rules` 或规则字典。
+        strict: 为 `True` 时拒绝缺少 `action_rules_json` 的旧权重；默认 `False` 兼容历史权重。
+
+    Returns:
+        校验通过时返回权重内嵌规则字典；旧权重未记录且 `strict=False` 时返回 `None`。
+
+    Raises:
+        ValueError: 权重内嵌规则与当前运行规则不一致，或 `strict=True` 时权重缺少规则元数据。
+    """
+    expected = _normalize_action_rules(rules)
+    embedded = read_action_rules_from_safetensors(path)
+    if embedded is None:
+        if strict:
+            raise ValueError(f"checkpoint lacks action_rules_json metadata: {path}")
+        return None
+    if embedded != expected:
+        raise ValueError(
+            f"action_rules mismatch for {path}: checkpoint expects {embedded}, but current run uses {expected}"
+        )
+    return embedded
 
 
 def _inference_config(cfg: V4ModelConfig, *, legacy: bool = False) -> dict:
@@ -66,6 +158,8 @@ def _check_inference_metadata(meta: dict[str, str], config: V4ModelConfig) -> No
             raise ValueError("invalid card_ids_json")
         if compute_card_ids_sha256(ids) != meta["card_ids_sha256"]:
             raise ValueError("card_ids_json does not match card_ids_sha256")
+    if "action_rules_json" in meta:
+        _parse_action_rules_json(meta["action_rules_json"])
 
 
 def _hot_start(model: V4Model, metadata: dict[str, str]) -> bool:
@@ -105,6 +199,7 @@ def save_v4_inference_safetensors(
     embedding_sha256: str,
     card_ids: Sequence[str] | None = None,
     parent_sha256: str | None = None,
+    action_rules: Feat4Rules | Mapping[str, Any] | None = None,
 ) -> None:
     """以同目录原子替换方式导出公开网络和可核验的 feat4 元数据
 
@@ -115,9 +210,10 @@ def save_v4_inference_safetensors(
         embedding_sha256: 外置卡文文件摘要，零底座采用向量内容摘要。
         card_ids: 可选的有序卡牌标识列表，写入后支持跨扩卡卡包的按名零样本加载。
         parent_sha256: 可选的父权重文件摘要。特征版本由当前模型配置自动生成。
+        action_rules: 可选的训练动作与支付规则（写入 `action_rules_json` 供评测启动强校验）。
 
     Raises:
-        ValueError: 模型、哈希、卡牌清单或参数无效。
+        ValueError: 模型、哈希、卡牌清单、动作规则或参数无效。
     """
     metadata = _metadata(model, card_ids_sha256, embedding_sha256)
     metadata["feature_set"] = json.dumps(model.config.feature_set, separators=(",", ":"))
@@ -129,6 +225,9 @@ def save_v4_inference_safetensors(
         if compute_card_ids_sha256(ordered) != card_ids_sha256:
             raise ValueError("card_ids does not match card_ids_sha256")
         metadata["card_ids_json"] = json.dumps(ordered, ensure_ascii=False, separators=(",", ":"))
+    if action_rules is not None:
+        normalized_rules = _normalize_action_rules(action_rules)
+        metadata["action_rules_json"] = json.dumps(normalized_rules, sort_keys=True, separators=(",", ":"))
     tensors = {key: p.detach().cpu().contiguous() for key, p in _public(model).items()}
     if any(not torch.isfinite(x).all() for x in tensors.values()):
         raise ValueError("non-finite feat4 parameter")

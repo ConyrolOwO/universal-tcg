@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+import math
 import os
 import queue
 import threading
 from collections import Counter, deque
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import TYPE_CHECKING, Any
 
 import torch
@@ -21,6 +22,7 @@ if TYPE_CHECKING:
 
     from tcg_ai.common.features.card_table import CardFeatureTable
     from tcg_ai.common.models.config import V4ModelConfig
+    from tcg_ai.common.models.privileged import PrivilegedCritic
     from tcg_ai.common.training.league.league import LeagueSnapshot, PFSPLeague
     from tcg_ai.common.training.learner.stage2_runner import RolloutBatch
 
@@ -30,6 +32,56 @@ ROLE_NAME_TO_ID: dict[str, int] = {
     "history": 1,
     "exploiter": 2,
 }
+
+
+@dataclass(frozen=True)
+class Stage2ValueUpdateConfig:
+    """透传至 `run_chunked_rnad_update` 与 `PrivilegedCritic` 的公开/特权价值更新配置
+
+    Attributes:
+        smooth_terminal_only: 是否仅对真实终局有效帧施加 `pub_value_smoothing`（默认 `True`），
+            避免跨多段 16 步 TD 自举反复向 0.5 复合收缩。
+        value_residual_max_grad_norm: 公开价值残差旁路独立梯度裁剪上限（默认 `1.0`；`0` 或 `None`
+            表示沿用主网联合梯度裁剪）。
+        pub_priv_raw_blend: 无偏原奖特权价值向公开价值目标混合的权重 `α ∈ [0, 1]`（默认 `0.0`）。
+        enable_raw_head: 是否为 `PrivilegedCritic` 挂载零初始化 385 参数无偏原奖头 `delta_raw`
+            （默认 `False`）。
+    """
+
+    smooth_terminal_only: bool = True
+    value_residual_max_grad_norm: float | None = 1.0
+    pub_priv_raw_blend: float = 0.0
+    enable_raw_head: bool = False
+
+    def __post_init__(self) -> None:
+        if self.value_residual_max_grad_norm is not None and (
+            not math.isfinite(self.value_residual_max_grad_norm) or self.value_residual_max_grad_norm < 0.0
+        ):
+            raise ValueError("value_residual_max_grad_norm must be finite and >= 0")
+        if not math.isfinite(self.pub_priv_raw_blend) or not 0.0 <= self.pub_priv_raw_blend <= 1.0:
+            raise ValueError("pub_priv_raw_blend must be finite and in [0, 1]")
+        if self.pub_priv_raw_blend > 0.0 and not self.enable_raw_head:
+            raise ValueError("pub_priv_raw_blend > 0 requires enable_raw_head=True")
+
+    def effective_residual_grad_norm(self) -> float | None:
+        """将 `0` 或 `None` 归一为 `None`（沿用主网联合裁剪），正数保留为独立残差裁剪上限"""
+        if self.value_residual_max_grad_norm is None or self.value_residual_max_grad_norm == 0.0:
+            return None
+        return float(self.value_residual_max_grad_norm)
+
+    def runner_kwargs(self) -> dict[str, Any]:
+        """导出直接解包传给 `run_chunked_rnad_update` 的关键字参数字典"""
+        return {
+            "smooth_terminal_only": bool(self.smooth_terminal_only),
+            "value_residual_max_grad_norm": self.effective_residual_grad_norm(),
+            "pub_priv_raw_blend": float(self.pub_priv_raw_blend),
+        }
+
+    def metadata_dict(self) -> dict[str, Any]:
+        """导出可写入训练断点与摘要 JSON 的配置字典"""
+        data = asdict(self)
+        data["effective_value_residual_max_grad_norm"] = self.effective_residual_grad_norm()
+        return data
 
 
 # ============================================================================
@@ -500,6 +552,8 @@ class RoleDeficitScheduler:
         self._exploiter_games = 0
         self._exploiter_cursor = 0
         self._expected_starts: dict[str, float] = {"self": 0.0, "history": 0.0, "exploiter": 0.0}
+        self._deck_index_key: tuple[int, int] | None = None
+        self._deck_index_map: dict[str, int] = {}
         self.starts: Counter[str] = Counter()
         self.completions: Counter[str] = Counter()
         self.valid_frames: Counter[str] = Counter()
@@ -662,11 +716,15 @@ class RoleDeficitScheduler:
             first_seat = rng.randrange(2)
             second_seat = 1 - first_seat
             forced_idx: int | None = None
-            if snap.forced_deck_id and deck_ids is not None:
-                try:
-                    forced_idx = list(deck_ids).index(snap.forced_deck_id)
-                except ValueError:
-                    forced_idx = None
+            forced_choices = snap.forced_deck_choices()
+            if forced_choices and deck_ids is not None:
+                cache_key = (id(deck_ids), len(deck_ids))
+                if self._deck_index_key != cache_key:
+                    self._deck_index_map = {dk: idx for idx, dk in enumerate(deck_ids)}
+                    self._deck_index_key = cache_key
+                valid_indices = [self._deck_index_map[dk] for dk in forced_choices if dk in self._deck_index_map]
+                if valid_indices:
+                    forced_idx = rng.choice(valid_indices)
             if forced_idx is not None:
                 main_deck = d0
                 g1_d0, g1_d1 = (main_deck, forced_idx) if first_seat == 0 else (forced_idx, main_deck)
@@ -856,7 +914,7 @@ class DoubleBufferedPublicPolicy:
             self._ready_events = [init_ev, init_ev]
 
     def _verify_privacy_isolation(self) -> None:
-        forbidden_prefixes = ("critic", "private", "all_pass", "consequence")
+        forbidden_prefixes = ("critic", "private", "all_pass", "consequence", "delta_raw")
         for slot in self._slots:
             if any(p.requires_grad for p in slot.parameters()):
                 raise AssertionError("DoubleBufferedPublicPolicy slot must not require gradients")
@@ -1029,6 +1087,7 @@ class HomogeneousDualStreamRunner:
         collect_fn: 采样回调函数 `(frozen_public_model, policy_version, sampling_stream) -> (RolloutBatch, stats)`。
         fault_channel: 可选独立故障唤醒通道。
         rejection_ledger: 可选过期/异常拒绝分层账本。
+        value_update_config: 可选的公开/特权价值更新超参透传配置，缺省使用默认 `Stage2ValueUpdateConfig()`。
     """
 
     def __init__(
@@ -1040,6 +1099,7 @@ class HomogeneousDualStreamRunner:
         collect_fn: Callable[[V4Model, int, torch.cuda.Stream | None], tuple[RolloutBatch, dict[str, Any]]],
         fault_channel: AsyncFaultChannel | None = None,
         rejection_ledger: RejectionLedger | None = None,
+        value_update_config: Stage2ValueUpdateConfig | None = None,
     ) -> None:
         if device.type == "cuda" and device.index is None:
             device = torch.device("cuda", torch.cuda.current_device())
@@ -1049,6 +1109,7 @@ class HomogeneousDualStreamRunner:
         self._collect_fn = collect_fn
         self.fault_channel = fault_channel or AsyncFaultChannel()
         self.rejection_ledger = rejection_ledger or RejectionLedger()
+        self.value_update_config = value_update_config or Stage2ValueUpdateConfig()
         self.sampling_stream: torch.cuda.Stream | None = (
             torch.cuda.Stream(device=device) if device.type == "cuda" else None
         )
@@ -1172,6 +1233,37 @@ class HomogeneousDualStreamRunner:
                 )
             raise exc
         return seg, lag
+
+    def runner_update_kwargs(self) -> dict[str, Any]:
+        """返回需透传给 `run_chunked_rnad_update` 的公开/特权价值更新参数字典"""
+        return self.value_update_config.runner_kwargs()
+
+    def run_update(
+        self,
+        model: V4Model,
+        reg_net: V4Model,
+        critic: PrivilegedCritic,
+        optimizer: torch.optim.Optimizer,
+        rollout: RolloutBatch,
+        **kwargs: Any,
+    ) -> dict[str, float]:
+        """将当前执行器持有的价值更新配置透传至 `run_chunked_rnad_update` 执行单步学习
+
+        Args:
+            model: 待更新的公开策略与价值网络。
+            reg_net: 冻结参考网络。
+            critic: 训练期特权评论家。
+            optimizer: 优化器。
+            rollout: 采样轨迹批次。
+            **kwargs: 其余透传给 `run_chunked_rnad_update` 的参数（显式传入时优先生效）。
+
+        Returns:
+            `run_chunked_rnad_update` 返回的标量训练指标字典。
+        """
+        from tcg_ai.common.training.learner.stage2_runner import run_chunked_rnad_update
+
+        merged = {**self.runner_update_kwargs(), **kwargs}
+        return run_chunked_rnad_update(model, reg_net, critic, optimizer, rollout, device=self.device, **merged)
 
     def complete_step(
         self,

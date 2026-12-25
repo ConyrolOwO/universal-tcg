@@ -807,3 +807,309 @@ pub fn encode_human_replays(
         stats,
     })
 }
+
+/// One live native-V2 decision state extracted from a `.kernel_replay.json` for counterfactual eval.
+pub struct HumanReplayFork {
+    pub session: RiftboundSession<'static, tcg_core::random::Xoshiro256PlusPlus>,
+    pub request: tcg_riftbound::duel::SessionRequest,
+    pub history: PublicHistory,
+    pub first: SeatId,
+    pub decks: Arc<[LoadedDeck; 2]>,
+    pub decision_idx: usize,
+    pub total_decisions: usize,
+    pub actor: u8,
+    pub human_winner: u8,
+    pub turn: u32,
+    pub is_priority_choice: bool,
+    pub human_path: Vec<Symbol>,
+}
+
+/// Replay one `.kernel_replay.json` and collect every non-forced post-mulligan state in native
+/// `PaymentVersion::Auto` space so both `a_H` and `a_theta` can be forked and rolled out identically.
+pub fn extract_human_replay_v2_forks(
+    pack: &'static LoadedPack,
+    auto_rules: &Arc<DuelRules<'static>>,
+    path: &Path,
+    seed: u64,
+    known_to_viewer: bool,
+    fold_equivalent_runes: bool,
+) -> Result<Vec<HumanReplayFork>, String> {
+    let raw_bytes = fs::read(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+    let replay: ReplayFile =
+        serde_json::from_slice(&raw_bytes).map_err(|e| format!("parse {}: {e}", path.display()))?;
+    if replay.decisions.len() < 2 {
+        return Err("replay has fewer than 2 decisions".into());
+    }
+    let decks_arr = Arc::new([
+        replay.opening.seats[0].to_loaded_deck(0, pack)?,
+        replay.opening.seats[1].to_loaded_deck(1, pack)?,
+    ]);
+    let (first_seat, words, _mulligans) = replay.opening.build_tape()?;
+    let policy = if replay.banlist_waived {
+        LegalityPolicy::AllowBanned
+    } else {
+        LegalityPolicy::Standard
+    };
+    let prepared = PreparedOpening::new_with_policy(
+        &pack.view,
+        [&decks_arr[0].spec, &decks_arr[1].spec],
+        policy,
+    )
+    .map_err(|e| format!("opening prepare: {e}"))?;
+    let mut opening = prepared
+        .start(
+            Some(first_seat),
+            TapeRng {
+                words: words.into(),
+                cursor: 0,
+            },
+        )
+        .map_err(|e| format!("opening start: {e}"))?;
+
+    let opp_for = |actor: SeatId| -> Decklist<'_> {
+        if known_to_viewer {
+            Decklist::KnownToViewer(&decks_arr[usize::from(1 - actor.index())])
+        } else {
+            Decklist::UnknownToViewer
+        }
+    };
+
+    for dec in &replay.decisions[..2] {
+        let OpeningProgress::Mulligan { actor, .. } = opening.advance() else {
+            return Err("expected mulligan progress".into());
+        };
+        let codec = encode_opening_with_inventory(&opening, pack, opp_for(actor), None)?;
+        let BridgeAction::Set(chosen) = decode_action(&dec.action)? else {
+            return Err("expected set action for mulligan".into());
+        };
+        let path_syms = codec
+            .encode(&chosen)
+            .ok_or("failed to encode mulligan action")?;
+        codec.submit(&mut opening, &path_syms)?;
+    }
+
+    let entry = opening
+        .into_beginning()
+        .ok_or("opening did not transition to beginning")?;
+    let game_rules = DuelRules::prepare_with_payment(
+        &pack.view,
+        pack.default_rules.zones(),
+        PaymentVersion::Legacy,
+    )
+    .map_err(|e| format!("prepare legacy rules: {e}"))?;
+    let duel = Duel::from_prepared(&pack.view, entry, game_rules)
+        .map_err(|e| format!("duel from_prepared: {e}"))?;
+    let mut session = RiftboundSession::new(duel);
+    session
+        .enable_explicit_deflect()
+        .map_err(|e| format!("enable_explicit_deflect: {e}"))?;
+    let mut progress = session.advance().map_err(|e| format!("initial advance: {e}"))?;
+    let mut history = PublicHistory::from_opening();
+    let mut pending_v2: Option<(SeatId, RiftboundSession<'static, TapeRng>, PublicHistory)> = None;
+
+    let total_decisions = replay.decisions.len();
+    let mut forks: Vec<HumanReplayFork> = Vec::new();
+
+    for (step_offset, dec) in replay.decisions[2..].iter().enumerate() {
+        let SessionProgress::Choice(req) = progress else {
+            return Err(format!(
+                "unexpected non-choice progress at main step {step_offset}"
+            ));
+        };
+        if req.actor.index() != dec.seat {
+            return Err(format!("seat mismatch at main step {step_offset}"));
+        }
+        let action = decode_action(&dec.action)?;
+        let raw_codec = encode_request(
+            &session,
+            req,
+            pack,
+            Some(first_seat),
+            opp_for(req.actor),
+            history.for_viewer(req.actor),
+        )
+        .map_err(|e| format!("step {step_offset} encode_request: {e}"))?;
+        let raw_path = raw_codec
+            .encode(&action)
+            .ok_or_else(|| format!("step {step_offset} raw_codec.encode failed"))?;
+
+        let is_priority_choice = matches!(
+            req.phase,
+            SessionPhase::Priority(PriorityPrompt::Choice { .. })
+        );
+        if !is_priority_choice {
+            pending_v2 = None;
+        }
+
+        if dec.bridge_action.is_some() {
+            pending_v2 = None;
+        } else {
+            let mut is_priority_basic_rune = false;
+            let mut is_deflect_rune = false;
+            if let BridgeAction::Option(idx) = action
+                && let Some(view) = session.observe(req.actor)
+                && let Some(cs) = view.candidates()
+                && let Some(c) = cs.get(usize::from(idx))
+            {
+                if is_priority_choice && matches!(c.kind, 0x100 | 0x101) {
+                    is_priority_basic_rune = true;
+                } else if matches!(
+                    req.phase,
+                    SessionPhase::Priority(
+                        PriorityPrompt::TriggerTarget(_) | PriorityPrompt::TriggerZone(_)
+                    )
+                ) && matches!(c.kind, 0x2d8 | 0x2d9)
+                {
+                    is_deflect_rune = true;
+                }
+            }
+
+            if is_priority_basic_rune {
+                if pending_v2
+                    .as_ref()
+                    .is_none_or(|(saved_actor, _, _)| *saved_actor != req.actor)
+                {
+                    pending_v2 = Some((req.actor, session.clone(), history.clone()));
+                }
+            } else if !is_deflect_rune {
+                let fork_seed = seed ^ ((step_offset as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+                if is_priority_choice
+                    && let BridgeAction::Option(leg_idx) = action
+                {
+                    let rewound = pending_v2
+                        .take()
+                        .filter(|(saved_actor, _, _)| *saved_actor == req.actor);
+                    let (base_session, base_hist) = match rewound {
+                        Some((_, s, h)) => (s, h),
+                        None => (session.clone(), history.clone()),
+                    };
+                    let chosen_id = session
+                        .observe(req.actor)
+                        .and_then(|v| {
+                            v.candidates()
+                                .and_then(|cs| cs.get(usize::from(leg_idx)))
+                                .copied()
+                        })
+                        .map(|c| candidate_identity(&session, req.actor, &c));
+                    if let (Some(cid), Some((v2_session, v2_req))) = (
+                        chosen_id,
+                        base_session
+                            .reproject_priority_with_rules(Arc::clone(auto_rules))
+                            .map_err(|e| format!("step {step_offset} reproject_v2: {e}"))?,
+                    ) && let Some(v2_idx) =
+                        find_matching_candidate(&v2_session, v2_req.actor, cid)
+                    {
+                        let v2_raw = encode_request(
+                            &v2_session,
+                            v2_req,
+                            pack,
+                            Some(first_seat),
+                            opp_for(v2_req.actor),
+                            base_hist.for_viewer(v2_req.actor),
+                        )
+                        .map_err(|e| format!("step {step_offset} v2 encode_request: {e}"))?;
+                        let pol_codec = v2_raw
+                            .for_policy(pack, fold_equivalent_runes, true)
+                            .map_err(|e| format!("step {step_offset} v2 for_policy: {e}"))?;
+                        if let Some(pol_path) = pol_codec.encode(&BridgeAction::Option(v2_idx)) {
+                            let forced = (0..pol_path.len())
+                                .all(|t| pol_codec.mask(&pol_path[..t]).len() <= 1);
+                            if !forced {
+                                let turn = v2_session.duel().turn().turn();
+                                let rng = tcg_core::random::Xoshiro256PlusPlus::from_seed(fork_seed);
+                                forks.push(HumanReplayFork {
+                                    session: v2_session.with_rng(rng),
+                                    request: v2_req,
+                                    history: base_hist,
+                                    first: first_seat,
+                                    decks: Arc::clone(&decks_arr),
+                                    decision_idx: step_offset + 2,
+                                    total_decisions,
+                                    actor: v2_req.actor.index(),
+                                    human_winner: replay.winner_seat,
+                                    turn,
+                                    is_priority_choice: true,
+                                    human_path: pol_path,
+                                });
+                            }
+                        }
+                    }
+                } else {
+                    let pol_codec = raw_codec
+                        .for_policy(pack, fold_equivalent_runes, true)
+                        .map_err(|e| format!("step {step_offset} for_policy: {e}"))?;
+                    let pol_path = pol_codec.encode(&action).or_else(|| {
+                        if !fold_equivalent_runes {
+                            return None;
+                        }
+                        let BridgeAction::Option(idx) = action else {
+                            return None;
+                        };
+                        let view = session.observe(req.actor)?;
+                        let cs = view.candidates()?;
+                        let chosen_cand = cs.get(usize::from(idx))?;
+                        if !is_rune_action(chosen_cand) {
+                            return None;
+                        }
+                        let groups = rune_representatives(&session, pack, &view, req.actor, cs);
+                        let g = chosen_cand.subject.and_then(|h| groups.get(&h)).copied()?;
+                        for (j, cand) in cs.iter().enumerate() {
+                            if is_rune_action(cand)
+                                && cand.subject.and_then(|h| groups.get(&h)).copied() == Some(g)
+                                && (cand.kind, cand.target, cand.aux, cand.flags, cand.cost_ref)
+                                    == (
+                                        chosen_cand.kind,
+                                        chosen_cand.target,
+                                        chosen_cand.aux,
+                                        chosen_cand.flags,
+                                        chosen_cand.cost_ref,
+                                    )
+                                && let Ok(j16) = u16::try_from(j)
+                                && let Some(p) = pol_codec.encode(&BridgeAction::Option(j16))
+                            {
+                                return Some(p);
+                            }
+                        }
+                        None
+                    });
+                    if let Some(pol_path) = pol_path {
+                        let forced = (0..pol_path.len())
+                            .all(|t| pol_codec.mask(&pol_path[..t]).len() <= 1);
+                        if !forced {
+                            let turn = session.duel().turn().turn();
+                            let rng = tcg_core::random::Xoshiro256PlusPlus::from_seed(fork_seed);
+                            let v2_sess = session.clone_with_rules(Arc::clone(auto_rules)).with_rng(rng);
+                            forks.push(HumanReplayFork {
+                                session: v2_sess,
+                                request: req,
+                                history: history.clone(),
+                                first: first_seat,
+                                decks: Arc::clone(&decks_arr),
+                                decision_idx: step_offset + 2,
+                                total_decisions,
+                                actor: req.actor.index(),
+                                human_winner: replay.winner_seat,
+                                turn,
+                                is_priority_choice: false,
+                                human_path: pol_path,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+
+        progress = history
+            .step(
+                &mut session,
+                req,
+                pack,
+                Some(first_seat),
+                opp_for(req.actor),
+                &raw_path,
+            )
+            .map_err(|e| format!("step {step_offset} history.step: {e}"))?;
+    }
+
+    Ok(forks)
+}

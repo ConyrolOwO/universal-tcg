@@ -845,8 +845,11 @@ def run_chunked_rnad_update(
     logit_l2_weight: float = 1e-4,
     pub_vtrace_weight: float = 0.5,
     pub_value_smoothing: float = 0.03,
+    smooth_terminal_only: bool = True,
+    pub_priv_raw_blend: float = 0.0,
     critic_warmup: bool = False,
     grad_clip: float = 1.0,
+    value_residual_max_grad_norm: float | None = None,
     timing: Stage2Timing | None = None,
     keep_k_chunks: int = 0,
     zero_grad: bool = True,
@@ -885,8 +888,16 @@ def run_chunked_rnad_update(
         logit_l2_weight: 合法动作 logit 均方惩罚系数。
         pub_vtrace_weight: 同流公开胜率监督权重，为零时跳过此项。
         pub_value_smoothing: 将公开胜率标签向 0.5 平滑的比例。
+        smooth_terminal_only: 是否仅对真实终局有效帧施加标签平滑（默认开启），避免多段 TD
+            自举反复向 0.5 复合收缩；设为 `False` 时恢复旧版对全部帧后置平滑以供 A/B 消融。
+        pub_priv_raw_blend: 将无偏原奖特权价值混合入公开价值目标的比例 `α ∈ [0, 1]`（默认
+            `0.0` 保持纯公开 V-trace）；大于零时要求 `critic` 启用 `enable_raw_head=True`，
+            并以 `(1 - α) * y_vtrace + α * (v_priv_raw.detach() + 1) / 2` 降低公开目标方差。
         critic_warmup: 是否仅更新特权评论家。
         grad_clip: 优化器更新前的梯度范数上限。
+        value_residual_max_grad_norm: 可选的公开价值宽残差旁路（`value_head.residual`）独立
+            梯度范数上限；传入正有限数且模型含残差旁路时，将其从联合 `clip_grad_norm_` 中剥离
+            单独裁剪，避免策略或评论家大梯度尖峰压扁残差旁路更新。
         timing: 可选的本步分段墙钟记录器。
         keep_k_chunks: 前向保留计算图的块数，负值表示保留全部块。
         zero_grad: 是否在本批开始时清空累计梯度。
@@ -899,6 +910,8 @@ def run_chunked_rnad_update(
     Returns:
         已脱离计算图与 GPU 的标量训练指标字典。解析模式含 kl_analytic、kl_rev、kl_fwd。
         启用 report_critic_r2 时另含 critic_r2，常量目标或有效帧不足两帧时按零报告。
+        当 `critic` 启用无偏原奖头时另含 `loss_v_priv_raw`；启用独立价值残差裁剪时另含
+        `value_residual_pre_clip_grad_norm`。
 
     Raises:
         ValueError: 轨迹、分块、公开监督参数或数值护栏无效，或参考网与重排配置不匹配。
@@ -915,6 +928,15 @@ def run_chunked_rnad_update(
         raise ValueError("invalid pub_vtrace_weight")
     if not 0.0 <= pub_value_smoothing <= 1.0:
         raise ValueError("pub_value_smoothing must be in [0, 1]")
+    if not math.isfinite(pub_priv_raw_blend) or not 0.0 <= pub_priv_raw_blend <= 1.0:
+        raise ValueError("pub_priv_raw_blend must be in [0, 1]")
+    if value_residual_max_grad_norm is not None and (
+        not math.isfinite(value_residual_max_grad_norm) or value_residual_max_grad_norm <= 0.0
+    ):
+        raise ValueError("value_residual_max_grad_norm must be positive and finite")
+    has_raw_head = getattr(critic, "delta_raw", None) is not None
+    if pub_priv_raw_blend > 0.0 and not has_raw_head:
+        raise ValueError("pub_priv_raw_blend > 0 requires critic with enable_raw_head=True")
     if (
         not math.isfinite(log_ratio_clip)
         or log_ratio_clip < 0.0
@@ -983,10 +1005,11 @@ def run_chunked_rnad_update(
     else:
         eff_keep_k = min(keep_k_chunks, num_chunks)
 
-    saved_chunks: dict[int, tuple[Any, Tensor, Any, Tensor]] = {}
+    saved_chunks: dict[int, tuple[Any, Tensor, Any, Tensor, Tensor | None]] = {}
     reg_net.eval()
     curr_logp = torch.zeros((t_len, batch), dtype=torch.float32, device=device)
     curr_v_priv = torch.zeros((t_len, batch), dtype=torch.float32, device=device)
+    curr_v_priv_raw = torch.zeros((t_len, batch), dtype=torch.float32, device=device) if has_raw_head else None
     curr_v_pub = torch.zeros((t_len, batch), dtype=torch.float32, device=device) if use_onpolicy_pub else None
     reg_logp = torch.zeros((t_len, batch), dtype=torch.float32, device=device)
 
@@ -1015,14 +1038,23 @@ def run_chunked_rnad_update(
                     replay = replays[chunk_idx]
                     logits, scores = _score_chunk(model, world, a_batch, replay, timing, detach_z)
                     p_tok, p_mask = _private_tokens(model, p_ids, p_valid, p_roles, world)
-                    v_priv = critic(world, p_tok, p_mask).float()
-                    saved_chunks[chunk_idx] = (world, logits, scores, v_priv)
+                    if has_raw_head:
+                        v_priv, v_priv_raw = critic.forward_with_raw(world, p_tok, p_mask)
+                        v_priv = v_priv.float()
+                        v_priv_raw = v_priv_raw.float()
+                    else:
+                        v_priv = critic(world, p_tok, p_mask).float()
+                        v_priv_raw = None
+                    saved_chunks[chunk_idx] = (world, logits, scores, v_priv, v_priv_raw)
                 if use_bf16:
                     torch.clear_autocast_cache()
                 curr_logp[t0:t1] = _selected_logp(scores, replay).detach().float().view(span, batch)
                 if curr_v_pub is not None:
                     curr_v_pub[t0:t1] = (2.0 * world.v_pub_logit.detach().float().sigmoid() - 1.0).view(span, batch)
                 curr_v_priv[t0:t1] = v_priv.detach().view(span, batch)
+                if curr_v_priv_raw is not None:
+                    assert v_priv_raw is not None
+                    curr_v_priv_raw[t0:t1] = v_priv_raw.detach().view(span, batch)
 
         model.eval()
         critic.eval()
@@ -1038,9 +1070,16 @@ def run_chunked_rnad_update(
                     curr_v_pub[t0:t1] = (2.0 * world.v_pub_logit.float().sigmoid() - 1.0).view(span, batch)
 
                 p_tok, p_mask = _private_tokens(model, p_ids, p_valid, p_roles, world)
-                curr_v_priv[t0:t1] = critic(world, p_tok, p_mask).float().view(span, batch)
+                if has_raw_head:
+                    v_priv, v_priv_raw = critic.forward_with_raw(world, p_tok, p_mask)
+                    curr_v_priv[t0:t1] = v_priv.float().view(span, batch)
+                    assert curr_v_priv_raw is not None
+                    curr_v_priv_raw[t0:t1] = v_priv_raw.float().view(span, batch)
+                else:
+                    curr_v_priv[t0:t1] = critic(world, p_tok, p_mask).float().view(span, batch)
 
             bootstrap = torch.zeros(batch, dtype=torch.float32, device=device)
+            boot_v_priv_raw = torch.zeros(batch, dtype=torch.float32, device=device) if has_raw_head else None
             boot_v_pub = torch.zeros(batch, dtype=torch.float32, device=device) if use_onpolicy_pub else None
             boot_indices = [b for b in range(batch) if rollout.next_valid[b] and rollout.next_records[b] is not None]
             if boot_indices:
@@ -1055,8 +1094,14 @@ def run_chunked_rnad_update(
                 b_enc = model.encode(boot_world)
                 bp_ids, bp_valid, bp_roles = pack_privileged_batch(boot_privs, device=device)  # type: ignore[arg-type]
                 bp_tok, bp_mask = _private_tokens(model, bp_ids, bp_valid, bp_roles, b_enc)
-                b_vals = critic(b_enc, bp_tok, bp_mask).float()
                 boot_idx_t = torch.as_tensor(boot_indices, dtype=torch.long, device=device)
+                if has_raw_head:
+                    b_vals, b_vals_raw = critic.forward_with_raw(b_enc, bp_tok, bp_mask)
+                    b_vals = b_vals.float()
+                    assert boot_v_priv_raw is not None
+                    boot_v_priv_raw[boot_idx_t] = b_vals_raw.float()
+                else:
+                    b_vals = critic(b_enc, bp_tok, bp_mask).float()
                 bootstrap[boot_idx_t] = b_vals
                 if boot_v_pub is not None:
                     boot_v_pub[boot_idx_t] = 2.0 * b_enc.v_pub_logit.float().sigmoid() - 1.0
@@ -1122,14 +1167,39 @@ def run_chunked_rnad_update(
                 c_bar=c_bar,
                 value_clip=vtrace_value_clip if vtrace_value_clip > 0.0 else None,
             )
+            vs_raw: Tensor | None = None
+            if has_raw_head:
+                assert curr_v_priv_raw is not None and boot_v_priv_raw is not None
+                # 无偏原奖特权头只拟合未施加 R-NaD 惩罚的纯终局胜负奖励，供公开价值目标降方差复用。
+                vs_raw, _ = decision_vtrace_batch(
+                    target_logp,
+                    behavior_t,
+                    rewards_t,
+                    curr_v_priv_raw,
+                    done_t | ~valid_mask_t,
+                    actors_t,
+                    bootstrap=boot_v_priv_raw,
+                    bootstrap_actors=boot_actors_t,
+                    gamma=gamma,
+                    rho_bar=rho_bar,
+                    c_bar=c_bar,
+                    value_clip=vtrace_value_clip if vtrace_value_clip > 0.0 else None,
+                )
             pub_vtrace_targets: Tensor | None = None
             if use_onpolicy_pub:
                 assert curr_v_pub is not None and boot_v_pub is not None
                 # 同流公开 V-trace 使用未施加 R-NaD 策略惩罚的纯胜负终局奖励，直接监督真实胜率。
+                # 开启 smooth_terminal_only 时仅平滑真实终局有效帧的终局奖励，跨多段 TD 自举的
+                # 非终局目标不再反复施加 (1 - smoothing) 收缩，使多跳不动点严格保持在 1 - smoothing / 2。
+                pub_rewards = (
+                    torch.where(done_t & valid_mask_t, rewards_t * (1.0 - pub_value_smoothing), rewards_t)
+                    if (pub_value_smoothing and smooth_terminal_only)
+                    else rewards_t
+                )
                 pub_vs, _ = decision_vtrace_batch(
                     target_logp,
                     behavior_t,
-                    rewards_t,
+                    pub_rewards,
                     curr_v_pub,
                     done_t | ~valid_mask_t,
                     actors_t,
@@ -1140,8 +1210,14 @@ def run_chunked_rnad_update(
                     c_bar=c_bar,
                 )
                 pub_vtrace_targets = (pub_vs.clamp(-1.0, 1.0) + 1.0) * 0.5
-                if pub_value_smoothing:
+                if pub_value_smoothing and not smooth_terminal_only:
                     pub_vtrace_targets = pub_vtrace_targets * (1.0 - pub_value_smoothing) + 0.5 * pub_value_smoothing
+                if pub_priv_raw_blend > 0.0:
+                    assert curr_v_priv_raw is not None
+                    priv_raw_prob = (curr_v_priv_raw.detach().clamp(-1.0, 1.0) + 1.0) * 0.5
+                    pub_vtrace_targets = (
+                        1.0 - pub_priv_raw_blend
+                    ) * pub_vtrace_targets + pub_priv_raw_blend * priv_raw_prob
 
             # 诊断统计：KL(pi || pi_reg)、未截断 ESS、Learner 侧当前全帧/链窗口/稀有响应/分角色 ESS。
             chain_win_mask = np.array(
@@ -1275,16 +1351,28 @@ def run_chunked_rnad_update(
                 cache_enabled=True,
             ):
                 if idx in saved_chunks:
-                    world, logits, scores, v_priv = saved_chunks.pop(idx)
+                    world, logits, scores, v_priv, v_priv_raw = saved_chunks.pop(idx)
                 else:
                     world = model.encode(w_batch)
                     logits, scores = _score_chunk(model, world, a_batch, replay, timing, detach_z)
                     # 特权 Critic 始终独立更新（H.detach() + project_cards.detach() 保证公开网零梯度）。
                     p_tok, p_mask = _private_tokens(model, p_ids, p_valid, p_roles, world)
-                    v_priv = critic(world, p_tok, p_mask).float()
+                    if has_raw_head:
+                        v_priv, v_priv_raw = critic.forward_with_raw(world, p_tok, p_mask)
+                        v_priv = v_priv.float()
+                        v_priv_raw = v_priv_raw.float()
+                    else:
+                        v_priv = critic(world, p_tok, p_mask).float()
+                        v_priv_raw = None
 
                 priv_terms = F.smooth_l1_loss(v_priv, vs_flat, reduction="none") * val_flat.float()
                 loss_priv_chunk = priv_terms.sum() / total_valid
+                loss_priv_raw_chunk = zero
+                if has_raw_head:
+                    assert v_priv_raw is not None and vs_raw is not None
+                    vs_raw_flat = vs_raw[t0:t1].reshape(-1)
+                    priv_raw_terms = F.smooth_l1_loss(v_priv_raw, vs_raw_flat, reduction="none") * val_flat.float()
+                    loss_priv_raw_chunk = priv_raw_terms.sum() / total_valid
 
                 legal = a_batch.legal
                 path_mask = act_flat if replay is None else act_flat[a_batch.frames]
@@ -1298,7 +1386,7 @@ def run_chunked_rnad_update(
                     entropy_count = steps_mask.sum()
                 logits_f = logits.float()
                 loss_pol_chunk = loss_z_chunk = loss_l2_chunk = loss_pub_vt_chunk = zero
-                chunk_loss = loss_priv_chunk
+                chunk_loss = loss_priv_chunk + loss_priv_raw_chunk if has_raw_head else loss_priv_chunk
 
                 active_chunk = active_mask[t0:t1].any()
                 if analytic and active_chunk:
@@ -1367,6 +1455,7 @@ def run_chunked_rnad_update(
                         (
                             loss_pol_chunk.detach(),
                             loss_priv_chunk.detach(),
+                            loss_priv_raw_chunk.detach(),
                             loss_pub_vt_chunk.detach(),
                             loss_z_chunk.detach(),
                             loss_l2_chunk.detach(),
@@ -1379,7 +1468,7 @@ def run_chunked_rnad_update(
             if use_bf16:
                 torch.clear_autocast_cache()
             (chunk_loss * loss_scale if loss_scale != 1.0 else chunk_loss).backward()
-            del world, logits, scores, v_priv, chunk_loss
+            del world, logits, scores, v_priv, v_priv_raw, chunk_loss
     finally:
         saved_chunks.clear()
 
@@ -1387,14 +1476,33 @@ def run_chunked_rnad_update(
         timing.stop("learner_phase2_fwd_bwd")
         timing.start()
     grad_norm = 0.0
+    value_residual = getattr(model.encoder.value_head, "residual", None)
+    decouple_value_residual = value_residual_max_grad_norm is not None and value_residual is not None
+    res_grad_norm = 0.0
     if step_optimizer:
         sync_distributed_grads(params)
-        grad_norm = float(torch.nn.utils.clip_grad_norm_(params, grad_clip, error_if_nonfinite=True))
+        if decouple_value_residual:
+            assert value_residual is not None and value_residual_max_grad_norm is not None
+            res_params = [p for p in value_residual.parameters() if p.requires_grad]
+            res_ids = {id(p) for p in res_params}
+            main_params = [p for p in params if id(p) not in res_ids]
+            grad_norm = (
+                float(torch.nn.utils.clip_grad_norm_(main_params, grad_clip, error_if_nonfinite=True))
+                if any(p.grad is not None for p in main_params)
+                else 0.0
+            )
+            res_grad_norm = (
+                float(torch.nn.utils.clip_grad_norm_(res_params, value_residual_max_grad_norm, error_if_nonfinite=True))
+                if any(p.grad is not None for p in res_params)
+                else 0.0
+            )
+        else:
+            grad_norm = float(torch.nn.utils.clip_grad_norm_(params, grad_clip, error_if_nonfinite=True))
         optimizer.step()
     if timing is not None:
         timing.stop("grad_sync_optim")
 
-    acc_policy, acc_priv, acc_pub_vt, acc_z, acc_logit_l2, acc_entropy, total_steps_valid = (
+    acc_policy, acc_priv, acc_priv_raw, acc_pub_vt, acc_z, acc_logit_l2, acc_entropy, total_steps_valid = (
         torch.stack(chunk_metrics).double().sum(0).tolist()
     )
     mean_entropy = acc_entropy / max(total_steps_valid, 1.0)
@@ -1402,6 +1510,7 @@ def run_chunked_rnad_update(
     total_loss = (
         acc_policy
         + acc_priv
+        + (acc_priv_raw if has_raw_head else 0.0)
         + pub_vtrace_weight * acc_pub_vt
         + z_weight * acc_z
         + logit_l2_weight * acc_logit_l2
@@ -1410,6 +1519,10 @@ def run_chunked_rnad_update(
     if reranking:
         total_loss += 1e-4 * float(delta_l2)
     extra_metrics = {}
+    if has_raw_head:
+        extra_metrics["loss_v_priv_raw"] = acc_priv_raw
+    if decouple_value_residual:
+        extra_metrics["value_residual_pre_clip_grad_norm"] = res_grad_norm
     if analytic:
         rev, fwd = kl_totals.tolist()
         extra_metrics.update(kl_rev=rev, kl_fwd=fwd, kl_analytic=0.5 * (rev + fwd))

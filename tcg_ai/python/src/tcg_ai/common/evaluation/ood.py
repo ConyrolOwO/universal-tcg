@@ -13,7 +13,7 @@ import numpy as np
 import torch
 
 import tcg_ai.common.evaluation.eval_common as common
-from tcg_ai.common.checkpoint.weights import read_v4_config_from_safetensors
+from tcg_ai.common.checkpoint.weights import read_v4_config_from_safetensors, validate_action_rules_match
 
 _ARMS = ("candidate", "baseline")
 _OOD = common.DECKS.with_name("tournament-ood")
@@ -40,7 +40,17 @@ def _decks(folder: Path, expected: int) -> list[dict]:
     return decks
 
 
-def _pool(ext, pack, decks, envs, deck_summary, *, enable_transition=False, synergy_kwargs=None):
+def _pool(
+    ext,
+    pack,
+    decks,
+    envs,
+    deck_summary,
+    *,
+    known_to_viewer: bool = True,
+    enable_transition=False,
+    synergy_kwargs=None,
+):
     # 原生桥只读目录第一层。临时文件前缀固定索引，不改写赛事源文件。
     with tempfile.TemporaryDirectory(prefix="v7-ood-") as folder:
         for index, deck in enumerate(decks):
@@ -49,7 +59,7 @@ def _pool(ext, pack, decks, envs, deck_summary, *, enable_transition=False, syne
             str(pack),
             folder,
             envs,
-            known_to_viewer=True,
+            known_to_viewer=known_to_viewer,
             use_deck_summary=deck_summary,
             **({"enable_transition": True} if enable_transition else {}),
             **(synergy_kwargs or {}),
@@ -246,6 +256,11 @@ def main(argv: list[str] | None = None) -> None:
     cli.add_argument("--opponent-weights", type=Path, help="对手控制器，缺省 armB_15gpuh")
     cli.add_argument("--clusters-per-deck", type=int, default=12)
     cli.add_argument("--max-decks", type=int, default=94)
+    cli.add_argument(
+        "--closed-decklist",
+        action="store_true",
+        help="开启闭表模式（known_to_viewer=False），在未曝光对手牌表条件下评测 OOD 泛化",
+    )
     args = cli.parse_args(argv)
     ood = _decks(_OOD, 94)
     rivals = _decks(common.DECKS, 36)
@@ -256,8 +271,12 @@ def main(argv: list[str] | None = None) -> None:
     args.num_envs = min(args.num_envs, len(games))
     device, files, ext, record = common._setup(args, ood=True)
     roles = (*_ARMS, "rival")
+    for role in roles:
+        validate_action_rules_match(files[role], common.RULES)
     configs = {k: read_v4_config_from_safetensors(files[k]) for k in roles}
     record.update(common.arena._decode_report("step_greedy", **configs))
+    record["decklist_visibility"] = "closed" if args.closed_decklist else "open"
+    record["primary_decode_metric"] = record.get("decode_mode", "step_greedy")
     synergy_kwargs = common._synergy_pool_kwargs(files["ood_pack"], configs, args, record)
     pool = _pool(
         ext,
@@ -265,6 +284,7 @@ def main(argv: list[str] | None = None) -> None:
         ood + rivals,
         args.num_envs,
         any(c.use_deck_summary for c in configs.values()),
+        known_to_viewer=not bool(args.closed_decklist),
         enable_transition=any(c.transition_dim for c in configs.values()),
         synergy_kwargs=synergy_kwargs,
     )

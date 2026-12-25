@@ -1,0 +1,38 @@
+# V8 价值修复主训配方（对接 4090-2 双卡复训或 --resume 接续 Human-BC-V1，关闭非终局 TD 平滑收缩）
+# 一键开启错题残局课表示例命令：
+#   torchrun --nproc_per_node=2 -m tcg_ai.common.cli.train --recipe v8_value_fixed_rl \
+#     --resume /path/to/latest.pt \
+#     --endgame-bank-jsonl /path/to/mined_blunders.jsonl \
+#     --endgame-mix-prob 0.15 --endgame-warmup-updates 500 \
+#     --endgame-holdout-series /path/to/holdout_series.txt
+version: 1
+game_id: riftbound
+kind: main
+initial_model: M1_star_pureB
+anchors: [M1_star_pureB, M1_15h, mainlineA_u10427, armB_15gpuh]
+options:
+  tier: auto
+  payment_version: 2
+  fold_equivalent_runes: true
+  suppress_basic_runes: true
+  enable_transition: true
+  threaded_prefetch: true
+  pub_vtrace_weight: 0.5
+  pub_value_smoothing: 0.03
+  smooth_terminal_only: true
+  value_head_residual_dim: 128
+  value_residual_max_grad_norm: 1.0
+  enable_raw_head: true
+  pub_priv_raw_blend: 0.25
+  self_play_prob: 0.45
+  history_prob: 0.20
+  exploiter_prob: 0.35
+  exploiter_eviction: strength
+  exploiter_hole_patch_prob: 0.10
+  async_dual_stream: true
+  async_max_lag: 1
+  num_envs: 256
+  unroll_steps: 16
+  learner_chunk_steps: 4
+  keep_k_chunks: 2
+  bf16: true

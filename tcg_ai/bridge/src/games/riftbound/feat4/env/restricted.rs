@@ -144,6 +144,7 @@ impl EnvPool {
                 first: source.first,
                 fixed_first: source.fixed_first,
                 decks,
+                custom_decks: None,
                 opening_seed: source.opening_seed,
                 seed: world_seed,
                 personas: [0, 0],

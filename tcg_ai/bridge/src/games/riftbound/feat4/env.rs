@@ -170,6 +170,7 @@ struct Slot {
     first: SeatId,
     fixed_first: Option<SeatId>,
     decks: [usize; 2],
+    custom_decks: Option<Arc<[LoadedDeck; 2]>>,
     opening_seed: u64,
     seed: u64,
     personas: [usize; 2],
@@ -482,13 +483,17 @@ impl EnvPool {
     #[inline]
     fn own_main_counts_for<'a>(
         catalog: &'a [LoadedDeck],
-        slot: &Slot,
+        slot: &'a Slot,
         viewer: u8,
     ) -> Option<&'a BTreeMap<tcg_core::CardDefId, u16>> {
-        slot.decks
-            .get(usize::from(viewer))
-            .and_then(|&idx| catalog.get(idx))
-            .map(|d| &d.main_counts)
+        if let Some(custom) = &slot.custom_decks {
+            custom.get(usize::from(viewer)).map(|d| &d.main_counts)
+        } else {
+            slot.decks
+                .get(usize::from(viewer))
+                .and_then(|&idx| catalog.get(idx))
+                .map(|d| &d.main_counts)
+        }
     }
     /// Collapse strictly equivalent public basic rune actions to canonical representatives.
     pub fn with_fold_equivalent_runes(mut self, enabled: bool) -> Self {
@@ -712,9 +717,9 @@ impl EnvPool {
                     super::world::opening::encode_opening_with_inventory(
                         o,
                         pack,
-                        Self::opponent_for(catalog, visibility, &slot.decks, actor),
+                        Self::opponent_for_slot(catalog, visibility, slot, actor),
                         slot.use_deck_summary
-                            .then(|| &catalog[slot.decks[usize::from(actor.index())]]),
+                            .then(|| Self::slot_deck(catalog, slot, usize::from(actor.index()))),
                     )?,
                 ))
             }
@@ -724,7 +729,7 @@ impl EnvPool {
                     *r,
                     pack,
                     Some(slot.first),
-                    Self::opponent_for(catalog, visibility, &slot.decks, r.actor),
+                    Self::opponent_for_slot(catalog, visibility, slot, r.actor),
                     slot.history.for_viewer(r.actor),
                 )?;
                 Ok(Decision::Main(codec.for_policy(
@@ -1466,6 +1471,7 @@ impl EnvPool {
             first: opening.first(),
             fixed_first: first,
             decks: [a, b],
+            custom_decks: None,
             opening_seed: seed,
             seed,
             personas,
@@ -1906,7 +1912,7 @@ impl EnvPool {
             return Err("search requires an active post-mulligan request".into());
         };
         let decks = (self.visibility == OppDecklistVisibility::KnownToViewer)
-            .then(|| slot.decks.map(|i| &self.catalog[i]));
+            .then(|| [0, 1].map(|seat| Self::slot_deck(&self.catalog, slot, seat)));
         Ok(SearchRoot {
             fold_equivalent_runes: self.fold_equivalent_runes,
             suppress_basic_runes: slot.suppress_basic_runes,
@@ -1915,7 +1921,7 @@ impl EnvPool {
             history: &slot.history,
             first: Some(slot.first),
             pack: self.pack,
-            own: &self.catalog[slot.decks[usize::from(request.actor.index())]],
+            own: Self::slot_deck(&self.catalog, slot, usize::from(request.actor.index())),
             decks,
             world_synergy: self.synergy.clone(),
         })
@@ -1931,7 +1937,10 @@ impl EnvPool {
         }
         let slot = self.slot(id)?;
         let root = self.root(id)?;
-        let seat_decks = [&self.catalog[slot.decks[0]], &self.catalog[slot.decks[1]]];
+        let seat_decks = [
+            Self::slot_deck(&self.catalog, slot, 0),
+            Self::slot_deck(&self.catalog, slot, 1),
+        ];
         Ok((root, seat_decks))
     }
     pub fn decision(&self, id: usize) -> Result<Decision<'_>, String> {
@@ -1943,6 +1952,47 @@ impl EnvPool {
             self.slot(id)?,
         )
     }
+    fn slot_deck<'a>(catalog: &'a [LoadedDeck], slot: &'a Slot, seat: usize) -> &'a LoadedDeck {
+        if let Some(custom) = &slot.custom_decks {
+            &custom[seat]
+        } else {
+            &catalog[slot.decks[seat]]
+        }
+    }
+    fn opponent_for_decks<'a>(
+        catalog: &'a [LoadedDeck],
+        visibility: OppDecklistVisibility,
+        decks: &[usize; 2],
+        custom_decks: Option<&'a [LoadedDeck; 2]>,
+        actor: SeatId,
+    ) -> Decklist<'a> {
+        match visibility {
+            OppDecklistVisibility::UnknownToViewer => Decklist::UnknownToViewer,
+            OppDecklistVisibility::KnownToViewer => {
+                let seat = 1 - usize::from(actor.index());
+                if let Some(custom) = custom_decks {
+                    Decklist::KnownToViewer(&custom[seat])
+                } else {
+                    Decklist::KnownToViewer(&catalog[decks[seat]])
+                }
+            }
+        }
+    }
+    fn opponent_for_slot<'a>(
+        catalog: &'a [LoadedDeck],
+        visibility: OppDecklistVisibility,
+        slot: &'a Slot,
+        actor: SeatId,
+    ) -> Decklist<'a> {
+        Self::opponent_for_decks(
+            catalog,
+            visibility,
+            &slot.decks,
+            slot.custom_decks.as_deref(),
+            actor,
+        )
+    }
+    #[allow(dead_code)]
     fn opponent_for<'a>(
         catalog: &'a [LoadedDeck],
         visibility: OppDecklistVisibility,
@@ -1955,6 +2005,68 @@ impl EnvPool {
                 Decklist::KnownToViewer(&catalog[decks[1 - usize::from(actor.index())]])
             }
         }
+    }
+
+    /// Load all non-forced post-mulligan native-V2 decision states of a human `.kernel_replay.json`
+    /// into pool slots `0..count` (taking the last `max_slots` decisions if the game exceeds capacity).
+    pub fn load_human_replay_game(
+        &mut self,
+        replay_path: &Path,
+        seed: u64,
+        max_slots: Option<usize>,
+    ) -> Result<Vec<(usize, usize, usize, u8, u8, u32, bool, WirePath)>, String> {
+        let auto_rules = if self.rules.payment_version() == PaymentVersion::Auto {
+            Arc::clone(&self.rules)
+        } else {
+            DuelRules::prepare_with_payment(
+                &self.pack.view,
+                self.pack.default_rules.zones(),
+                PaymentVersion::Auto,
+            )
+            .map_err(|e| format!("prepare auto rules: {e}"))?
+        };
+        let mut forks = super::human_replay::extract_human_replay_v2_forks(
+            self.pack,
+            &auto_rules,
+            replay_path,
+            seed,
+            self.visibility == OppDecklistVisibility::KnownToViewer,
+            self.fold_equivalent_runes,
+        )?;
+        let cap = max_slots.unwrap_or(self.slots.len()).min(self.slots.len());
+        if forks.len() > cap {
+            let skip = forks.len() - cap;
+            forks.drain(0..skip);
+        }
+        let mut meta = Vec::with_capacity(forks.len());
+        for (slot_idx, fork) in forks.into_iter().enumerate() {
+            let wire_path = to_wire(&fork.human_path);
+            meta.push((
+                slot_idx,
+                fork.decision_idx,
+                fork.total_decisions,
+                fork.actor,
+                fork.human_winner,
+                fork.turn,
+                fork.is_priority_choice,
+                wire_path,
+            ));
+            self.slots[slot_idx] = Some(Slot {
+                use_deck_summary: self.use_deck_summary,
+                suppress_basic_runes: true,
+                state: State::Main(Box::new(fork.session), fork.request),
+                history: fork.history,
+                first: fork.first,
+                fixed_first: Some(fork.first),
+                decks: [0, 0],
+                custom_decks: Some(fork.decks),
+                opening_seed: seed,
+                seed,
+                personas: [0, 0],
+                trace: None,
+            });
+        }
+        Ok(meta)
     }
 
     fn advance_slot(
@@ -1988,7 +2100,7 @@ impl EnvPool {
                 let c = encode_opening(
                     &opening,
                     pack,
-                    Self::opponent_for(catalog, visibility, &slot.decks, actor),
+                    Self::opponent_for_slot(catalog, visibility, slot, actor),
                 )?;
                 let chosen = match c.decode(path) {
                     Some(BridgeAction::Set(indices)) => indices,
@@ -2013,12 +2125,19 @@ impl EnvPool {
                 }
             }
             State::Main(mut s, r) => {
+                let opp = Self::opponent_for_decks(
+                    catalog,
+                    visibility,
+                    &slot.decks,
+                    slot.custom_decks.as_deref(),
+                    r.actor,
+                );
                 let (p, action) = slot.history.step_with_action(
                     &mut s,
                     r,
                     pack,
                     Some(slot.first),
-                    Self::opponent_for(catalog, visibility, &slot.decks, r.actor),
+                    opp,
                     path,
                 )?;
                 Self::record_slot_trace(slot, TraceEntry::Action(action));

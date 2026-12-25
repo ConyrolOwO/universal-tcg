@@ -7,6 +7,7 @@ import hashlib
 import json
 import math
 import os
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -76,6 +77,56 @@ def _score_v_pub(
     return float(model.encode(batch).v_pub_logit.float().sigmoid().item())
 
 
+TransitionProvider = Callable[
+    [dict[str, Any], dict[str, Any], Path],
+    tuple[np.ndarray, np.ndarray] | None,
+]
+
+
+def _resolve_transition_inputs(
+    model: V4Model,
+    obs: dict[str, Any],
+    pair_data: Any,
+    pair_npz: Path,
+    pair_spec: dict[str, Any] | None,
+    transition_provider: TransitionProvider | None,
+) -> tuple[dict[str, Any], bool]:
+    """解析 `trans28.v1` 模型的公开过渡摘要，缺失时显式标记为零填充而非静默掩盖"""
+    dim = int(model.config.transition_dim)
+    if dim <= 0:
+        return {}, False
+
+    t_feat: np.ndarray | None = None
+    t_valid: np.ndarray | None = None
+    if "transition_feat" in pair_data:
+        t_feat = np.asarray(pair_data["transition_feat"], dtype=np.float32)
+        if "trans_valid" in pair_data:
+            t_valid = np.asarray(pair_data["trans_valid"], dtype=bool).reshape(-1)
+        else:
+            t_valid = np.asarray([True], dtype=bool)
+    elif transition_provider is not None:
+        provided = transition_provider(obs, pair_spec or {}, pair_npz)
+        if provided is not None:
+            raw_feat, raw_valid = provided
+            t_feat = np.asarray(raw_feat, dtype=np.float32)
+            t_valid = np.asarray(raw_valid, dtype=bool).reshape(-1)
+
+    if t_feat is not None and t_valid is not None:
+        if t_feat.shape != (2, dim) or not np.isfinite(t_feat).all():
+            raise ValueError(f"invalid transition_feat shape or values in {pair_npz}: expected (2, {dim})")
+        if t_valid.shape != (1,):
+            raise ValueError(f"invalid trans_valid shape in {pair_npz}: expected (1,), got {t_valid.shape}")
+        return {"transition_feat": t_feat, "trans_valid": t_valid}, bool(t_valid[0])
+
+    return (
+        {
+            "transition_feat": np.zeros((2, dim), dtype=np.float32),
+            "trans_valid": np.asarray([False], dtype=bool),
+        },
+        False,
+    )
+
+
 @torch.inference_mode()
 def _score_pair_paths(
     model: V4Model,
@@ -84,8 +135,11 @@ def _score_pair_paths(
     device: torch.device,
     *,
     synergy_pool: Any | None = None,
-) -> tuple[float, float, float]:
-    """在单帧上计算 `(log_pi_preferred, log_pi_disfavored, v_pub)`"""
+    transition_provider: TransitionProvider | None = None,
+    pair_spec: dict[str, Any] | None = None,
+    return_transition_status: bool = False,
+) -> tuple[float, float, float] | tuple[float, float, float, bool]:
+    """在单帧上计算 `(log_pi_preferred, log_pi_disfavored, v_pub)` 并按需回报过渡摘要实测状态"""
     with np.load(pair_npz, allow_pickle=False) as pair:
         pref_p = np.asarray(pair["preferred_path"], dtype=np.uint64).reshape(-1, 4)
         pref_ms = np.asarray(pair["preferred_mask_syms"], dtype=np.uint64).reshape(-1, 4)
@@ -93,6 +147,14 @@ def _score_pair_paths(
         disf_p = np.asarray(pair["disfavored_path"], dtype=np.uint64).reshape(-1, 4)
         disf_ms = np.asarray(pair["disfavored_mask_syms"], dtype=np.uint64).reshape(-1, 4)
         disf_ml = np.asarray(pair["disfavored_mask_lens"], dtype=np.int64)
+        score_kwargs, used_real_transition = _resolve_transition_inputs(
+            model,
+            obs,
+            pair,
+            pair_npz,
+            pair_spec,
+            transition_provider,
+        )
 
     seqs = {
         "offsets": np.asarray([0, len(pref_p), len(pref_p) + len(disf_p)], dtype=np.uint64),
@@ -110,12 +172,11 @@ def _score_pair_paths(
         obs = dict(obs)
         synergy_pool.enrich_obs_synergy(obs, sequences=seqs, frame_offsets=frame_offsets.tolist())
     world = model.encode(adapt_batch(obs, device=device, config=model.config))
-    score_kwargs: dict[str, Any] = {}
-    if model.config.transition_dim:
-        score_kwargs["transition_feat"] = np.zeros((2, model.config.transition_dim), dtype=np.float32)
-        score_kwargs["trans_valid"] = np.asarray([False], dtype=bool)
     lp = model.decoder.score_log_probs(world, seqs, frame_offsets, masks, **score_kwargs).float().cpu().tolist()
-    return float(lp[0]), float(lp[1]), float(world.v_pub_logit.float().sigmoid().item())
+    v_pub = float(world.v_pub_logit.float().sigmoid().item())
+    if return_transition_status:
+        return float(lp[0]), float(lp[1]), v_pub, used_real_transition
+    return float(lp[0]), float(lp[1]), v_pub
 
 
 def evaluate_holdout(
@@ -124,6 +185,7 @@ def evaluate_holdout(
     device: torch.device,
     *,
     synergy_pool: Any | None = None,
+    transition_provider: TransitionProvider | None = None,
 ) -> dict[str, Any]:
     """在锁定留出集的全部三大双向翻转类别上计算逐对指标与汇总统计
 
@@ -132,11 +194,19 @@ def evaluate_holdout(
         holdout_dir: 存放 `holdout_flips.json` 与 `.npz` 样本帧的目录。
         device: 执行前向推理的设备。
         synergy_pool: 当模型启用 `num_syn_bits > 0` 时用于离线补齐协同通道的 `Feat4EnvPool`。
+        transition_provider: 可选的外部过渡摘要回调 `(obs, pair_spec, pair_npz) -> (transition_feat, trans_valid)`；
+            当 `.npz` 样本文件未自带 `transition_feat` 时调用，仍缺失则显式记入 `transition_zeroed_pairs`。
 
     Returns:
-        包含 `summary` 及三类逐对明细行的评测字典。
+        包含 `summary`（含 `transition_evaluated_pairs` 与 `transition_zeroed_pairs` 显式计数）
+        及三类逐对明细行的评测字典。
     """
     spec = json.loads((holdout_dir / "holdout_flips.json").read_text(encoding="utf-8"))
+    transition_required = bool(model.config.transition_dim > 0)
+    trans_eval_pairs = 0
+    trans_zero_pairs = 0
+    trans_eval_frames = 0
+    trans_zero_frames = 0
 
     # 1) 类别 A：同链项正反席位受益人翻转。
     ben_rows = []
@@ -175,12 +245,34 @@ def evaluate_holdout(
         neg = pair["negative"]
         p_obs = _load_obs_npz(holdout_dir / pos["obs_file"])
         n_obs = _load_obs_npz(holdout_dir / neg["obs_file"])
-        lp_pos_pref, lp_pos_disf, _ = _score_pair_paths(
-            model, p_obs, holdout_dir / pos["pair_file"], device, synergy_pool=synergy_pool
+        lp_pos_pref, lp_pos_disf, _, pos_trans_ok = _score_pair_paths(
+            model,
+            p_obs,
+            holdout_dir / pos["pair_file"],
+            device,
+            synergy_pool=synergy_pool,
+            transition_provider=transition_provider,
+            pair_spec=pos,
+            return_transition_status=True,
         )
-        lp_neg_pref, lp_neg_disf, _ = _score_pair_paths(
-            model, n_obs, holdout_dir / neg["pair_file"], device, synergy_pool=synergy_pool
+        lp_neg_pref, lp_neg_disf, _, neg_trans_ok = _score_pair_paths(
+            model,
+            n_obs,
+            holdout_dir / neg["pair_file"],
+            device,
+            synergy_pool=synergy_pool,
+            transition_provider=transition_provider,
+            pair_spec=neg,
+            return_transition_status=True,
         )
+        pair_trans_ok = bool(pos_trans_ok and neg_trans_ok)
+        if transition_required:
+            trans_eval_frames += int(pos_trans_ok) + int(neg_trans_ok)
+            trans_zero_frames += int(not pos_trans_ok) + int(not neg_trans_ok)
+            if pair_trans_ok:
+                trans_eval_pairs += 1
+            else:
+                trans_zero_pairs += 1
         p_ok = lp_pos_pref > lp_pos_disf
         n_ok = lp_neg_pref > lp_neg_disf
         pos_hits += int(p_ok)
@@ -203,6 +295,7 @@ def evaluate_holdout(
                 "pos_hit": p_ok,
                 "neg_hit": n_ok,
                 "bidirectional_hit": bool(p_ok and n_ok),
+                "transition_evaluated": pair_trans_ok if transition_required else None,
             }
         )
 
@@ -210,9 +303,23 @@ def evaluate_holdout(
     tgt_rows = []
     for pair in spec["target_choice_flip_pairs"]:
         obs = _load_obs_npz(holdout_dir / pair["obs_file"])
-        lp_pref, lp_disf, _ = _score_pair_paths(
-            model, obs, holdout_dir / pair["pair_file"], device, synergy_pool=synergy_pool
+        lp_pref, lp_disf, _, tgt_trans_ok = _score_pair_paths(
+            model,
+            obs,
+            holdout_dir / pair["pair_file"],
+            device,
+            synergy_pool=synergy_pool,
+            transition_provider=transition_provider,
+            pair_spec=pair,
+            return_transition_status=True,
         )
+        if transition_required:
+            trans_eval_frames += int(tgt_trans_ok)
+            trans_zero_frames += int(not tgt_trans_ok)
+            if tgt_trans_ok:
+                trans_eval_pairs += 1
+            else:
+                trans_zero_pairs += 1
         hit = lp_pref > lp_disf
         tgt_rows.append(
             {
@@ -223,6 +330,7 @@ def evaluate_holdout(
                 "disfavored": pair["disfavored_name"],
                 "margin": lp_pref - lp_disf,
                 "hit": bool(hit),
+                "transition_evaluated": bool(tgt_trans_ok) if transition_required else None,
             }
         )
 
@@ -245,6 +353,11 @@ def evaluate_holdout(
             "overall_bidirectional_hits": total_bi_hits,
             "overall_bidirectional_acc": total_bi_hits / max(1, total_pairs),
             "overall_wilson95": _wilson95(total_bi_hits, total_pairs),
+            "transition_required": transition_required,
+            "transition_evaluated_pairs": trans_eval_pairs,
+            "transition_zeroed_pairs": trans_zero_pairs,
+            "transition_evaluated_frames": trans_eval_frames,
+            "transition_zeroed_frames": trans_zero_frames,
             "beneficiary_flip": {
                 "n": n_ben,
                 "order_hits": ben_order_hits,
