@@ -650,6 +650,10 @@ impl CastSpell {
             self.extra_zones.get(usize::from(index - 1)).copied()
         }
     }
+    pub(crate) const fn base_repeats(&self) -> u16 {
+        self.base_repeats
+    }
+
     pub(crate) fn preselected_zone(&self) -> Option<ZoneId> {
         self.zone_first
             .map(|zone| zone.destination())

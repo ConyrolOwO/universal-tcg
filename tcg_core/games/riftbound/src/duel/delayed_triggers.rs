@@ -102,6 +102,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         // saved binding to the event snapshot, never to a later copy on the board.
         let live = self.view();
         let host = crate::triggers::SnapshotView::for_event(
+            self.pack,
             &live,
             event,
             casualty,

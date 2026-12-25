@@ -38,24 +38,31 @@ effects:
             - {kind: controlled_by, player: {kind: opponent, player: {kind: actor}}}
             - {kind: zone_kind, zone: base}
     body:
-      - op: for_each
-        entities: {kind: target, bind: enemy}
-        bind: victim
-        body:
-          - op: emit_intent
-            intent:
-              kind: deal_damage
-              source: {kind: self}
-              target: {kind: entity, entity: {kind: register, name: victim}}
-              amount:
-                kind: max
-                left: {kind: constant, value: 0}
-                right:
-                  kind: if
-                  condition:
-                    kind: compare
-                    comparison: {kind: greater}
-                    left: {kind: counter, entity: {kind: self}, counter: in_combat}
-                    right: {kind: constant, value: 0}
-                  then: {kind: derived_stat, entity: {kind: self}, stat: combat_might}
-                  else: {kind: derived_stat, entity: {kind: self}, stat: might}
+      - op: branch
+        condition:
+          kind: matches
+          entity: {kind: self}
+          filter: {kind: any_of, filters: [{kind: zone_kind, zone: base}, {kind: zone_kind, zone: battlefield}]}
+        then:
+          - op: for_each
+            entities: {kind: target, bind: enemy}
+            bind: victim
+            body:
+              - op: emit_intent
+                intent:
+                  kind: deal_damage
+                  source: {kind: self}
+                  target: {kind: entity, entity: {kind: register, name: victim}}
+                  amount:
+                    kind: max
+                    left: {kind: constant, value: 0}
+                    right:
+                      kind: if
+                      condition:
+                        kind: compare
+                        comparison: {kind: greater}
+                        left: {kind: counter, entity: {kind: self}, counter: in_combat}
+                        right: {kind: constant, value: 0}
+                      then: {kind: derived_stat, entity: {kind: self}, stat: combat_might}
+                      else: {kind: derived_stat, entity: {kind: self}, stat: might}
+        else: []

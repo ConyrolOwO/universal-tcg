@@ -375,10 +375,10 @@ impl BattlefieldEffects<'_> {
             // Further saves (including the legend) must be jointly affordable.
             for (controller, options) in &mut candidates {
                 let mut staged_pools = state.pools.cloned();
+                let mut staged_world = state.world.clone();
                 if let (Some(rules), Some(pools)) =
                     (self.legend_recall_runes.as_deref(), staged_pools.as_mut())
                 {
-                    let mut staged_world = state.world.clone();
                     for choice in pending.chosen.iter().filter(|c| {
                         c.source_controller == *controller
                             && matches!(
@@ -416,7 +416,7 @@ impl BattlefieldEffects<'_> {
                         .zip(staged_pools.as_ref())
                         .is_some_and(|(rules, pools)| {
                             rules
-                                .quote_box(state.world, pools, *controller, &price)
+                                .quote_box(&staged_world, pools, *controller, &price)
                                 .is_some()
                         })
                 });
@@ -701,6 +701,12 @@ impl BattlefieldEffects<'_> {
                     };
                     self.recall_cost(state, option)?;
                     available.push(option);
+                    if kind == ReplacementKind::PaidRecall {
+                        available.push(DeathChoice {
+                            kind: ReplacementKind::DeclinePaidRecall,
+                            ..option
+                        });
+                    }
                 }
             }
         }
@@ -923,6 +929,10 @@ impl BattlefieldEffects<'_> {
                 };
                 if kind == ReplacementKind::PaidRecall {
                     self.recall_cost(state, option)?;
+                    choices.push(DeathChoice {
+                        kind: ReplacementKind::DeclinePaidRecall,
+                        ..option
+                    });
                 }
                 choices.push(option);
             }

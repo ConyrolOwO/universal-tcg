@@ -61,20 +61,33 @@ effects:
   body:
   - op: branch
     condition:
-      kind: matches
-      entity:
-        kind: self
-      filter:
-        kind: all
-        filters:
-        - kind: card_type
-          card_type: unit
-        - kind: any_of
+      kind: all
+      conditions:
+      - kind: compare
+        comparison:
+          kind: equal
+        left:
+          kind: count
+          entities:
+            kind: target
+            bind: target
+        right:
+          kind: constant
+          value: 1
+      - kind: matches
+        entity:
+          kind: self
+        filter:
+          kind: all
           filters:
-          - kind: zone_kind
-            zone: base
-          - kind: zone_kind
-            zone: battlefield
+          - kind: card_type
+            card_type: unit
+          - kind: any_of
+            filters:
+            - kind: zone_kind
+              zone: base
+            - kind: zone_kind
+              zone: battlefield
     then:
     - op: emit_intent
       intent:
@@ -152,20 +165,33 @@ effects:
   body:
   - op: branch
     condition:
-      kind: matches
-      entity:
-        kind: self
-      filter:
-        kind: all
-        filters:
-        - kind: card_type
-          card_type: unit
-        - kind: any_of
+      kind: all
+      conditions:
+      - kind: compare
+        comparison:
+          kind: equal
+        left:
+          kind: count
+          entities:
+            kind: target
+            bind: target
+        right:
+          kind: constant
+          value: 1
+      - kind: matches
+        entity:
+          kind: self
+        filter:
+          kind: all
           filters:
-          - kind: zone_kind
-            zone: base
-          - kind: zone_kind
-            zone: battlefield
+          - kind: card_type
+            card_type: unit
+          - kind: any_of
+            filters:
+            - kind: zone_kind
+              zone: base
+            - kind: zone_kind
+              zone: battlefield
     then:
     - op: emit_intent
       intent:

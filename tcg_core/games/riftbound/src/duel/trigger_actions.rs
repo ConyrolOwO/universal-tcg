@@ -148,11 +148,28 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 }
                 self.remove_unavailable_trigger(request.index)
             }
+            TriggerTargetChoice::NextTarget(next_role) => {
+                let next = next_role.target_ballot(
+                    &self.rules.triggers,
+                    &context,
+                    self.next_priority_request()?,
+                    |seat, card, location, zone| {
+                        self.private_visibility(seat, card, location, zone)
+                    },
+                )?;
+                if let Some(ballot) = next {
+                    return Ok(TriggerTargetSubmission::Choice(
+                        self.publish_trigger_targets(ballot)?,
+                    ));
+                }
+                self.remove_unavailable_trigger(request.index)
+            }
             TriggerTargetChoice::Announce(announcement) => {
                 if let Some(&target) = announcement.targets.values().flatten().next() {
                     let capture = &self.pending_triggers[request.index];
                     let source = capture.origin;
                     if destination.is_none()
+                        && capture.has_declaration()
                         && let [role] = self.rules.triggers.declaration(capture)?.targets.as_slice()
                         && matches!(role.bind.value, "move_to_location" | "move_to_battlefield")
                     {
@@ -185,7 +202,17 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                             self.publish_trigger_targets(ballot)?,
                         ));
                     }
-                    let charge = funds.amount(&self.rules.triggers, &view, source.actor, target)?;
+                    let mut charge = 0_u16;
+                    for &bound_target in announcement.targets.values().flatten() {
+                        charge = charge
+                            .checked_add(funds.amount(
+                                &self.rules.triggers,
+                                &view,
+                                source.actor,
+                                bound_target,
+                            )?)
+                            .ok_or(TriggerTargetError::StaleRequest)?;
+                    }
                     if charge > 0 {
                         if funds.quote(self.world(), source.actor, charge).is_none() {
                             return self.remove_unavailable_trigger(request.index);

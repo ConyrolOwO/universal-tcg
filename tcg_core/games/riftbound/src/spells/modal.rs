@@ -381,7 +381,11 @@ impl ModalOptions {
         if let Some(index) = ballot.target_mode {
             ballot.stage = SpellModalStage::Target;
             let mode = &self.modes[usize::from(index)];
+            let mut seen_objects = Vec::new();
             for &(object, tax) in &mode.targets {
+                if !mode.locks.is_empty() && seen_objects.contains(&object) {
+                    continue;
+                }
                 if can_select(index, tax, self.waivers.contains(&object), Some(object)) {
                     let action = ActionSpec {
                         kind: SPELL_MODE_TARGET_ACTION,
@@ -393,6 +397,7 @@ impl ModalOptions {
                     if mode.locks.is_empty() {
                         ballot.actions.push(action);
                     } else {
+                        seen_objects.push(object);
                         ballot.actions.extend(
                             mode.locks
                                 .iter()

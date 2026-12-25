@@ -156,6 +156,31 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         });
         Ok(PrioritySubmission::ResourceAmount(request))
     }
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct PreResourceSnapshot {
+    derived: Option<tcg_core::derived::DerivedEntity>,
+    buffs: i32,
+    traits: u128,
+    token: bool,
+}
+
+impl<R: RngSource + Clone> Duel<'_, R> {
+    pub(super) fn pre_resource_snapshot(&self, source: EntityRef) -> PreResourceSnapshot {
+        let view = self.view();
+        PreResourceSnapshot {
+            derived: view.effective(source),
+            buffs: self
+                .rules
+                .symbols
+                .ctr_buff
+                .and_then(|counter| view.counter(source, counter))
+                .unwrap_or(0),
+            traits: view.active_traits(source).unwrap_or(0),
+            token: view.is_token(source) == Some(true),
+        }
+    }
 
     pub(super) fn activate_legend_resource(
         &mut self,
@@ -163,6 +188,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         action: LegendResourceAction,
     ) -> Result<AddedLegendResource> {
         self.require_no_pending_triggers()?;
+        let prior = self.pre_resource_snapshot(action.source);
         let (history, priority) = self.turn.history_and_priority();
         let board = DeploymentBoard {
             board: &self.board,
@@ -181,20 +207,21 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             action,
             &board,
         )?;
-        self.capture_resource_activation(&added)?;
+        self.capture_resource_activation(&added, prior)?;
         Ok(added)
     }
 
     pub(super) fn capture_resource_activation(
         &mut self,
         added: &AddedLegendResource,
+        prior: PreResourceSnapshot,
     ) -> Result<()> {
         let during_payment = matches!(
             self.projected_choice,
             ProjectedChoice::DeploymentResources(_) | ProjectedChoice::SpellResources { .. }
         );
         let start = self.pending_triggers.len();
-        self.capture_immediate_events(added)?;
+        self.capture_immediate_events(added, prior)?;
         // CR 430.2a: the interrupted declaration resumes before triggered
         // abilities may be placed. Retain their capture-time facts and LKI.
         if during_payment {
@@ -204,7 +231,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         Ok(())
     }
 
-    fn capture_immediate_events(&mut self, added: &AddedLegendResource) -> Result<()> {
+    fn capture_immediate_events(
+        &mut self,
+        added: &AddedLegendResource,
+        prior: PreResourceSnapshot,
+    ) -> Result<()> {
         let Some((mut state, location)) = added.consumed else {
             self.capture_gear_activation(added.actor, added.source)?;
             return self.capture_orientation_change(added.actor, added.source);
@@ -214,7 +245,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             entity: added.source,
             state,
             location,
-            derived: None,
+            derived: prior.derived,
         };
         self.capture_gear_use(added.actor, added.source, Some(before))?;
         let trash = self
@@ -242,18 +273,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 crate::combat_apply::UnitBeforeCombatEvent {
                     lki: before,
                     marked: 0,
-                    buffs: 0,
-                    traits: 0,
-                    token: crate::board_view::printed_list(
-                        self.pack,
-                        &self.pack.cards[state.definition.0 as usize],
-                        "super_types",
-                    )
-                    .is_some_and(|labels| {
-                        labels
-                            .iter()
-                            .any(|label| label.eq_ignore_ascii_case("token"))
-                    }),
+                    buffs: prior.buffs,
+                    traits: prior.traits,
+                    token: prior.token,
                 },
             )?;
         }

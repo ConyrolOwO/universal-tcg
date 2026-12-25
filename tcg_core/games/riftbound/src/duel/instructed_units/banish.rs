@@ -66,12 +66,20 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .enumerate()
             .find(|(_, spec)| spec.bind.index == *bind)
             .ok_or(VmError::InvalidChoice)?;
+        let execution_index = self
+            .repeat_execution
+            .filter(|exec| exec.id == parent)
+            .map_or(0, |exec| exec.next.saturating_sub(1));
+        let exec_targets = spec
+            .resolution_targets_with_extra(
+                &spell.paid.receipt,
+                &spell.paid.targets,
+                spell.base_repeats(),
+            )?
+            .nth(usize::from(execution_index))
+            .ok_or(VmError::InvalidChoice)?;
         if self.instruction_word(*location)? == "original_or_base" {
-            let targets = spell
-                .paid
-                .targets
-                .get(index)
-                .ok_or(VmError::InvalidChoice)?;
+            let targets = exec_targets.get(index).ok_or(VmError::InvalidChoice)?;
             let view = self.view();
             let eval = EvalContext {
                 program: spec.program(),
@@ -94,9 +102,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             }
             return self.banish_for_owner_replay(origin, parent, group);
         }
-        let Some([target]) = spell
-            .paid
-            .targets
+        let Some([target]) = exec_targets
             .get(index)
             .map(|selection| selection.objects.as_slice())
         else {

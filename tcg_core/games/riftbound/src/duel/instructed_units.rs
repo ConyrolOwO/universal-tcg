@@ -120,6 +120,7 @@ pub(super) struct InstructedDestination {
 pub(super) struct InstructedUnits {
     selected: Option<UnitSelection>,
     staged: Option<StagedUnit>,
+    staged_queue: std::collections::VecDeque<StagedUnit>,
     bound: Vec<(ChainId, SeatId, EntityRef)>,
     pending: Vec<deck_plays::PendingPlay>,
     payment: Option<(NonZeroU32, deck_plays::PendingPlay, Vec<ActionSpec>)>,
@@ -180,13 +181,13 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let Window::Resolving(parent) = self.turn.priority().window() else {
             return Err(VmError::InvalidChoice);
         };
-        if origin.chain_item != Some(parent.get())
-            || self.instructed_units.selected.is_some()
-            || self.instructed_units.staged.is_some()
-        {
+        if origin.chain_item != Some(parent.get()) || self.instructed_units.selected.is_some() {
             return Err(VmError::InvalidChoice);
         }
         if self.rules.instructed_units.offer == Some(op) {
+            if self.instructed_units.staged.is_some() {
+                return Err(VmError::InvalidChoice);
+            }
             self.offer_owned_unit(origin, parent, arguments)
                 .map_err(host_error)
         } else if self.rules.instructed_units.banish == Some(op) {
@@ -851,11 +852,16 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .ok_or(VmError::InvalidChoice)?;
         let source = move_unit(&mut self.entry.world, source, chain, rules.player)?;
         self.rebind_after_entry_source(old, source);
-        self.instructed_units.staged = Some(StagedUnit {
+        let unit = StagedUnit {
             rules,
             source,
             ballot: None,
-        });
+        };
+        if self.instructed_units.staged.is_none() {
+            self.instructed_units.staged = Some(unit);
+        } else {
+            self.instructed_units.staged_queue.push_back(unit);
+        }
         Ok(())
     }
 
@@ -1010,6 +1016,15 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     }
 
     pub(super) fn open_instructed_unit_destination(&mut self, parent: ChainId) -> Result<bool> {
+        if self.instructed_units.staged.is_none()
+            && let Some(index) = self
+                .instructed_units
+                .staged_queue
+                .iter()
+                .position(|child| child.rules.parent == parent)
+        {
+            self.instructed_units.staged = self.instructed_units.staged_queue.remove(index);
+        }
         while self.instructed_units.staged.is_none()
             && let Some(index) = self
                 .instructed_units
@@ -1421,6 +1436,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     .into_iter()
                     .find(|action| action.source == payment_source)
                     .ok_or(BallotError::StaleRequest)?;
+                let prior = next.pre_resource_snapshot(activation.source);
                 let start = next.pending_triggers.len();
                 let added = {
                     let board = DeploymentBoard {
@@ -1442,7 +1458,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                         next.turn.priority().showdown().is_some(),
                     )?
                 };
-                next.capture_resource_activation(&added)?;
+                next.capture_resource_activation(&added, prior)?;
                 let deferred: Vec<_> = next.pending_triggers.drain(start..).collect();
                 let result = next.commit_instructed_unit_destination(destination, acceleration)?;
                 next.pending_triggers.extend(deferred);
@@ -1616,6 +1632,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         for (waiting, _, _) in &mut self.instructed_units.bound {
             if *waiting == parent {
                 *waiting = id;
+            }
+        }
+        for child in &mut self.instructed_units.staged_queue {
+            if child.rules.parent == parent {
+                child.rules.parent = id;
             }
         }
     }

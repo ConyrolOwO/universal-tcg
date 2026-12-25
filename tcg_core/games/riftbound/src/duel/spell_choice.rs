@@ -384,6 +384,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             }
             SpellResourceSelection::Activate(action) => {
                 let mut next = self.clone();
+                let prior = next.pre_resource_snapshot(action.source);
                 let (history, priority) = next.turn.history_and_priority();
                 let board = next
                     .board
@@ -405,7 +406,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                     .spells
                     .refresh_spell_resources(&context, priority, ballot, request)?;
                 drop(board);
-                next.capture_resource_activation(&added)?;
+                next.capture_resource_activation(&added, prior)?;
                 next.publish_spell_resources(refreshed)?;
                 *self = next;
                 Ok(PrioritySubmission::LegendResource(added))

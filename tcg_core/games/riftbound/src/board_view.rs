@@ -3117,9 +3117,6 @@ impl ExprHost for BoardView<'_, '_> {
         zone: ZoneId,
         visit: &mut dyn FnMut(EntityRef) -> bool,
     ) -> Option<()> {
-        if self.staged_origin.is_some() {
-            return None;
-        }
         for &id in self.world.members(zone)? {
             let entity = self.world.bind_entity(id)?;
             if !visit(entity) {
@@ -3322,7 +3319,15 @@ impl ExprHost for BoardView<'_, '_> {
                 || (self.board_rule_flags()
                     & (RULE_SELF_STATS | RULE_UNIT_STATS | RULE_COMBAT_STATS))
                     == 0)
-            && ((self.model.op_mask.get() & (OP_COPY | OP_STATS)) == 0
+            && ((self.model.op_mask.get()
+                & (OP_COPY
+                    | OP_STATS
+                    | if self.model.catalog.symbols.stat_might == Some(stat) {
+                        OP_TYPES
+                    } else {
+                        0
+                    }))
+                == 0
                 || !self.model.has_derived_rule_for(entity.entity))
         {
             let state = self.world.resolve_entity(entity)?;
@@ -3336,8 +3341,16 @@ impl ExprHost for BoardView<'_, '_> {
         let effective = self.with_self_stats(entity)?;
         let card = self.model.card(effective.definition)?;
         let value = effective.stats[stat as usize];
+        let is_unit_might = self.model.catalog.symbols.stat_might == Some(stat)
+            && self
+                .model
+                .catalog
+                .symbols
+                .card_type_unit
+                .is_some_and(|unit| effective.types & (1u128 << unit) != 0);
         (card.stats & (1 << stat) != 0
             || value != 0
+            || is_unit_might
             || self.services.facts.runtime_stats.contains(&(entity, stat)))
         .then_some(value)
     }

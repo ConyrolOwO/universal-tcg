@@ -5,6 +5,8 @@ mod batch10_spells;
 
 #[path = "regression/audit_regression_tests.rs"]
 mod audit_regression_tests;
+#[path = "regression/core_bugfix_tests.rs"]
+mod core_bugfix_tests;
 #[path = "batches/batch10_auras.rs"]
 mod batch10_auras;
 #[path = "batches/batch10_movement.rs"]

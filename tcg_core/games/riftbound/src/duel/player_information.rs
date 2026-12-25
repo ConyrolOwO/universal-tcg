@@ -81,12 +81,13 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             }
         };
         let capture = &self.pending_triggers[index];
-        if self
-            .rules
-            .triggers
-            .declaration(capture)?
-            .player_target
-            .is_none()
+        if !capture.has_declaration()
+            || self
+                .rules
+                .triggers
+                .declaration(capture)?
+                .player_target
+                .is_none()
         {
             return Ok(None);
         }

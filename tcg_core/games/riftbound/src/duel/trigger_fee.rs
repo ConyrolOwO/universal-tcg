@@ -287,6 +287,12 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     .subject
                     .and_then(|handle| observer.resolve_handle(self.world(), handle))
                     != expected.subject
+                || actual.subject.is_some() != expected.subject.is_some()
+                || actual
+                    .target
+                    .and_then(|handle| observer.resolve_handle(self.world(), handle))
+                    != expected.target
+                || actual.target.is_some() != expected.target.is_some()
             {
                 return Err(BallotError::StaleProjection.into());
             }
@@ -532,6 +538,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         actor: SeatId,
         action: LegendResourceAction,
     ) -> Result<()> {
+        let prior = self.pre_resource_snapshot(action.source);
         let board = DeploymentBoard {
             board: &self.board,
             fields: &self.fields[..self.field_count()],
@@ -549,7 +556,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             &board,
             self.turn.priority().showdown().is_some(),
         )?;
-        self.capture_resource_activation(&added)
+        self.capture_resource_activation(&added, prior)
     }
 
     pub(super) fn continue_trigger_fee(
@@ -1069,6 +1076,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 available: true,
                 objects: None,
             }));
+        }
+        if !capture.has_declaration() {
+            return Ok(None);
         }
         let spec = self.rules.triggers.declaration(capture)?;
         let supported_targets = match spec.targets.as_slice() {

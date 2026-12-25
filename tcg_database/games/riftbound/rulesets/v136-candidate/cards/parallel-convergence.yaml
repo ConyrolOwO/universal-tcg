@@ -32,9 +32,19 @@ effects:
   - kind: resolve
     id: rules
     body:
-      - op: emit_intent
-        intent:
-          kind: deal_damage
-          source: {kind: self}
-          target: {kind: entity, entity: {kind: target, bind: target}}
-          amount: {kind: constant, value: 5}
+      - op: branch
+        condition:
+          kind: compare
+          comparison: {kind: equal}
+          left:
+            kind: count
+            entities: {kind: target, bind: target}
+          right: {kind: constant, value: 1}
+        then:
+          - op: emit_intent
+            intent:
+              kind: deal_damage
+              source: {kind: self}
+              target: {kind: entity, entity: {kind: target, bind: target}}
+              amount: {kind: constant, value: 5}
+        else: []

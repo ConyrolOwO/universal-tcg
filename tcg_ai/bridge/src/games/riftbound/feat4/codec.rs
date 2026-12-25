@@ -247,6 +247,20 @@ pub(super) fn needs_option(phase: Phase, c: &CandidateAction, large: bool) -> bo
         )
         || matches!(
             (phase, c.kind),
+            (Phase::Priority(P::TokenDestination { .. }), 261) if c.flags & 0xc000 != 0
+        )
+        || matches!(
+            (phase, c.kind),
+            (
+                Phase::Priority(P::SpellModal {
+                    stage: SpellModalStage::Target,
+                    ..
+                }),
+                0x27d
+            ) if c.flags != 0
+        )
+        || matches!(
+            (phase, c.kind),
             (
                 Phase::Priority(P::SpellModal {
                     stage: SpellModalStage::Fees,

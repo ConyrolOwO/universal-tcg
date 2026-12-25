@@ -183,10 +183,17 @@ impl SpellResourceBallot {
                     }
                     _ => false,
                 };
+                let target_ok = match (selected.target, expected.target) {
+                    (None, None) => true,
+                    (Some(handle), Some(reference)) => {
+                        cache.projected_handle(world, reference) == Some(handle)
+                    }
+                    _ => false,
+                };
                 selected.kind == expected.kind
                     && selected.aux == expected.aux
                     && subject_ok
-                    && selected.target.is_none()
+                    && target_ok
                     && selected.cost_ref == expected.cost_ref
                     && selected.flags == expected.flags
             });

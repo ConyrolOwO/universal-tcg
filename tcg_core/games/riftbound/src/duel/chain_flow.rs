@@ -508,7 +508,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             let Ok(spec) = self.rules.triggers.declaration(pending) else {
                 continue;
             };
-            if spec.targets.len() != 1 {
+            if spec.targets.is_empty() {
                 continue;
             }
             if spec.zone_target.is_some() {

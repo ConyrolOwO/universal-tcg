@@ -99,12 +99,48 @@ impl From<TriggerError> for TriggerTargetError {
 
 pub enum TriggerTargetChoice {
     Accepted(AcceptedTriggerTarget),
+    NextTarget(NextTriggerTarget),
     Announce(Announcement),
     DeclineDeflect,
     PayDeflect {
         announcement: Announcement,
         amount: u16,
     },
+}
+
+pub struct NextTriggerTarget {
+    request: TriggerTargetRequest,
+    capture: CapturedTrigger,
+    role_index: usize,
+    bound: TargetBindings,
+}
+
+impl NextTriggerTarget {
+    /// Continue a multi-target trigger declaration to the next target role.
+    pub fn target_ballot(
+        self,
+        triggers: &Triggers<'_>,
+        context: &TriggerTargetContext<'_, impl ExprHost>,
+        request: NonZeroU32,
+        visibility: impl FnMut(SeatId, EntityRef, Location, ZoneSpec) -> Option<bool>,
+    ) -> Result<Option<TriggerTargetBallot>, TriggerTargetError> {
+        if request <= self.request.request {
+            return Err(TriggerTargetError::StaleRequest);
+        }
+        validate_capture(context.placement, self.request, &self.capture)?;
+        TriggerTargetBallot::target_ballot_for_role(
+            triggers,
+            context,
+            TriggerTargetRequest {
+                request,
+                ..self.request
+            },
+            self.capture,
+            self.role_index,
+            self.bound,
+            visibility,
+        )
+    }
 }
 
 pub struct AcceptedTriggerTarget {
@@ -144,6 +180,8 @@ pub struct TriggerTargetBallot {
     request: TriggerTargetRequest,
     capture: CapturedTrigger,
     stage: TriggerTargetStage,
+    role_index: usize,
+    bound: TargetBindings,
     actions: Vec<ActionSpec>,
     deflect: Option<Box<Announcement>>,
     destinations: Option<(Box<Announcement>, Vec<tcg_core::ZoneId>)>,
@@ -152,14 +190,20 @@ pub struct TriggerTargetBallot {
 
 impl TriggerTargetBallot {
     pub(crate) fn selected_targets(&self) -> impl Iterator<Item = EntityRef> + '_ {
-        self.deflect
-            .iter()
+        self.bound
+            .values()
+            .flatten()
+            .copied()
             .chain(
-                self.destinations
+                self.deflect
                     .iter()
-                    .map(|(announcement, _)| announcement),
+                    .chain(
+                        self.destinations
+                            .iter()
+                            .map(|(announcement, _)| announcement),
+                    )
+                    .flat_map(|declaration| declaration.targets.values().flatten().copied()),
             )
-            .flat_map(|declaration| declaration.targets.values().flatten().copied())
     }
 
     pub(crate) fn offer_paid(
@@ -206,6 +250,9 @@ impl TriggerTargetBallot {
                         moves && spec.capture == TriggerCapture::EventDestination,
                     )
                 }
+                targets if !targets.is_empty() && targets.iter().all(|t| t.count == [1, 1]) => {
+                    (false, false)
+                }
                 _ => return Err(TriggerTargetError::Unsupported),
             }
         };
@@ -232,6 +279,8 @@ impl TriggerTargetBallot {
                 request,
                 capture,
                 stage: TriggerTargetStage::Optional,
+                role_index: 0,
+                bound: TargetBindings::new(),
                 actions: [TriggerActionKind::Accept, TriggerActionKind::Decline]
                     .into_iter()
                     .map(|kind| action(kind, None))
@@ -304,6 +353,8 @@ impl TriggerTargetBallot {
             request,
             capture,
             stage: TriggerTargetStage::Deflect,
+            role_index: 0,
+            bound: TargetBindings::new(),
             actions: [PAY_LOCAL_DEFLECT, DECLINE_LOCAL_DEFLECT]
                 .map(|kind| ActionSpec {
                     kind,
@@ -392,17 +443,39 @@ impl TriggerTargetBallot {
                     return Ok((TriggerTargetChoice::Announce((**announcement).clone()), None));
                 }
                 let spec = triggers.declaration(&self.capture)?;
-                let [role] = spec.targets.as_slice() else {
-                    return Err(TriggerTargetError::StaleRequest);
+                let role = spec
+                    .targets
+                    .get(self.role_index)
+                    .ok_or(TriggerTargetError::StaleRequest)?;
+                let mut targets = self.bound.clone();
+                targets.insert(role.bind.index, vec![target]);
+                if self.role_index + 1 < spec.targets.len() {
+                    let offered =
+                        triggers.target_offers(&self.capture, context.host, &self.bound)?;
+                    if !offered.get(self.role_index).is_some_and(|offer| {
+                        offer.bind == role.bind.index && offer.candidates.contains(&target)
+                    }) {
+                        return Err(TriggerTargetError::StaleRequest);
+                    }
+                    return Ok((
+                        TriggerTargetChoice::NextTarget(NextTriggerTarget {
+                            request: self.request,
+                            capture: self.capture.clone(),
+                            role_index: self.role_index + 1,
+                            bound: targets,
+                        }),
+                        None,
+                    ));
+                }
+                let announcement = Announcement {
+                    accepted: true,
+                    targets,
+                    payment: None,
                 };
-                let announcement = single_target(role.bind.index, target);
                 let prepared = if self.capture.payment_required {
-                    let offered = triggers.target_offers(
-                        &self.capture,
-                        context.host,
-                        &TargetBindings::new(),
-                    )?;
-                    if !offered.iter().any(|offer| {
+                    let offered =
+                        triggers.target_offers(&self.capture, context.host, &self.bound)?;
+                    if !offered.get(self.role_index).is_some_and(|offer| {
                         offer.bind == role.bind.index && offer.candidates.contains(&target)
                     }) {
                         return Err(TriggerTargetError::StaleRequest);
@@ -456,24 +529,116 @@ impl TriggerTargetBallot {
         context: &TriggerTargetContext<'_, impl ExprHost>,
         request: TriggerTargetRequest,
         capture: CapturedTrigger,
+        visibility: impl FnMut(SeatId, EntityRef, Location, ZoneSpec) -> Option<bool>,
+    ) -> Result<Option<Self>, TriggerTargetError> {
+        Self::target_ballot_for_role(
+            triggers,
+            context,
+            request,
+            capture,
+            0,
+            TargetBindings::new(),
+            visibility,
+        )
+    }
+
+    fn has_completion(
+        triggers: &Triggers<'_>,
+        context: &TriggerTargetContext<'_, impl ExprHost>,
+        chooser: SeatId,
+        capture: &CapturedTrigger,
+        role_index: usize,
+        bound: &TargetBindings,
+        visibility: &mut impl FnMut(SeatId, EntityRef, Location, ZoneSpec) -> Option<bool>,
+    ) -> Result<bool, TriggerTargetError> {
+        let offers = triggers.target_offers(capture, context.host, bound)?;
+        let Some(offer) = offers.get(role_index) else {
+            return Ok(true);
+        };
+        for &candidate in &offer.candidates {
+            if !entity_visible_to(context.world, chooser, candidate, &mut *visibility) {
+                continue;
+            }
+            let mut next = bound.clone();
+            next.insert(offer.bind, vec![candidate]);
+            if role_index + 1 < offers.len() {
+                if Self::has_completion(
+                    triggers,
+                    context,
+                    chooser,
+                    capture,
+                    role_index + 1,
+                    &next,
+                    visibility,
+                )? {
+                    return Ok(true);
+                }
+            } else if offer.group_constraint.is_some() {
+                let announcement = Announcement {
+                    accepted: true,
+                    targets: next,
+                    payment: None,
+                };
+                match triggers.prepare(capture.clone(), context.host, announcement) {
+                    Err(TriggerError::InvalidTargets) => continue,
+                    result => {
+                        result?;
+                        return Ok(true);
+                    }
+                }
+            } else {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn target_ballot_for_role(
+        triggers: &Triggers<'_>,
+        context: &TriggerTargetContext<'_, impl ExprHost>,
+        request: TriggerTargetRequest,
+        capture: CapturedTrigger,
+        role_index: usize,
+        bound: TargetBindings,
         mut visibility: impl FnMut(SeatId, EntityRef, Location, ZoneSpec) -> Option<bool>,
     ) -> Result<Option<Self>, TriggerTargetError> {
-        let offers = triggers.target_offers(&capture, context.host, &TargetBindings::new())?;
-        let [offer] = offers.as_slice() else {
+        let offers = triggers.target_offers(&capture, context.host, &bound)?;
+        if offers.is_empty()
+            || role_index >= offers.len()
+            || !offers.iter().all(|offer| offer.count == [1, 1])
+        {
             return Err(TriggerTargetError::Unsupported);
-        };
+        }
+        let offer = &offers[role_index];
         let mut actions = Vec::new();
         for &target in &offer.candidates {
             if !entity_visible_to(context.world, request.chooser, target, &mut visibility) {
                 continue;
             }
-            // Individual legal targets can still fail an archived group predicate.
-            if offer.group_constraint.is_some() {
-                match triggers.prepare(
-                    capture.clone(),
-                    context.host,
-                    single_target(offer.bind, target),
-                ) {
+            if role_index + 1 < offers.len() {
+                let mut next = bound.clone();
+                next.insert(offer.bind, vec![target]);
+                if !Self::has_completion(
+                    triggers,
+                    context,
+                    request.chooser,
+                    &capture,
+                    role_index + 1,
+                    &next,
+                    &mut visibility,
+                )? {
+                    continue;
+                }
+            } else if offer.group_constraint.is_some() {
+                // Individual legal targets can still fail an archived group predicate.
+                let mut next = bound.clone();
+                next.insert(offer.bind, vec![target]);
+                let announcement = Announcement {
+                    accepted: true,
+                    targets: next,
+                    payment: None,
+                };
+                match triggers.prepare(capture.clone(), context.host, announcement) {
                     Err(TriggerError::InvalidTargets) => continue,
                     result => {
                         result?;
@@ -486,19 +651,13 @@ impl TriggerTargetBallot {
             request,
             capture,
             stage: TriggerTargetStage::Target,
+            role_index,
+            bound,
             actions,
             deflect: None,
             destinations: None,
             locked_destination: None,
         }))
-    }
-}
-
-fn single_target(bind: u32, target: EntityRef) -> Announcement {
-    Announcement {
-        accepted: true,
-        targets: TargetBindings::from([(bind, vec![target])]),
-        payment: None,
     }
 }
 

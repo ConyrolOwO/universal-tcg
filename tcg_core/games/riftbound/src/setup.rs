@@ -333,6 +333,24 @@ pub struct DuelEntry<R> {
     pub events: [Vec<OpeningEvent>; 2],
 }
 
+impl<R> DuelEntry<R> {
+    /// Replace the random source while keeping all physical world state and observers intact.
+    pub fn with_rng<R2>(self, rng: R2) -> DuelEntry<R2> {
+        DuelEntry {
+            world: self.world,
+            rng,
+            zones: self.zones,
+            battlefields: self.battlefields,
+            extra_legends: self.extra_legends,
+            first: self.first,
+            turns_started: self.turns_started,
+            priority: self.priority,
+            observers: self.observers,
+            events: self.events,
+        }
+    }
+}
+
 impl<R: Clone> Clone for DuelEntry<R> {
     fn clone(&self) -> Self {
         let (world, observers) = ObservationCache::clone_with_world(&self.world, &self.observers);

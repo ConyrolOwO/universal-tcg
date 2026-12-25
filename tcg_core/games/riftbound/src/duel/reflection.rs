@@ -176,12 +176,13 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         definition: CardDefId,
         targets: impl IntoIterator<Item = EntityRef>,
     ) -> Result<()> {
-        let slot = self
+        let (owner_definition, slot) = self
             .temporary_expiry_slot(definition)
+            .map(|slot| (definition, slot))
             .or_else(|| {
                 (0..self.pack.cards.len() as u32)
                     .map(CardDefId)
-                    .find_map(|card| self.temporary_expiry_slot(card))
+                    .find_map(|card| self.temporary_expiry_slot(card).map(|slot| (card, slot)))
             })
             .ok_or(VmError::Malformed(
                 "Temporary grant has no expiry declaration",
@@ -190,7 +191,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .temporary
             .extend(targets.into_iter().map(|token| CopyExpiry {
                 token,
-                definition,
+                definition: owner_definition,
                 slot,
             }));
         Ok(())

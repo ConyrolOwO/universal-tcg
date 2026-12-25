@@ -415,6 +415,7 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                     _ => None,
                 }
             };
+            let pending_before = self.pending_triggers.len();
             if let Some(index) = reflexive {
                 let capture = &self.pending_triggers[index];
                 let chooser = capture.chooser;
@@ -422,9 +423,19 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                     if let Some(prompt) = self.open_trigger_fee(chooser, index)? {
                         return Ok(prompt);
                     }
+                    if self.turn.priority().window() != Window::PlacingTriggers
+                        || self.pending_triggers.len() != pending_before
+                    {
+                        continue;
+                    }
                 } else if capture.optional || capture.scheduled_selection.is_some() {
                     if let Some(prompt) = self.open_trigger_targets(chooser, index)? {
                         return Ok(prompt);
+                    }
+                    if self.turn.priority().window() != Window::PlacingTriggers
+                        || self.pending_triggers.len() != pending_before
+                    {
+                        continue;
                     }
                 } else {
                     let chain = self.place_trigger(
@@ -444,23 +455,56 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 }
             }
             if self.turn.priority().window() == Window::PlacingTriggers {
+                // Any sole-trigger helper may drop an unpayable/unavailable trigger
+                // and expose a different player's reflexive or ordinary trigger.
+                // Restart the loop whenever the pending wave or window changes.
                 if let Some(prompt) = self.open_sole_exchange_trigger()? {
                     return Ok(prompt);
+                }
+                if self.turn.priority().window() != Window::PlacingTriggers
+                    || self.pending_triggers.len() != pending_before
+                {
+                    continue;
                 }
                 if let Some(prompt) = self.open_sole_zone_trigger()? {
                     return Ok(prompt);
                 }
+                if self.turn.priority().window() != Window::PlacingTriggers
+                    || self.pending_triggers.len() != pending_before
+                {
+                    continue;
+                }
                 if let Some(prompt) = self.open_sole_trigger_fee()? {
                     return Ok(prompt);
+                }
+                if self.turn.priority().window() != Window::PlacingTriggers
+                    || self.pending_triggers.len() != pending_before
+                {
+                    continue;
                 }
                 if let Some(prompt) = self.open_sole_token_producer()? {
                     return Ok(prompt);
                 }
+                if self.turn.priority().window() != Window::PlacingTriggers
+                    || self.pending_triggers.len() != pending_before
+                {
+                    continue;
+                }
                 if let Some(prompt) = self.open_sole_opponent_trigger()? {
                     return Ok(prompt);
                 }
+                if self.turn.priority().window() != Window::PlacingTriggers
+                    || self.pending_triggers.len() != pending_before
+                {
+                    continue;
+                }
                 if let Some(prompt) = self.open_sole_trigger_target()? {
                     return Ok(prompt);
+                }
+                if self.turn.priority().window() != Window::PlacingTriggers
+                    || self.pending_triggers.len() != pending_before
+                {
+                    continue;
                 }
             }
             if self.turn.priority().window() == Window::PlacingTriggers {
@@ -1209,38 +1253,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
     }
 
     pub(super) fn invalidate_priority_ballot(&mut self) {
-        if matches!(
+        if !matches!(
             self.projected_choice,
-            ProjectedChoice::Priority { .. }
-                | ProjectedChoice::ExhaustedPriority { .. }
-                | ProjectedChoice::ChainSpell(_)
-                | ProjectedChoice::ShowOff(_)
-                | ProjectedChoice::HandSelection(_)
-                | ProjectedChoice::ControlledUnit(_)
-                | ProjectedChoice::EquipmentHost(_)
-                | ProjectedChoice::EmpowerCost(_)
-                | ProjectedChoice::DeploymentPayment { .. }
-                | ProjectedChoice::DeploymentResources(_)
-                | ProjectedChoice::DeploymentObject(_)
-                | ProjectedChoice::SpellResources { .. }
-                | ProjectedChoice::SpellTarget { .. }
-                | ProjectedChoice::SpellModal(_)
-                | ProjectedChoice::SpellObject { .. }
-                | ProjectedChoice::TriggerTarget(_)
-                | ProjectedChoice::ProducerElection(_)
-                | ProjectedChoice::TriggerGroup(_)
-                | ProjectedChoice::TriggerOpponent(_)
-                | ProjectedChoice::TriggerZone(_)
-                | ProjectedChoice::TriggerFee(_)
-                | ProjectedChoice::SpellOpponent(_)
-                | ProjectedChoice::SpellZoneFirst(_)
-                | ProjectedChoice::GrantedAttachment(_)
-                | ProjectedChoice::InstructedSpell(_)
-                | ProjectedChoice::LinkedReplay(_)
-                | ProjectedChoice::TokenDestination(_)
-                | ProjectedChoice::OrderedStrike { .. }
-                | ProjectedChoice::SpellRepeat { .. }
-                | ProjectedChoice::SpellRepeatTargets { .. }
+            ProjectedChoice::None | ProjectedChoice::External
         ) {
             self.replace_priority_projection(ProjectedChoice::None);
         }

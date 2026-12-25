@@ -258,6 +258,27 @@ impl<'p, R: RngSource + Clone> RiftboundSession<'p, R> {
             .filter(|request| request.actor == actor)
     }
 
+    /// Replace the underlying RNG while preserving all physical world state and pending requests.
+    pub fn with_rng<R2>(self, rng: R2) -> RiftboundSession<'p, R2> {
+        RiftboundSession {
+            duel: self.duel.with_rng(rng),
+            pending: self.pending,
+            request_sequence: self.request_sequence,
+            moving: self.moving,
+            opening_trigger: self.opening_trigger,
+            held: self.held,
+            showdown: self.showdown,
+        }
+    }
+
+    /// Clone this session while swapping `DuelRules` for subsequent windows without altering
+    /// the currently active non-`Priority(Choice)` prompt.
+    pub fn clone_with_rules(&self, rules: Arc<DuelRules<'p>>) -> Self {
+        let mut copy = self.clone();
+        copy.duel.rules = rules;
+        copy
+    }
+
     /// Clone this session at a `Priority(Choice)` prompt and re-project its
     /// priority ballot under alternate prepared rules (e.g., `PaymentVersion::Auto`)
     /// without mutating the original session.
@@ -452,12 +473,15 @@ impl<'p, R: RngSource + Clone> RiftboundSession<'p, R> {
                         },
                     )
                     .is_ok(),
-                PriorityPrompt::OrderedStrike { .. }
+                PriorityPrompt::DeploymentObject { .. }
+                | PriorityPrompt::EquipmentHost { .. }
+                | PriorityPrompt::OrderedStrike { .. }
                 | PriorityPrompt::SpellBuff { .. }
                 | PriorityPrompt::SpellModal { .. }
                 | PriorityPrompt::SpellRepeatTarget { .. }
                 | PriorityPrompt::SpellTargetRepair { .. }
                 | PriorityPrompt::SpellZoneFirst { .. }
+                | PriorityPrompt::TriggerObjectFee { .. }
                 | PriorityPrompt::TriggerTarget(_) => choices::submit(
                     &mut self.duel.clone(),
                     *prompt,

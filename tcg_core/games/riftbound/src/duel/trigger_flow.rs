@@ -129,7 +129,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 if usage.remaining(&self.entry.world, limit, attempt)? == 0 {
                     continue;
                 }
-                if self.rules.triggers.declaration(&capture)?.usage_on_capture {
+                if capture.has_declaration()
+                    && self.rules.triggers.declaration(&capture)?.usage_on_capture
+                {
                     let usage = updated_usage.get_or_insert_with(|| self.usage.clone());
                     usage.record(&self.entry.world, limit, attempt)?;
                     capture.usage = None;

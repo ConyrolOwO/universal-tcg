@@ -38,19 +38,21 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         counter: u32,
         amount: u16,
     ) -> Result<VmOutcome> {
-        if counter == self.rules.showdown_members.empowered_counter()
-            && amount == 1
-            && (targets.is_empty() || targets == [origin.source])
-            && self.turn.priority().chain().last().is_some_and(|entry| {
-                origin.chain_item == Some(entry.id.get())
-                    && matches!(&entry.payload, Item::Activation(ability) if ability.paid.source == origin.source)
-            })
-        {
-            return if targets.is_empty() {
-                Ok(applied(0, None))
-            } else {
-                self.set_board_counter(origin.actor, origin.source, counter, 1)
-            };
+        if counter == self.rules.showdown_members.empowered_counter() {
+            if amount == 0 || targets.is_empty() {
+                return Ok(applied(0, None));
+            }
+            let mut total = 0i32;
+            for &target in targets {
+                for _ in 0..amount {
+                    let outcome = self.set_board_counter(origin.actor, target, counter, 1)?;
+                    if outcome.actual_count == 0 {
+                        break;
+                    }
+                    total = total.saturating_add(outcome.actual_count);
+                }
+            }
+            return Ok(applied(total, None));
         }
         if Some(counter) == self.rules.symbols.ctr_double_damage {
             let mut added = 0;

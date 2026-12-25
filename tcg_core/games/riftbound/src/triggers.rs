@@ -707,6 +707,7 @@ impl<'p> Triggers<'p> {
         observes: impl Fn(EntityRef) -> bool,
     ) -> Result<Vec<CapturedTrigger>, TriggerError> {
         let view = SnapshotView {
+            pack: self.pack,
             host,
             data: &[],
             subject_traits: None,
@@ -736,6 +737,7 @@ impl<'p> Triggers<'p> {
         observes: impl Fn(EntityRef) -> bool,
     ) -> Result<Vec<CapturedTrigger>, TriggerError> {
         let view = SnapshotView {
+            pack: self.pack,
             host,
             data: &[],
             subject_traits: None,
@@ -764,6 +766,7 @@ impl<'p> Triggers<'p> {
         donor: EntityRef,
     ) -> Result<Vec<CapturedTrigger>, TriggerError> {
         let view = SnapshotView {
+            pack: self.pack,
             host,
             data: &[],
             subject_traits: None,
@@ -790,7 +793,7 @@ impl<'p> Triggers<'p> {
         before: UnitBeforeCombatEvent,
         active: SeatId,
     ) -> Result<Vec<CapturedTrigger>, TriggerError> {
-        let view = SnapshotView::for_event(host, event, Some(before), self.buff_counter);
+        let view = SnapshotView::for_event(self.pack, host, event, Some(before), self.buff_counter);
         let additional = if self.death_events.contains(&Some(event.kind)) {
             self.additional_deathknells(world, &view, before.lki.entity)?
         } else {
@@ -1197,6 +1200,7 @@ impl<'p> Triggers<'p> {
                     continue;
                 };
                 let view = SnapshotView {
+                    pack: self.pack,
                     host,
                     data: &event.lki,
                     subject_traits: view.subject_traits,
@@ -1525,6 +1529,7 @@ impl<'p> Triggers<'p> {
         }
         let inputs = announcement_bindings(spec, &captured, declared_field);
         let view = SnapshotView {
+            pack: self.pack,
             host,
             data: captured.lki(),
             subject_traits: None,
@@ -1613,6 +1618,7 @@ impl<'p> Triggers<'p> {
         }
         let inputs = announcement_bindings(spec, capture, Some(field));
         let view = SnapshotView {
+            pack: self.pack,
             host,
             data: capture.lki(),
             subject_traits: None,
@@ -1695,6 +1701,7 @@ impl<'p> Triggers<'p> {
         }
         let inputs = bindings(spec, &capture.captures);
         let view = SnapshotView {
+            pack: self.pack,
             host,
             data: capture.lki(),
             subject_traits: None,
@@ -1743,6 +1750,7 @@ impl<'p> Triggers<'p> {
         let invalid_field = !self.declared_field_valid(&prepared, host)?;
         let inputs = announcement_bindings(spec, capture, prepared.declared_field);
         let view = SnapshotView {
+            pack: self.pack,
             host,
             data: capture.lki(),
             subject_traits: None,
@@ -1795,7 +1803,8 @@ impl<'p> Triggers<'p> {
             surviving.insert(group.bind.index, members);
         }
         // Quick Draw's entire effect is attachment to its one declared host.
-        let needs_host = spec.id.value == "rules-quick-draw"
+        let needs_host = (spec.id.value == "rules-quick-draw"
+            || spec.keyword.is_some_and(|key| key.name == "Quick-Draw"))
             && matches!(spec.targets.as_slice(), [target] if target.count == [1, 1] && target.bind.value == "host");
         if had_targets
             && surviving.values().all(Vec::is_empty)
@@ -1990,6 +1999,7 @@ fn condition_matches(
 }
 
 pub(crate) struct SnapshotView<'a, H> {
+    pack: &'a ArchivedGamePack,
     host: &'a H,
     data: &'a [LkiSnapshot],
     subject_traits: Option<(EntityRef, u128, bool)>,
@@ -1998,12 +2008,14 @@ pub(crate) struct SnapshotView<'a, H> {
 
 impl<'a, H> SnapshotView<'a, H> {
     pub(crate) fn for_event(
+        pack: &'a ArchivedGamePack,
         host: &'a H,
         event: &'a Event<Committed<'_>>,
         casualty: Option<UnitBeforeCombatEvent>,
         buff_counter: Option<u32>,
     ) -> Self {
         Self {
+            pack,
             host,
             data: &event.lki,
             subject_traits: casualty.map(|before| (before.lki.entity, before.traits, before.token)),
@@ -2177,7 +2189,14 @@ impl<H: ExprHost> ExprHost for SnapshotView<'_, H> {
 
     fn has_card_type(&self, entity: EntityRef, card_type: u32) -> Option<bool> {
         self.get(entity)
-            .and_then(|prior| Some(prior.derived?.types & (1u128.checked_shl(card_type)?) != 0))
+            .and_then(|prior| match prior.derived {
+                Some(derived) => Some(derived.types & (1u128.checked_shl(card_type)?) != 0),
+                None => self
+                    .pack
+                    .cards
+                    .get(prior.state.definition.0 as usize)
+                    .map(|card| crate::has_type(card, card_type)),
+            })
             .or_else(|| self.host.has_card_type(entity, card_type))
     }
 
