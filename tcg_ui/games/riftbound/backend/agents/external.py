@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import json
+import math
+import os
 import time
 import urllib.request
 from typing import Any
@@ -21,6 +23,24 @@ from ..agents.base import (
 )
 from ..engine.actions import action_from_json
 
+#: 外部推理型代理（含前沿思维链 LLM）的默认单步 HTTP 超时秒数。
+DEFAULT_EXTERNAL_TIMEOUT = 120.0
+#: 允许通过环境变量覆盖默认超时。
+EXTERNAL_TIMEOUT_ENV = "TCG_EXTERNAL_TIMEOUT"
+_VALID_VISIBILITY = frozenset({"open", "closed"})
+
+
+def _resolve_timeout(timeout: float | None) -> float:
+    """解析并校验外部代理超时秒数，支持 `TCG_EXTERNAL_TIMEOUT` 环境变量覆盖"""
+    if timeout is None:
+        raw = os.environ.get(EXTERNAL_TIMEOUT_ENV)
+        value = DEFAULT_EXTERNAL_TIMEOUT if raw is None or not raw.strip() else float(raw)
+    else:
+        value = float(timeout)
+    if not math.isfinite(value) or value <= 0.0:
+        raise ValueError(f"外部 Agent 超时必须是有限正数：{value}")
+    return value
+
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, *_args: Any, **_kwargs: Any) -> None:
@@ -34,14 +54,28 @@ class ExternalHttpAdapter:
     family = "external"
     capabilities = frozenset({CAP_EXTERNAL, CAP_POLICY})
 
-    def __init__(self, adapter_id: str, name: str, url: str, timeout: float = 10.0) -> None:
+    def __init__(
+        self,
+        adapter_id: str,
+        name: str,
+        url: str,
+        timeout: float | None = None,
+        *,
+        decklist_visibility: str | None = None,
+        rules_context: dict[str, Any] | None = None,
+    ) -> None:
         """构造适配器。
 
         Args:
             adapter_id: 适配器 id。
             name: 展示名。
             url: 本地 webhook 地址。
-            timeout: 请求超时秒数。
+            timeout: 请求超时秒数；缺省读取 `TCG_EXTERNAL_TIMEOUT` 环境变量或 120 秒。
+            decklist_visibility: 可选开闭表声明（`open` / `closed`），非空时透传给外部服务。
+            rules_context: 可选的牌面规则或支付规则上下文，非空时随单步请求一并发送。
+
+        Raises:
+            ValueError: 地址非本机 HTTP、超时无效或开闭表标记非法。
         """
         self.id = adapter_id
         self.name = name
@@ -52,8 +86,12 @@ class ExternalHttpAdapter:
             or parsed.username is not None
         ):
             raise ValueError("仅允许本机 HTTP 适配器")
+        if decklist_visibility is not None and decklist_visibility not in _VALID_VISIBILITY:
+            raise ValueError(f"decklist_visibility 必须是 open 或 closed：{decklist_visibility!r}")
         self.url = url
-        self._timeout = timeout
+        self._timeout = _resolve_timeout(timeout)
+        self._decklist_visibility = decklist_visibility
+        self._rules_context = dict(rules_context) if rules_context is not None else None
         self.budgets = (
             Budget(
                 "default",
@@ -62,6 +100,11 @@ class ExternalHttpAdapter:
                 None,
             ),
         )
+
+    @property
+    def timeout(self) -> float:
+        """生效中的 HTTP 请求超时秒数"""
+        return self._timeout
 
     @property
     def ready(self) -> bool:
@@ -134,14 +177,17 @@ class ExternalHttpAdapter:
         ):
             raise AgentUnavailable("外部 Agent 需要当前行动方的单席视图")
         started = time.perf_counter()
-        data = self._post(
-            {
-                "agent": self.id,
-                "budget": budget.id,
-                "acting_seat": ctx.acting_seat,
-                "state": ctx.state,
-            }
-        )
+        packet: dict[str, Any] = {
+            "agent": self.id,
+            "budget": budget.id,
+            "acting_seat": ctx.acting_seat,
+            "state": ctx.state,
+        }
+        if self._decklist_visibility is not None:
+            packet["decklist_visibility"] = self._decklist_visibility
+        if self._rules_context is not None:
+            packet["rules_context"] = dict(self._rules_context)
+        data = self._post(packet)
         if "action" not in data:
             raise AgentUnavailable(f"外部 Agent {self.id} 响应缺少 action 字段")
         try:

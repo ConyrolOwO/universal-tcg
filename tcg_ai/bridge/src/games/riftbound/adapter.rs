@@ -23,10 +23,10 @@ use tcg_ir::vm::ChoiceAnswer;
 use tcg_riftbound::{
     ballots::PriorityActionKind,
     duel::{
-        Duel, DuelObservation, Item, PriorityPrompt, RiftboundSession, SessionInput, SessionPhase,
-        SessionProgress, SessionRequest,
+        Duel, DuelObservation, DuelRules, Item, PriorityPrompt, RiftboundSession, SessionInput,
+        SessionPhase, SessionProgress, SessionRequest,
     },
-    resources::RuneActionKind,
+    resources::{PaymentVersion, RuneActionKind},
     setup::{MULLIGAN_ACTION, Opening, OpeningProgress, PreparedOpening, SeatZone},
 };
 
@@ -462,6 +462,7 @@ pub type TacticalActionBatch = (Vec<BridgeAction>, Vec<[f32; MAX_CANDIDATES]>, V
 /// Rayon-parallel environment pool for Riftbound V136 tournament matches.
 pub struct RiftboundEnvPoolCore {
     pub pack: &'static LoadedPack,
+    pub rules: Arc<DuelRules<'static>>,
     pub decks: Arc<[LoadedDeck]>,
     pub personas: Vec<TacticalPersona>,
     pub folding: FoldingConfig,
@@ -478,11 +479,40 @@ impl RiftboundEnvPoolCore {
         enable_privileged: bool,
         folding: FoldingConfig,
     ) -> Result<Self, String> {
+        Self::new_with_payment(
+            pack_path,
+            decks_dir,
+            num_envs,
+            enable_privileged,
+            folding,
+            PaymentVersion::Legacy,
+        )
+    }
+
+    pub fn new_with_payment(
+        pack_path: &Path,
+        decks_dir: &Path,
+        num_envs: usize,
+        enable_privileged: bool,
+        folding: FoldingConfig,
+        payment_version: PaymentVersion,
+    ) -> Result<Self, String> {
         let (pack, decks) = load_pack_and_decks(pack_path, decks_dir)?;
+        let rules = if payment_version == pack.default_rules.payment_version() {
+            Arc::clone(&pack.default_rules)
+        } else {
+            DuelRules::prepare_with_payment(
+                &pack.view,
+                pack.default_rules.zones(),
+                payment_version,
+            )
+            .map_err(|e| e.to_string())?
+        };
         let slots = (0..num_envs).map(RiftboundEnvSlot::new_empty).collect();
         let personas = PersonaSuite::default_suite().personas;
         Ok(Self {
             pack,
+            rules,
             decks: decks.into(),
             personas,
             folding,
@@ -490,6 +520,10 @@ impl RiftboundEnvPoolCore {
             max_decisions_per_game: 1024,
             slots,
         })
+    }
+
+    pub fn payment_version(&self) -> PaymentVersion {
+        self.rules.payment_version()
     }
 
     pub fn card_struct_features(&self) -> &[f32] {
@@ -549,6 +583,7 @@ impl RiftboundEnvPoolCore {
             ));
         }
         let pack = self.pack;
+        let rules = &self.rules;
         let decks = &self.decks;
         let personas = &self.personas;
         let folding = self.folding;
@@ -564,6 +599,7 @@ impl RiftboundEnvPoolCore {
                 reset_single_slot(
                     slot,
                     pack,
+                    rules,
                     decks,
                     personas,
                     da,
@@ -608,6 +644,7 @@ impl RiftboundEnvPoolCore {
             );
         }
         let pack = self.pack;
+        let rules = &self.rules;
         let decks = &self.decks;
         let personas = &self.personas;
         let folding = self.folding;
@@ -620,6 +657,7 @@ impl RiftboundEnvPoolCore {
                 reset_single_slot(
                     slot,
                     pack,
+                    rules,
                     decks,
                     personas,
                     da,
@@ -645,6 +683,7 @@ impl RiftboundEnvPoolCore {
             ));
         }
         let pack = self.pack;
+        let rules = &self.rules;
         let decks = &self.decks;
         let folding = self.folding;
         let enable_priv = self.enable_privileged;
@@ -655,7 +694,16 @@ impl RiftboundEnvPoolCore {
             .par_iter_mut()
             .zip(actions.par_iter())
             .map(|(slot, action)| {
-                step_single_slot(slot, pack, decks, action, folding, enable_priv, max_dec)
+                step_single_slot(
+                    slot,
+                    pack,
+                    rules,
+                    decks,
+                    action,
+                    folding,
+                    enable_priv,
+                    max_dec,
+                )
             })
             .collect();
         Ok(statuses)
@@ -858,6 +906,7 @@ fn publish_opening_mulligan(
 fn reset_single_slot(
     slot: &mut RiftboundEnvSlot,
     pack: &'static LoadedPack,
+    rules: &Arc<DuelRules<'static>>,
     decks: &[LoadedDeck],
     personas: &[TacticalPersona],
     da: usize,
@@ -943,7 +992,7 @@ fn reset_single_slot(
         .into_beginning()
         .ok_or_else(|| "opening did not transition into beginning".to_owned())
         .and_then(|entry| {
-            Duel::from_prepared(&pack.view, entry, Arc::clone(&pack.default_rules))
+            Duel::from_prepared(&pack.view, entry, Arc::clone(rules))
                 .map_err(|e| format!("duel init: {e}"))
         });
 
@@ -1146,9 +1195,11 @@ pub(super) fn revise_history_event<R: RngSource + Clone>(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn step_opening_slot(
     slot: &mut RiftboundEnvSlot,
     pack: &LoadedPack,
+    rules: &Arc<DuelRules<'static>>,
     decks: &[LoadedDeck],
     action: &BridgeAction,
     folding: FoldingConfig,
@@ -1248,8 +1299,7 @@ fn step_opening_slot(
             let Some(entry) = opening.into_beginning() else {
                 return fail(slot, "opening did not transition into beginning".into());
             };
-            let duel = match Duel::from_prepared(&pack.view, entry, Arc::clone(&pack.default_rules))
-            {
+            let duel = match Duel::from_prepared(&pack.view, entry, Arc::clone(rules)) {
                 Ok(duel) => duel,
                 Err(err) => return fail(slot, format!("duel init: {err}")),
             };
@@ -1259,9 +1309,11 @@ fn step_opening_slot(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn step_single_slot(
     slot: &mut RiftboundEnvSlot,
     pack: &LoadedPack,
+    rules: &Arc<DuelRules<'static>>,
     decks: &[LoadedDeck],
     action: &BridgeAction,
     folding: FoldingConfig,
@@ -1281,7 +1333,16 @@ fn step_single_slot(
     }
 
     if slot.opening.is_some() {
-        return step_opening_slot(slot, pack, decks, action, folding, enable_priv, max_dec);
+        return step_opening_slot(
+            slot,
+            pack,
+            rules,
+            decks,
+            action,
+            folding,
+            enable_priv,
+            max_dec,
+        );
     }
 
     let (Some(session), Some(req)) = (slot.session.as_mut(), slot.pending) else {

@@ -133,7 +133,7 @@ impl PySearch {
 #[pymethods]
 impl PySearch {
     #[new]
-    #[pyo3(signature=(pool,slots,*,num_worlds=16,seed=0,options=None,assignments=None,weights=None,hypotheses=None,elapsed_us=0,synergy_sidecar=None,synergy_permute_seed=None,exact_world=false,enable_transition=false))]
+    #[pyo3(signature=(pool,slots,*,num_worlds=16,seed=0,options=None,assignments=None,weights=None,hypotheses=None,elapsed_us=0,synergy_sidecar=None,synergy_permute_seed=None,exact_world=false,enable_transition=false,hypothesis_specs=None))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         pool: &Feat4EnvPool,
@@ -149,15 +149,24 @@ impl PySearch {
         synergy_permute_seed: Option<u64>,
         exact_world: bool,
         enable_transition: bool,
+        hypothesis_specs: Option<Vec<Vec<String>>>,
     ) -> PyResult<Self> {
         let started = Instant::now();
         let mut budget = budget(options)?;
         if synergy_permute_seed.is_some() && synergy_sidecar.is_none() {
             return Err(bad("synergy_permute_seed requires synergy_sidecar"));
         }
-        if exact_world && (assignments.is_some() || weights.is_some() || hypotheses.is_some()) {
+        if hypotheses.is_some() && hypothesis_specs.is_some() {
+            return Err(bad("hypotheses and hypothesis_specs are mutually exclusive"));
+        }
+        if exact_world
+            && (assignments.is_some()
+                || weights.is_some()
+                || hypotheses.is_some()
+                || hypothesis_specs.is_some())
+        {
             return Err(bad(
-                "exact_world=True cannot be combined with assignments, weights, or hypotheses",
+                "exact_world=True cannot be combined with assignments, weights, hypotheses, or hypothesis_specs",
             ));
         }
         if slots.is_empty()
@@ -166,6 +175,7 @@ impl PySearch {
                 assignments.as_ref().map(Vec::len),
                 weights.as_ref().map(Vec::len),
                 hypotheses.as_ref().map(Vec::len),
+                hypothesis_specs.as_ref().map(Vec::len),
             ]
             .into_iter()
             .flatten()
@@ -236,15 +246,36 @@ impl PySearch {
                     mcts::start_exact(root, seat_decks, input).map_err(bad)?,
                 ));
             } else {
-                let decks: Option<Vec<&LoadedDeck>> = hypotheses
+                let owned_hypotheses: Option<Vec<LoadedDeck>> = hypothesis_specs
                     .as_ref()
                     .map(|rows| {
                         rows[i]
                             .iter()
-                            .map(|&id| pool.deck(id))
-                            .collect::<PyResult<_>>()
+                            .enumerate()
+                            .map(|(w, raw)| {
+                                mcts::parse_hypothesis_deck(
+                                    root.pack,
+                                    raw,
+                                    &format!("hypothesis-s{slot}-w{w}"),
+                                )
+                            })
+                            .collect::<Result<Vec<_>, _>>()
                     })
-                    .transpose()?;
+                    .transpose()
+                    .map_err(bad)?;
+                let decks: Option<Vec<&LoadedDeck>> = if let Some(ref owned) = owned_hypotheses {
+                    Some(owned.iter().collect())
+                } else {
+                    hypotheses
+                        .as_ref()
+                        .map(|rows| {
+                            rows[i]
+                                .iter()
+                                .map(|&id| pool.deck(id))
+                                .collect::<PyResult<_>>()
+                        })
+                        .transpose()?
+                };
                 let input = SearchInput {
                     worlds: assignments
                         .as_ref()

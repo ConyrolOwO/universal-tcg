@@ -2,7 +2,7 @@
 
 use std::collections::BTreeMap;
 
-use tcg_riftbound::duel::DeterminizationDeck;
+use tcg_riftbound::duel::{DeterminizationDeck, DuelRules};
 
 use super::{
     Arc, BridgeAction, CARD_ID_OFFSET, CardDefId, ChoiceSchema, FoldingConfig, HashSet, LoadedDeck,
@@ -17,6 +17,7 @@ pub struct SearchPosition {
     slot: RiftboundEnvSlot,
     actor: SeatId,
     pack: &'static LoadedPack,
+    rules: Arc<DuelRules<'static>>,
     decks: Arc<[LoadedDeck]>,
     folding: FoldingConfig,
     max_decisions: u32,
@@ -77,6 +78,7 @@ impl RiftboundEnvPoolCore {
                     slot,
                     actor: request.actor,
                     pack: self.pack,
+                    rules: Arc::clone(&self.rules),
                     decks: Arc::clone(&self.decks),
                     folding: FoldingConfig {
                         record_trace: false,
@@ -150,6 +152,7 @@ impl SearchPosition {
         let status = step_single_slot(
             &mut self.slot,
             self.pack,
+            &self.rules,
             &self.decks,
             action,
             self.folding,

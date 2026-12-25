@@ -29,7 +29,24 @@ _LEGACY_DISABLED = {
     "num_syn_bits": 0,
     "syn_entity_scalars": 0,
     "transition_dim": 0,
+    "value_head_residual_dim": 0,
 }
+
+# 精确枚举历史已发布快照对应的字段省略集，拒绝任意非法部分缺失。
+_LEGACY_OMITTED_SETS: tuple[tuple[str, ...], ...] = (
+    ("value_head_residual_dim",),
+    ("use_deck_summary",),
+    ("use_deck_summary", "value_head_residual_dim"),
+    (
+        "use_deck_summary",
+        "own_deck_only",
+        "deck_graph",
+        "num_syn_bits",
+        "syn_entity_scalars",
+        "transition_dim",
+    ),
+    tuple(_LEGACY_DISABLED),
+)
 
 
 def hypergeom_prob(k: float, n: float, h: float) -> float:
@@ -52,13 +69,13 @@ def hypergeom_prob(k: float, n: float, h: float) -> float:
 
 
 def _matches_legacy_config(actual: str | None, current: str) -> bool:
-    """从当前配置重建两种受支持的历史序列化结果，拒绝任意组合的字段缺失。"""
+    """从当前配置重建受支持的历史序列化结果，拒绝任意组合的字段缺失。"""
     config = json.loads(current)
     for key, disabled in _LEGACY_DISABLED.items():
         value = config.get(key)
         if type(value) is not type(disabled) or value != disabled:
             return False
-    for omitted in (("use_deck_summary",), _LEGACY_DISABLED):
+    for omitted in _LEGACY_OMITTED_SETS:
         historical = {key: value for key, value in config.items() if key not in omitted}
         if actual == json.dumps(historical, sort_keys=True, separators=(",", ":")):
             return True

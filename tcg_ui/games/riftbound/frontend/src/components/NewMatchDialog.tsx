@@ -1,7 +1,7 @@
 import { useState } from 'react';
 
 import type { Config, ConfigAgent } from '../api/types';
-import { deckBudget, M1_MODEL_ID, M1_SEARCH_HINT } from '../lib/searchBudget';
+import { deckBudget, isM1Agent, M1_SEARCH_HINT } from '../lib/searchBudget';
 
 type Mode = 'pve' | 'ai_vs_ai' | 'hotseat';
 type FirstSeat = 'random' | '0' | '1';
@@ -68,12 +68,12 @@ export function NewMatchDialog({
   const seat1 = agents.find((agent) => agent.id === seat1Id);
   const deckForSeat0 = decks.find((deck) => deck.id === deck0Id);
   const deckForSeat1 = decks.find((deck) => deck.id === deck1Id);
-  const opponentBudget = deckBudget(opponentAgent, deckForSeat1, budget);
-  const seat0Budget = deckBudget(seat0, deckForSeat0, seat0Search);
-  const seat1Budget = deckBudget(seat1, deckForSeat1, seat1Search);
+  const opponentBudget = deckBudget(opponentAgent, deckForSeat1, budget, config.default_model);
+  const seat0Budget = deckBudget(seat0, deckForSeat0, seat0Search, config.default_model);
+  const seat1Budget = deckBudget(seat1, deckForSeat1, seat1Search, config.default_model);
   const ready = mode === 'hotseat' || (mode === 'pve' ? opponentAgent?.ready : seat0?.ready && seat1?.ready);
-  const usesM1 = mode === 'pve' ? opponentId === M1_MODEL_ID
-    : mode === 'ai_vs_ai' && [seat0Id, seat1Id].includes(M1_MODEL_ID);
+  const usesM1 = mode === 'pve' ? isM1Agent(opponentAgent, config.default_model)
+    : mode === 'ai_vs_ai' && [seat0, seat1].some((agent) => isM1Agent(agent, config.default_model));
 
   const firstSeatValue = firstSeat === 'random' ? 'random' : Number(firstSeat);
 

@@ -18,6 +18,40 @@ M1_BASELINE = "M1_star_pureB"
 STATIC_ROOT = Path(__file__).resolve().parents[1] / "frontend" / "dist"
 _ENV_PREFIX = "RIFTBOUND_WORKBENCH_"
 
+_KNOWN_DISPLAY_NAMES: dict[str, str] = {
+    "M1_star_pureB": "M1* Pure-B",
+    "nemesis_v2_u13723": "Nemesis V2 (u13723)",
+}
+
+
+def adapter_id_for_model(model_id: str) -> str:
+    """将发行清单模型 ID 映射为工作台适配器 ID。
+
+    Args:
+        model_id: 发行清单中的 `model_id`。
+
+    Returns:
+        工作台适配器 ID（保留 `M1_star_pureB` 的既有标识）。
+    """
+    if model_id == M1_BASELINE:
+        return M1_MODEL_ID
+    return f"v4_{model_id}"
+
+
+def display_name_for_model(model_id: str, entry: dict | None = None) -> str:
+    """解析模型的可读展示名。
+
+    Args:
+        model_id: 发行清单中的 `model_id`。
+        entry: 可选的发行清单模型条目。
+
+    Returns:
+        面向工作台界面的模型名称。
+    """
+    if entry and isinstance(entry.get("display_name"), str) and entry["display_name"].strip():
+        return entry["display_name"].strip()
+    return _KNOWN_DISPLAY_NAMES.get(model_id, model_id)
+
 
 @dataclass(frozen=True)
 class WorkbenchConfig:
@@ -40,6 +74,7 @@ class WorkbenchConfig:
         embeddings_path: 冻结卡文向量。
         embeddings_meta_path: 与向量逐行对应的索引。
         belief_path: 可选的校准读牌权重。
+        cot_adapter_path: 可选的 V8.5 思维链旁路适配器路径（默认 None，未配置时零开销跳过）。
         device: 推理设备。
         host: 本机监听地址。
         port: 候选工作台端口。
@@ -64,6 +99,11 @@ class WorkbenchConfig:
     embeddings_path: Path | None = None
     embeddings_meta_path: Path | None = None
     belief_path: Path | None = None
+    cot_adapter_path: Path | None = None
+    baseline_model_id: str = M1_BASELINE
+    baseline_adapter_id: str = M1_MODEL_ID
+    baseline_display_name: str = "M1* Pure-B"
+    secondary_models: tuple[tuple[str, str, Path], ...] = ()
     device: str = "cpu"
     host: str = "127.0.0.1"
     port: int = 8782
@@ -93,6 +133,14 @@ def _tool(key: str, names: tuple[str, ...]) -> Path | None:
         if executable := shutil.which(name):
             return Path(executable).resolve()
     return None
+
+
+def _optional_cot_adapter_path() -> Path | None:
+    """读取可选的 V8.5 思维链旁路适配器路径（环境变量未配置时返回 None）。"""
+    raw = (os.environ.get("TCG_COT_ADAPTER_PATH") or os.environ.get(_ENV_PREFIX + "COT_ADAPTER_PATH") or "").strip()
+    if not raw:
+        return None
+    return Path(raw).expanduser().resolve()
 
 
 def _check(label: str, actual: object, expected: object) -> None:
@@ -153,10 +201,12 @@ def _tournament(root: Path, release: dict) -> tuple[Path, tuple[tuple[str, str],
     return folder, tuple((row["deck_id"], row["file_sha256"]) for row in rows)
 
 
-def _ai_assets(root: Path, release: dict) -> dict[str, Path | bytes]:
+def _ai_assets(root: Path, release: dict) -> dict[str, object]:
     pack = release["pack"]
-    _check("默认模型", release["inference_baseline"], M1_BASELINE)
-    model = release_entry(release, M1_BASELINE)
+    baseline = str(release["inference_baseline"]).strip()
+    if not baseline:
+        raise ValueError("发行清单缺少 inference_baseline")
+    model = release_entry(release, baseline)
     _check("模型类型", model["kind"], "inference_safetensors")
     _check("模型特征", model["feature_set"], ["feat4", "trans28.v1"])
     _check("模型重排头", model["has_reranker"], True)
@@ -166,15 +216,31 @@ def _ai_assets(root: Path, release: dict) -> dict[str, Path | bytes]:
     _check("向量卡序", embeddings["ordered_card_ids_sha256"], pack["ordered_card_ids_sha256"])
     _check("向量规则包", embeddings["pack_sha256"], pack["sha256"])
     _check("模型向量", model["embedding_sha256"], embeddings["sha256"])
-    paths = {
+    paths: dict[str, object] = {
         "weights_path": _asset(root, model),
         "embeddings_path": _asset(root, embeddings),
         "embeddings_meta_path": _asset(root, embeddings["index"]),
+        "baseline_model_id": baseline,
+        "baseline_adapter_id": adapter_id_for_model(baseline),
+        "baseline_display_name": display_name_for_model(baseline, model),
     }
     from tcg_ai.common.cli.check_env import _embeddings, _inference
 
     _embeddings(release, {"embeddings": paths["embeddings_path"], "embeddings_meta": paths["embeddings_meta_path"]})
     _inference(paths["weights_path"], model, release)
+
+    # 默认模型升级后仍保留 M1_star_pureB 作为次级可选对手与旧回放别名（文件存在时才挂载）。
+    secondary: list[tuple[str, str, Path]] = []
+    if baseline != M1_BASELINE:
+        try:
+            legacy_entry = release_entry(release, M1_BASELINE)
+            legacy_path = _asset(root, legacy_entry)
+            _inference(legacy_path, legacy_entry, release)
+            secondary.append((M1_MODEL_ID, display_name_for_model(M1_BASELINE, legacy_entry), legacy_path))
+        except (KeyError, FileNotFoundError):
+            pass
+    paths["secondary_models"] = tuple(secondary)
+
     ui = release["ui"]
     if belief := ui.get("belief"):
         _check("读牌模型规则包", belief["pack_sha256"], pack["sha256"])
@@ -231,6 +297,7 @@ def load_config(*, no_ai: bool = False) -> WorkbenchConfig:
             zh_catalog_path=zh,
             catalog_db=_asset(root, release_entry(release, "catalog")),
             ai_enabled=not no_ai,
+            cot_adapter_path=None if no_ai else _optional_cot_adapter_path(),
             device=os.environ.get(_ENV_PREFIX + "DEVICE", "cpu"),
             host=os.environ.get(_ENV_PREFIX + "HOST", "127.0.0.1"),
             port=int(os.environ.get(_ENV_PREFIX + "PORT", "8782")),

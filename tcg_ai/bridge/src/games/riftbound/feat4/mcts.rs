@@ -708,6 +708,56 @@ pub struct SearchInput<'a> {
     pub synergy: Option<Arc<LoadedSynergySidecar>>,
 }
 
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum HypothesisDeckJson {
+    Wrapped {
+        deck_id: Option<String>,
+        deck: tcg_pack::DeckSpec,
+    },
+    Plain(tcg_pack::DeckSpec),
+}
+
+/// Parse one in-memory JSON `DeckSpec` (or `{deck_id, deck}` wrapper) into a
+/// `LoadedDeck` using the verified pack mapping. Never touches `pool.catalog`
+/// or private deck files on disk.
+pub fn parse_hypothesis_deck(
+    pack: &LoadedPack,
+    raw_json: &str,
+    fallback_id: &str,
+) -> Result<LoadedDeck, String> {
+    let (raw_id, spec) = match serde_json::from_str::<HypothesisDeckJson>(raw_json) {
+        Ok(HypothesisDeckJson::Wrapped { deck_id, deck }) => (deck_id, deck),
+        Ok(HypothesisDeckJson::Plain(deck)) => (None, deck),
+        Err(err) => return Err(format!("invalid hypothesis deck JSON: {err}")),
+    };
+    let deck_id = raw_id
+        .filter(|id| !id.trim().is_empty())
+        .unwrap_or_else(|| fallback_id.to_owned());
+    let count_sections = |sections: &[&str]| -> Result<BTreeMap<CardDefId, u16>, String> {
+        let mut counts = BTreeMap::new();
+        for &section in sections {
+            for entry in spec.sections.get(section).into_iter().flatten() {
+                let &def = pack.id_to_def.get(&entry.card_id).ok_or_else(|| {
+                    format!(
+                        "unknown card {} in section {section} of hypothesis {deck_id}",
+                        entry.card_id
+                    )
+                })?;
+                *counts.entry(def).or_insert(0) += u16::from(entry.count);
+            }
+        }
+        Ok(counts)
+    };
+    Ok(LoadedDeck {
+        main_counts: count_sections(&["main", "chosen_champion"])?,
+        rune_counts: count_sections(&["runes"])?,
+        battlefield_counts: count_sections(&["battlefields"])?,
+        deck_id,
+        spec,
+    })
+}
+
 pub fn start(root: SearchRoot<'_>, input: SearchInput<'_>) -> Result<RiftSearch, String> {
     let begin = Instant::now();
     let start = begin

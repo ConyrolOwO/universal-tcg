@@ -1663,6 +1663,10 @@ def _friendly_agent_name(agent_id: str) -> str:
     known = {
         "human": "你",
         "v4_M1_star_pureB": "M1* Pure-B",
+        "M1_star_pureB": "M1* Pure-B",
+        "v4_nemesis_v2_u13723": "Nemesis V2 (u13723)",
+        "nemesis_v2_u13723": "Nemesis V2 (u13723)",
+        "blind_ai": "AI 对手（盲测）",
         "tactical": "战术启发式",
         "legacy_tactical": "旧版启发式",
     }

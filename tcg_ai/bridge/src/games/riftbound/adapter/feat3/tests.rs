@@ -278,7 +278,16 @@ fn v136_rune_folding_preserves_public_actions_and_native_trace_across_symmetric_
     assert_ne!(public_index(&slot, last), last);
     let mut traced = slot.clone();
     let action = BridgeAction::Option(public_index(&traced, last));
-    let status = step_single_slot(&mut traced, pack, &decks, &action, folding, false, 100);
+    let status = step_single_slot(
+        &mut traced,
+        pack,
+        &pack.default_rules,
+        &decks,
+        &action,
+        folding,
+        false,
+        100,
+    );
     assert!(status.error.is_none(), "{status:?}");
     assert_eq!(traced.trace[0].action, BridgeAction::Option(last));
 
@@ -808,6 +817,7 @@ fn v136_public_history_backfills_announced_card_and_paid_energy_across_viewers()
     let status = step_single_slot(
         &mut slot,
         pack,
+        &pack.default_rules,
         &decks,
         &BridgeAction::Option(index as u16),
         folding,

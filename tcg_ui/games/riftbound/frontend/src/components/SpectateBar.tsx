@@ -1,12 +1,15 @@
 import { useEffect, useState } from 'react';
 
+import type { CalibrationTier } from '../api/client';
 import { useMatch } from '../state/match';
 
-/** 观战 / 复盘控制条：单步、自动播放、调速、时间轴预览、接管、分叉、导出。 */
+/** 观战 / 复盘控制条：单步、自动播放、调速、时间轴预览、接管、分叉、导出与标定标注。 */
 export function SpectateBar() {
   const m = useMatch();
   const view = m.view;
   const [scrub, setScrub] = useState(0);
+  const [playerTier, setPlayerTier] = useState<CalibrationTier | ''>('');
+  const [pairId, setPairId] = useState('');
   useEffect(() => {
     setScrub(view?.step ?? 0);
   }, [view?.step, view?.match_id]);
@@ -76,8 +79,39 @@ export function SpectateBar() {
       <button type="button" className="btn btn--sm" onClick={() => void m.fork()} disabled={view.mode !== 'replay' || thinking}>
         从此处分叉
       </button>
-      <button type="button" className="btn btn--sm" onClick={() => void m.exportLog()}>
+      <select
+        aria-label="复盘导出玩家分段"
+        value={playerTier}
+        onChange={(event) => setPlayerTier(event.target.value as CalibrationTier | '')}
+        title="可选：导出对局 JSON 时附加真人标定分段（直连 human_calibration.py）"
+        style={{ height: '26px', fontSize: '12px' }}
+      >
+        <option value="">分段：不标</option>
+        <option value="casual">普通 casual</option>
+        <option value="skilled">熟练 skilled</option>
+        <option value="competitive">竞技 competitive</option>
+      </select>
+      <input
+        type="text"
+        aria-label="复盘导出配对编号"
+        placeholder="pair_id"
+        maxLength={64}
+        value={pairId}
+        onChange={(event) => setPairId(event.target.value)}
+        title="可选：配对先/后手编号"
+        style={{ width: '78px', height: '26px', fontSize: '12px', padding: '0 6px' }}
+      />
+      <button type="button" className="btn btn--sm" onClick={() => void m.exportLog({ playerTier, pairId })}>
         导出 JSON
+      </button>
+      <button
+        type="button"
+        className="btn btn--sm"
+        onClick={() => void m.exportMistakes()}
+        disabled={view.step === 0 || thinking}
+        title="导出整局 >=8 pp 非弃权错题库 JSONL"
+      >
+        导出错题
       </button>
       <button type="button" className="btn btn--sm btn--primary" onClick={m.openVideoDialog} disabled={view.mode !== 'replay' || thinking}>
         导出视频

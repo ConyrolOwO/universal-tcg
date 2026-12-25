@@ -8,6 +8,7 @@ use pyo3::{
     prelude::*,
     types::PyDict,
 };
+use tcg_riftbound::resources::PaymentVersion;
 
 use crate::{
     common::{
@@ -52,7 +53,7 @@ impl PyRiftboundEnvPool {
 #[pymethods]
 impl PyRiftboundEnvPool {
     #[new]
-    #[pyo3(signature = (pack_path, decks_dir, num_envs, enable_privileged=false, fold_forced_single=true, record_trace=false, fold_equivalent_runes=true, expose_mulligan=false))]
+    #[pyo3(signature = (pack_path, decks_dir, num_envs, enable_privileged=false, fold_forced_single=true, record_trace=false, fold_equivalent_runes=true, expose_mulligan=false, payment_version=0))]
     #[allow(clippy::too_many_arguments)]
     fn new(
         pack_path: String,
@@ -63,7 +64,18 @@ impl PyRiftboundEnvPool {
         record_trace: bool,
         fold_equivalent_runes: bool,
         expose_mulligan: bool,
+        payment_version: u8,
     ) -> PyResult<Self> {
+        let payment_version = match payment_version {
+            0 => PaymentVersion::Legacy,
+            1 => PaymentVersion::Overlap,
+            2 => PaymentVersion::Auto,
+            _ => {
+                return Err(PyValueError::new_err(
+                    "payment_version must be 0 (Legacy), 1 (Overlap) or 2 (Auto)",
+                ));
+            }
+        };
         let folding = FoldingConfig {
             fold_forced_single,
             record_trace,
@@ -71,17 +83,23 @@ impl PyRiftboundEnvPool {
             expose_mulligan,
             ..FoldingConfig::default()
         };
-        let core = RiftboundEnvPoolCore::new(
+        let core = RiftboundEnvPoolCore::new_with_payment(
             &PathBuf::from(pack_path),
             &PathBuf::from(decks_dir),
             num_envs,
             enable_privileged,
             folding,
+            payment_version,
         )
         .map_err(PyRuntimeError::new_err)?;
         Ok(Self {
             core: Mutex::new(core),
         })
+    }
+
+    #[getter]
+    fn payment_version(&self) -> PyResult<u8> {
+        Ok(self.lock_core()?.payment_version() as u8)
     }
 
     #[getter]

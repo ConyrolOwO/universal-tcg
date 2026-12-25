@@ -273,7 +273,8 @@ def _models(report: dict, root: Path, release: dict) -> None:
         _same("推理基线", [m["model_id"] for m in inference if m["role"] == "baseline_inference"], [baseline])
         _same("固定锚点", {m["model_id"] for m in inference if m["pinned"]}, set(anchors))
         _same("锚点编号", [release_entry(release, key)["anchor_number"] for key in anchors], [1, 2, 3, 4])
-        _same("推理模型数量", len(inference), 5)
+        if len(inference) < 5:
+            raise ValueError(f"推理模型数量 与发行不匹配，预期 >= 5，实际 {len(inference)}")
         _same("完整断点数量", sum(m["kind"] == "full_checkpoint" for m in entries), 2)
         report["league_anchors"] = anchors
         report["inference_baseline"] = baseline

@@ -92,6 +92,8 @@ class AgentRegistry:
         """
         self._adapters: dict[str, Any] = {HUMAN: HumanAdapter()}
         self._trusted: tuple[Any, ...] = ()
+        self._default_id: str = HUMAN
+        self._secondary_ids: tuple[str, ...] = ()
         if not cfg.ai_enabled:
             return
         from tcg_ai.games.riftbound.adapters.m1 import M1Runtime
@@ -100,20 +102,44 @@ class AgentRegistry:
         from .m1 import Feat4EnvMirror, M1Adapter
 
         self.runtime = M1Runtime(cfg, bridge, catalog.name)
-        self._adapters[M1_MODEL_ID] = M1Adapter(
-            M1_MODEL_ID,
-            "M1* Pure-B",
+        primary_id = cfg.baseline_adapter_id or M1_MODEL_ID
+        primary_name = cfg.baseline_display_name or "M1* Pure-B"
+        self._adapters[primary_id] = M1Adapter(
+            primary_id,
+            primary_name,
             cfg.weights_path,
             lambda: Feat4EnvMirror(
                 bridge, cfg.pack_path, decks_dir, tournament_fingerprints=cfg.tournament_fingerprints
             ),
             runtime=self.runtime,
             note="feat4 + trans28.v1 公开推理权重",
+            is_primary_m1=True,
         )
+        self._default_id = primary_id
+
+        secondary_ids: list[str] = []
+        for sec_id, sec_name, sec_path in cfg.secondary_models:
+            if sec_id in self._adapters:
+                continue
+            self._adapters[sec_id] = M1Adapter(
+                sec_id,
+                sec_name,
+                sec_path,
+                lambda: Feat4EnvMirror(
+                    bridge, cfg.pack_path, decks_dir, tournament_fingerprints=cfg.tournament_fingerprints
+                ),
+                runtime=self.runtime,
+                note="feat4 + trans28.v1 历史基线权重",
+                is_primary_m1=True,
+            )
+            secondary_ids.append(sec_id)
+        self._secondary_ids = tuple(secondary_ids)
+
         self._adapters["tactical"] = HeuristicAdapter("tactical", "战术教师")
         self._adapters["legacy_tactical"] = HeuristicAdapter("legacy_tactical", "单步战术教师", legacy=True)
         # 按本机装配出的实例身份授权。标识、family、能力声明均不提供信任。
-        self._trusted = tuple(self._adapters[key] for key in (M1_MODEL_ID, "tactical", "legacy_tactical"))
+        trusted_keys = (primary_id, *self._secondary_ids, "tactical", "legacy_tactical")
+        self._trusted = tuple(self._adapters[key] for key in trusted_keys)
         if external := os.environ.get("RIFTBOUND_WORKBENCH_EXTERNAL_AGENTS"):
             from .external import ExternalHttpAdapter
 
@@ -167,9 +193,9 @@ class AgentRegistry:
         """取本次运行的默认选手
 
         Returns:
-            人机模式使用 M1，双人模式只提供本机手控。
+            人机模式使用当前发行默认推理模型，双人模式只提供本机手控。
         """
-        return M1_MODEL_ID if M1_MODEL_ID in self._adapters else HUMAN
+        return self._default_id if self._default_id in self._adapters else HUMAN
 
     def warmup(self, adapter_id: str) -> None:
         """预加载指定模型的推理服务。
@@ -183,16 +209,17 @@ class AgentRegistry:
             loader()
 
     def list_json(self) -> list[dict[str, Any]]:
-        """默认仅列出人类和当前默认模型，设置 RIFTBOUND_WORKBENCH_SHOW_ALL_MODELS=1 可恢复完整列表。
+        """默认列出人类、当前默认模型与保留的历史基线，设置 RIFTBOUND_WORKBENCH_SHOW_ALL_MODELS=1 可恢复完整列表。
 
         Returns:
             适配器描述列表。
         """
         show_all = os.environ.get(_ENV_SHOW_ALL_MODELS) == "1"
         default_id = self.default_id()
+        visible_ids = {HUMAN, default_id, *self._secondary_ids}
         out: list[dict[str, Any]] = []
         for adapter in self._adapters.values():
-            if not show_all and adapter.id not in (HUMAN, default_id):
+            if not show_all and adapter.id not in visible_ids:
                 continue
             out.append(
                 {

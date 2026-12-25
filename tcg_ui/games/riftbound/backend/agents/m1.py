@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import logging
 import math
 import time
 from dataclasses import dataclass
@@ -12,8 +13,13 @@ from typing import Any
 
 import numpy as np
 
+from tcg_ai.common.assets import REPO_ROOT
 from tcg_ai.common.search.feat4 import TransitionSearchUnavailable
 from tcg_ai.games.riftbound.adapters.m1 import M1Runtime
+from tcg_ai.games.riftbound.search.closed_deck import (
+    ClosedDeckPosterior,
+    extract_public_opponent_observation,
+)
 from tcg_ui.games.riftbound.backend.agents.base import (
     CAP_BELIEF,
     CAP_DECODE_MODES,
@@ -26,18 +32,22 @@ from tcg_ui.games.riftbound.backend.agents.base import (
     Decision,
     budget_of,
 )
-from tcg_ui.games.riftbound.backend.agents.m1_search import SEARCH_LEVELS, search_main_action
+from tcg_ui.games.riftbound.backend.agents.m1_search import SEARCH_LEVELS, SearchPlan, plan_dynamic_search
 from tcg_ui.games.riftbound.backend.agents.search_cache import (
+    ClosedSearchUnavailable,
     _matches_root,
     _new_cache,
     _prepare_buffers,
     _start_search,
+    run_search_cached,
 )
 from tcg_ui.games.riftbound.backend.agents.search_evidence import _as_json, _attribute, _root_candidates, _sig
 from tcg_ui.games.riftbound.backend.config import M1_MODEL_ID
 from tcg_ui.games.riftbound.backend.engine.actions import Action, normalize_action
 
 from .trusted import TrustedChooseOptions, TrustedPosition
+
+_LOG = logging.getLogger(__name__)
 
 
 def _check(opts: TrustedChooseOptions):
@@ -90,6 +100,7 @@ class _PolicyRoot:
     batch: dict | None
     log_pi: np.ndarray | None
     value: float
+    log_pi_base: np.ndarray | None = None
 
     def reply(self, wave: dict) -> list[tuple] | None:
         """仅对完全相同的枚举根回填原始策略评分
@@ -194,6 +205,7 @@ class Feat4EnvMirror:
         *,
         tournament_fingerprints: tuple[tuple[str, str], ...] = (),
         enable_transition: bool = False,
+        payment_version: int = 0,
     ) -> None:
         """构造镜像。
 
@@ -203,6 +215,7 @@ class Feat4EnvMirror:
             decks_dir: 卡组目录。
             tournament_fingerprints: 启动时核验的公开赛事牌组 ID 和文件摘要。
             enable_transition: 是否开启 trans28.v1 公开过渡摘要旁路。
+            payment_version: 付费引擎版本（`0`=Legacy，`1`=Overlap，`2`=Auto）。
         """
         self._bridge = bridge
         self._pack_path = str(pack_path)
@@ -210,21 +223,47 @@ class Feat4EnvMirror:
         self._public_decks = dict(tournament_fingerprints)
         self._known_to_viewer = False
         self._enable_transition = bool(enable_transition)
+        self._payment_version = int(payment_version)
+        self._suppress_basic_runes = self._payment_version == 2
         self._pool = self._new_pool()
         self._key: tuple[Any, ...] | None = None
         self._applied: list[Action] = []
 
     def _new_pool(self) -> Any:
-        """按当前卡组目录构造单槽 `Feat4EnvPool`。"""
+        """按当前卡组目录与付费版本构造单槽 `Feat4EnvPool`。"""
         kwargs: dict[str, Any] = {"known_to_viewer": self._known_to_viewer, "enable_privileged": False}
         if self._enable_transition:
             kwargs["enable_transition"] = True
-        return self._bridge.Feat4EnvPool(
-            self._pack_path,
-            self._decks_dir,
-            1,
-            **kwargs,
-        )
+        if self._payment_version != 0:
+            kwargs["payment_version"] = self._payment_version
+            kwargs["suppress_basic_runes"] = self._suppress_basic_runes
+        try:
+            return self._bridge.Feat4EnvPool(
+                self._pack_path,
+                self._decks_dir,
+                1,
+                **kwargs,
+            )
+        except TypeError as exc:
+            if self._payment_version == 0 or (
+                "payment_version" not in str(exc) and "suppress_basic_runes" not in str(exc)
+            ):
+                raise
+            _LOG.warning(
+                "当前 Feat4EnvPool 不支持 payment_version=%s，已降级为 Legacy(0)：%s",
+                self._payment_version,
+                exc,
+            )
+            kwargs.pop("payment_version", None)
+            kwargs.pop("suppress_basic_runes", None)
+            self._payment_version = 0
+            self._suppress_basic_runes = False
+            return self._bridge.Feat4EnvPool(
+                self._pack_path,
+                self._decks_dir,
+                1,
+                **kwargs,
+            )
 
     def ensure_transition(self, required: bool) -> None:
         """按模型配置按需启用镜像的公开过渡摘要旁路。
@@ -344,12 +383,26 @@ class Feat4EnvMirror:
         expected = ctx.session.deck_file_sha256
         if expected is not None:
             self._check_deck_files(selected, expected)
-        # 发行公开性与本局的一致性分别核验。直接使用原生会话时也要核对发行原件。
-        public = all(self._published(slug) for slug in selected)
+        # 发行公开性与本局的一致性分别核验；支持通过 force_visibility 解耦 36 套白名单。
+        force_visibility = getattr(ctx.session, "force_visibility", None)
+        if force_visibility == "open":
+            public = True
+        elif force_visibility == "closed":
+            public = False
+        else:
+            public = all(self._published(slug) for slug in selected)
+        effective_pv = int(
+            getattr(
+                ctx.session,
+                "effective_payment_version",
+                getattr(ctx.options, "payment_version", 0),
+            )
+        )
         key = (
             selected,
             expected,
             public,
+            effective_pv,
             ctx.seed,
             ctx.first_seat,
             ctx.options.expose_mulligan,
@@ -359,6 +412,8 @@ class Feat4EnvMirror:
             self._key = None
             self._applied.clear()
             self._known_to_viewer = public
+            self._payment_version = effective_pv
+            self._suppress_basic_runes = effective_pv == 2
             self._pool = self._new_pool()
             if expected is not None:
                 self._check_deck_files(selected, expected)
@@ -380,13 +435,23 @@ class Feat4EnvMirror:
             self._key = key
             self._applied.clear()
 
-        while len(self._applied) < ctx.step:
-            action = ctx.history[len(self._applied)]
-            path = self.encode(action)
-            self._pool.step([(0, path)])
-            if ctx.options.fold_forced_single:
-                self._pool.fold_forced_slots([0], max_forced=64)
-            self._applied.append(action)
+        # pv2 下人类仍可能在权威会话中手动点击基础符文；重放历史期间临时关闭符文投影过滤，
+        # 不改变付费规则与游戏状态，重放结束后立刻恢复 suppress_basic_runes 供 AI 推理使用。
+        if len(self._applied) < ctx.step:
+            toggle_rune_proj = self._suppress_basic_runes and hasattr(self._pool, "diagnostic_rune_projection")
+            if toggle_rune_proj:
+                self._pool.diagnostic_rune_projection(False)
+            try:
+                while len(self._applied) < ctx.step:
+                    action = ctx.history[len(self._applied)]
+                    path = self.encode(action)
+                    self._pool.step([(0, path)])
+                    if ctx.options.fold_forced_single:
+                        self._pool.fold_forced_slots([0], max_forced=64)
+                    self._applied.append(action)
+            finally:
+                if toggle_rune_proj:
+                    self._pool.diagnostic_rune_projection(True)
 
     def active_actor(self) -> int | None:
         """返回镜像当前的行动席位。
@@ -425,6 +490,8 @@ class M1Adapter:
         mirror_factory: Any,
         runtime: M1Runtime | None = None,
         note: str = "",
+        *,
+        is_primary_m1: bool | None = None,
     ) -> None:
         """构造适配器。
 
@@ -435,6 +502,8 @@ class M1Adapter:
             mirror_factory: `() -> Feat4EnvMirror`，按需创建镜像。
             runtime: M1 共享运行时；缺省时适配器不可执行推理。
             note: 备注（战绩等）。
+            is_primary_m1: 是否采用工作台三档（直选/标准搜索/深度搜索）及动态路由入口；
+                缺省时按 `adapter_id == M1_MODEL_ID` 兼容推导。
         """
         self.id = adapter_id
         self.name = name
@@ -445,11 +514,14 @@ class M1Adapter:
         self._mirror: Feat4EnvMirror | None = None
         self._wave_buffers: Any = None
         self._warm_shapes: set[tuple[int, int]] = set()
+        self._last_v_pub: dict[tuple[Any, ...], float] = {}
+        self._closed_posterior: ClosedDeckPosterior | None = None
         self._lock = Lock()
         base_caps = frozenset({CAP_POLICY, CAP_WINRATE, CAP_BELIEF})
         decode_caps = frozenset({CAP_POLICY, CAP_WINRATE, CAP_BELIEF, CAP_DECODE_MODES})
         mcts_caps = frozenset({CAP_POLICY, CAP_WINRATE, CAP_BELIEF, CAP_MCTS})
-        is_m1 = self.id == M1_MODEL_ID
+        is_m1 = (self.id == M1_MODEL_ID) if is_primary_m1 is None else bool(is_primary_m1)
+        self.is_primary_m1 = is_m1
         direct = "直选" if is_m1 else "逐步贪心解码（最快 · ~15ms）"
         self.budgets = (
             Budget(BUDGET_STEP_GREEDY, direct, base_caps, 15),
@@ -560,12 +632,47 @@ class M1Adapter:
         }
         return opts
 
-    def _infer_mcts(self, ctx, budget, opts, model, mirror, desc, started, *, policy=None):
+    def _get_closed_posterior(self, mirror: Feat4EnvMirror) -> ClosedDeckPosterior | None:
+        """按需构造严格只读的闭表后验采样器（仅读取公开赛事/留出牌库，绝不读私表）。"""
+        if self._closed_posterior is not None:
+            return self._closed_posterior
+        if self._runtime is None:
+            return None
+        pool = mirror.pool
+        if not hasattr(pool, "card_struct_features") or not hasattr(pool, "card_ids"):
+            return None
+        public_dirs: list[Path] = [self._runtime._cfg.tournament_decks_dir]
+        holdout_dir = REPO_ROOT / "tcg_database/games/riftbound/decks/holdout"
+        if holdout_dir.is_dir():
+            public_dirs.append(holdout_dir)
+        self._closed_posterior = ClosedDeckPosterior(
+            list(pool.card_ids),
+            pool.card_struct_features(),
+            public_dirs,
+        )
+        return self._closed_posterior
+
+    def _infer_mcts(
+        self,
+        ctx,
+        budget,
+        opts,
+        model,
+        mirror,
+        desc,
+        started,
+        *,
+        policy=None,
+        plan: SearchPlan | None = None,
+        hypothesis_specs: list[str] | None = None,
+        weights: list[float] | None = None,
+        closed_meta: dict[str, Any] | None = None,
+    ):
         """在镜像锁内搜索，G0 的树诊断仅对外提供按公开根动作聚合的证据。"""
         import torch
 
         from tcg_ai.common.features.batch import adapt_batch
-        from tcg_ai.common.search.feat4 import EmptySearchWave, run_search
+        from tcg_ai.common.search.feat4 import EmptySearchWave
 
         runtime = self._runtime
         device = runtime.device
@@ -573,10 +680,17 @@ class M1Adapter:
         bridge = runtime._bridge
         pool = mirror.pool
         worlds, sims, full, deadline = _MCTS_PROFILES[budget.id]
+        active_plan = plan if (plan is not None and plan.should_search and plan.worlds > 0 and plan.sims > 0) else None
+        if active_plan is not None:
+            worlds = active_plan.worlds
+            sims = active_plan.sims
+            deadline = active_plan.deadline_ms
         options = self._mcts_options(sims, full, deadline)
         if budget.id in SEARCH_LEVELS:
             # 仅在推演树中跳过唯一合法动作，权威对局仍使用原始下标和逐步历史。
             options["skip_forced"] = True
+        if active_plan is not None and active_plan.options_overrides:
+            options.update(active_plan.options_overrides)
         use_transition = bool(getattr(model.config, "transition_dim", 0))
         with (
             torch.inference_mode(),
@@ -590,13 +704,13 @@ class M1Adapter:
                 v_pub = policy.analysis.public_winrate
             root_ms = (time.perf_counter() - started) * 1000
             _check(opts)
-            # 带过渡特征的波不能使用旧 L1 键或 CUDA 图，直接省去预热。
-            buffers = cache = graphs = None
+            # 带过渡特征的波跳过 CUDA 图预热，但仍启用支持 trans28 摘要键的 TransitionWaveCache L1 缓存。
+            buffers = graphs = None
             warm_ms = 0.0
             if not use_transition:
                 buffers, warm_ms = _prepare_buffers(self, model, root, worlds, device)
-                cache = _new_cache(runtime, model, self._weights, buffers, use_bf16)
                 graphs = buffers.graphs
+            cache = _new_cache(runtime, model, self._weights, buffers, use_bf16)
             before = graphs.counters["replay"] if graphs is not None else 0
             _check(opts)
             search, reason = _start_search(
@@ -607,12 +721,14 @@ class M1Adapter:
                 options,
                 started,
                 enable_transition=use_transition,
+                hypothesis_specs=hypothesis_specs,
+                weights=weights,
             )
             legacy = bool(reason)
             if legacy:
                 cache = None
             try:
-                (row,), root_reused, root_transition = run_search(
+                (row,), root_reused, root_transition = run_search_cached(
                     model,
                     search,
                     stable_beam=not legacy,
@@ -701,6 +817,13 @@ class M1Adapter:
             native_legal_action_count=row.get("native_legal_action_count"),
             native_count_exact=bool(row.get("native_count_exact")),
         )
+        if active_plan is not None:
+            meta["plan_tier"] = active_plan.tier
+            meta["plan_signals"] = list(active_plan.signals)
+            if active_plan.reason:
+                meta["plan_reason"] = active_plan.reason
+        if closed_meta is not None:
+            meta["closed_posterior"] = closed_meta
         leader = candidates[0]
         return chosen, Analysis(
             model_id=self.id,
@@ -737,6 +860,7 @@ class M1Adapter:
         forced = bool(len(batch["forced_slots"]))
         beam_width = 0
         log_pi = None
+        log_pi_base = None
         transition_used = False
         reranker_delta_max: float | None = None
         with (
@@ -762,7 +886,11 @@ class M1Adapter:
                 probs = _softmax_probs(log_pi[a:b])
                 transition_used = bool(transition and len(batch["trans_valid"]) > 0 and bool(batch["trans_valid"][0]))
                 if scores.delta is not None and scores.delta.numel() > 0:
-                    reranker_delta_max = round(float(scores.delta[a:b].float().abs().max().item()), 4)
+                    delta_np = scores.delta.float().cpu().numpy()
+                    log_pi_base = log_pi - delta_np
+                    reranker_delta_max = round(float(np.abs(delta_np[a:b]).max()), 4)
+                else:
+                    log_pi_base = log_pi
                 # 含 trans28.v1 重排头的模型按叶联合概率（leaf_greedy）选招，确保重排残差生效。
                 pick = (
                     _pick_step_greedy(symbols, offsets, scores.log_p_t.float().cpu().numpy(), a, b)
@@ -815,33 +943,140 @@ class M1Adapter:
             best_action=_as_json(chosen),
             search=meta,
         )
-        return _PolicyRoot(chosen, analysis, batch if log_pi is not None else None, log_pi, 2 * v_pub - 1)
+        return _PolicyRoot(
+            chosen,
+            analysis,
+            batch if log_pi is not None else None,
+            log_pi,
+            2 * v_pub - 1,
+            log_pi_base=log_pi_base,
+        )
+
+    def _remember_v_pub(self, ctx: TrustedPosition, v_pub: float) -> float | None:
+        """读取并更新同对局同席位上一帧的公开胜率（用于 S5 胜率跳变检测）。"""
+        key = (ctx.seed, ctx.first_seat, ctx.acting_seat)
+        prev = self._last_v_pub.get(key)
+        self._last_v_pub[key] = v_pub
+        if len(self._last_v_pub) > 64:
+            del self._last_v_pub[next(iter(self._last_v_pub))]
+        return prev
+
+    def _sample_closed_hypotheses(
+        self,
+        mirror: Feat4EnvMirror,
+        obs: dict[str, Any],
+        desc: dict[str, Any],
+        worlds: int,
+        seed: int,
+    ) -> tuple[list[str], list[float], dict[str, Any]]:
+        """在闭表对局下仅基于公开信息采样多世界对手构筑假设。"""
+        posterior = self._get_closed_posterior(mirror)
+        if posterior is None or posterior.template_count == 0:
+            raise ClosedSearchUnavailable("闭表后验缺少公开牌库索引，由 M1 直选")
+        pub_obs = extract_public_opponent_observation(
+            obs,
+            list(mirror.pool.card_ids),
+            mirror.pool.card_struct_features(),
+            desc=desc,
+        )
+        result = posterior.sample_hypotheses(pub_obs, worlds, seed=seed)
+        return result.deck_jsons, result.weights, result.meta
 
     def _decide(self, ctx, budget, opts, model, mirror, desc, started, is_mulligan):
-        """先取得 M1 策略，再按档位决定是否继续推演，始终保留本次合法的策略选招。"""
+        """先取得 M1 策略，再按 6 路公开信号与档位决定是否进入开表/闭表多世界搜索。"""
         native = hasattr(self._runtime._bridge, "Feat4MctsBatchSearch")
-        if self.id == M1_MODEL_ID and budget.id in _MCTS_PROFILES:
+        if self.is_primary_m1 and budget.id in _MCTS_PROFILES:
             policy = self._infer_policy(ctx, budget, opts, model, mirror, desc, BUDGET_STEP_GREEDY, "")
             chosen, analysis = policy.action, policy.analysis
             batch = policy.batch
+            prev_v_pub = self._remember_v_pub(ctx, analysis.public_winrate)
+            worlds, sims, _, deadline = _MCTS_PROFILES[budget.id]
+            plan: SearchPlan | None = None
+            if (
+                budget.id in SEARCH_LEVELS
+                and batch is not None
+                and not is_mulligan
+                and analysis.effective_budget != "forced"
+            ):
+                tv = batch.get("trans_valid")
+                trans_valid = bool(tv is not None and len(tv) > 0 and bool(tv[0]))
+                a, b = map(int, batch["frame_offsets"][:2])
+                plan = plan_dynamic_search(
+                    batch["observation"],
+                    batch["sequences"],
+                    a,
+                    b,
+                    base_budget=budget.id,
+                    base_worlds=worlds,
+                    base_sims=sims,
+                    base_deadline_ms=deadline,
+                    log_pi_base=policy.log_pi_base[a:b] if policy.log_pi_base is not None else None,
+                    log_pi_final=policy.log_pi[a:b] if policy.log_pi is not None else None,
+                    reranker_delta_max=analysis.search.get("reranker_delta_max"),
+                    trans_valid=trans_valid,
+                    transition_feat=batch.get("transition_feat"),
+                    v_pub=analysis.public_winrate,
+                    prev_v_pub=prev_v_pub,
+                    allow_budget_escalation=False,
+                )
+                analysis.search["plan_tier"] = plan.tier
+                analysis.search["plan_signals"] = list(plan.signals)
             if is_mulligan:
                 analysis.search["plan_reason"] = "换牌由 M1 直选"
             elif analysis.effective_budget == "forced":
                 return chosen, analysis
-            elif (
-                budget.id in SEARCH_LEVELS
-                and batch is not None
-                and not search_main_action(batch["sequences"], 0, int(batch["frame_offsets"][-1]))
-            ):
-                analysis.search["plan_reason"] = "此步不涉及主阶段行动选择，由 M1 直选"
-            elif not mirror.public_decklists:
-                analysis.search["fallback_reason"] = "闭表对局不读取私有构筑，缺少公开牌表假设，由 M1 直选"
+            elif budget.id in SEARCH_LEVELS and plan is not None and not plan.should_search:
+                analysis.search["plan_reason"] = plan.reason
             elif not native:
                 analysis.search["fallback_reason"] = "当前内核没有多世界搜索能力，保留 M1 策略选择"
+            elif not mirror.public_decklists:
+                _check(opts)
+                try:
+                    obs_src = batch["observation"] if batch is not None else mirror.pool.observe()
+                    target_worlds = (
+                        plan.worlds if (plan is not None and plan.should_search and plan.worlds > 0) else worlds
+                    )
+                    hyp_specs, hyp_weights, closed_meta = self._sample_closed_hypotheses(
+                        mirror,
+                        obs_src,
+                        desc,
+                        target_worlds,
+                        int(opts.seed) & ((1 << 64) - 1),
+                    )
+                except (ClosedSearchUnavailable, ValueError) as exc:
+                    analysis.search["fallback_reason"] = f"闭表对局后验采样不可用（{exc}），由 M1 直选"
+                else:
+                    try:
+                        chosen, analysis = self._infer_mcts(
+                            ctx,
+                            budget,
+                            opts,
+                            model,
+                            mirror,
+                            desc,
+                            started,
+                            policy=policy,
+                            plan=plan,
+                            hypothesis_specs=hyp_specs,
+                            weights=hyp_weights,
+                            closed_meta=closed_meta,
+                        )
+                    except (ClosedSearchUnavailable, TransitionSearchUnavailable) as exc:
+                        analysis.search["fallback_reason"] = str(exc)
             else:
                 _check(opts)
                 try:
-                    chosen, analysis = self._infer_mcts(ctx, budget, opts, model, mirror, desc, started, policy=policy)
+                    chosen, analysis = self._infer_mcts(
+                        ctx,
+                        budget,
+                        opts,
+                        model,
+                        mirror,
+                        desc,
+                        started,
+                        policy=policy,
+                        plan=plan,
+                    )
                 except TransitionSearchUnavailable as exc:
                     analysis.search["fallback_reason"] = str(exc)
             analysis.search.update(
@@ -854,10 +1089,32 @@ class M1Adapter:
         if budget.id in _MCTS_PROFILES:
             if is_mulligan:
                 effective, reason = BUDGET_STEP_GREEDY, "换牌使用逐步贪心，正式行动时恢复搜索"
-            elif not mirror.public_decklists:
-                effective, reason = BUDGET_STEP_GREEDY, "闭表对局使用公开局面直选"
             elif not native:
                 effective, reason = BUDGET_BEAM_8, "当前内核没有多世界搜索能力，使用 Beam-8"
+            elif not mirror.public_decklists:
+                worlds = _MCTS_PROFILES[budget.id][0]
+                try:
+                    hyp_specs, hyp_weights, closed_meta = self._sample_closed_hypotheses(
+                        mirror,
+                        mirror.pool.observe(),
+                        desc,
+                        worlds,
+                        int(opts.seed) & ((1 << 64) - 1),
+                    )
+                    return self._infer_mcts(
+                        ctx,
+                        budget,
+                        opts,
+                        model,
+                        mirror,
+                        desc,
+                        started,
+                        hypothesis_specs=hyp_specs,
+                        weights=hyp_weights,
+                        closed_meta=closed_meta,
+                    )
+                except (ClosedSearchUnavailable, TransitionSearchUnavailable, ValueError) as exc:
+                    effective, reason = BUDGET_STEP_GREEDY, f"闭表对局使用公开局面直选（{exc}）"
             else:
                 return self._infer_mcts(ctx, budget, opts, model, mirror, desc, started)
         policy = self._infer_policy(ctx, budget, opts, model, mirror, desc, effective, reason)

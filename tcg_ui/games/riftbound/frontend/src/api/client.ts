@@ -263,16 +263,62 @@ export function handoff(view: MatchView, seat: number): Promise<MatchView> {
   });
 }
 
-export function exportAuthorized(view: MatchView): Promise<ExportResult> {
+export type CalibrationTier = 'casual' | 'skilled' | 'competitive';
+
+export interface CalibrationMetaParams {
+  playerTier?: CalibrationTier | '';
+  pairId?: string;
+}
+
+export function exportAuthorized(view: MatchView, calibration?: CalibrationMetaParams): Promise<ExportResult> {
   if (!view.done) throw new Error('完整复盘仅限已结束的对局');
+  const body: Record<string, unknown> = { revision: view.revision, authorize_full_replay: true };
+  if (calibration?.playerTier) body.player_tier = calibration.playerTier;
+  if (calibration?.pairId?.trim()) body.pair_id = calibration.pairId.trim();
   return request<ExportResult>(matchPath(view.match_id, '/export'), {
-    method: 'POST', body: json({ revision: view.revision, authorize_full_replay: true }),
+    method: 'POST', body: json(body),
   });
 }
 
-/** GET /api/v1/matches/{id}/export */
-export function exportMatch(id: string): Promise<Record<string, unknown>> {
-  return request<Record<string, unknown>>(matchPath(id, '/export'));
+/** GET /api/v1/matches/{id}/export —— 支持可选真人标定元数据透传。 */
+export function exportMatch(id: string, calibration?: CalibrationMetaParams): Promise<Record<string, unknown>> {
+  return request<Record<string, unknown>>(
+    matchPath(id, '/export') + query({
+      player_tier: calibration?.playerTier || undefined,
+      pair_id: calibration?.pairId?.trim() || undefined,
+    }),
+  );
+}
+
+/** GET /api/v1/matches/{id}/mistakes?format=jsonl —— 导出当前授权席位的整局合规错题 JSONL。 */
+export async function exportMistakesJsonl(
+  id: string,
+  options?: { includeAbstained?: boolean; seriesId?: string },
+): Promise<{ text: string; filename: string }> {
+  const path = matchPath(id, '/mistakes') + query({
+    format: 'jsonl',
+    include_abstained: options?.includeAbstained ? '1' : undefined,
+    series_id: options?.seriesId?.trim() || undefined,
+  });
+  const response = await transport.request(apiBase + path, {
+    headers: { Accept: 'application/x-ndjson, application/json' },
+  });
+  const text = await response.text();
+  if (!response.ok) {
+    let parsed: unknown = text;
+    try {
+      parsed = text ? JSON.parse(text) : text;
+    } catch {
+      parsed = text;
+    }
+    throw new ApiError(response.status, extractError(parsed), parsed);
+  }
+  const disp = response.headers.get('Content-Disposition') ?? '';
+  const matched = /filename="([^"]+)"/.exec(disp);
+  return {
+    text,
+    filename: matched?.[1] ?? `riftbound-mistakes-${id}.jsonl`,
+  };
 }
 
 /** POST /api/v1/matches/{id}/video —— 提交异步 MP4 视频导出作业。 */

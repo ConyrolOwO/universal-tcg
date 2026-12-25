@@ -8,12 +8,15 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from dataclasses import dataclass
 from threading import RLock
 from typing import Any
 
 from ..engine.actions import Action, action_from_json, action_to_json, normalize_action
 from ..projection import enrich_public_desc
+
+_LOG = logging.getLogger(__name__)
 
 #: 单局允许的最大决策步数，防止异常对局把重放拖成死循环。
 MAX_STEPS = 20000
@@ -40,24 +43,27 @@ class EngineOptions:
         fold_equivalent_runes: 是否折叠等价的符文候选。
         expose_mulligan: 是否把起手调度暴露为真实选票。
         record_trace: 是否记录引擎内部轨迹（导出调试用）。
+        payment_version: 付费引擎版本（`0`=Legacy 兼容旧回放，`1`=Overlap，`2`=Auto）。
     """
 
     fold_forced_single: bool = True
     fold_equivalent_runes: bool = True
     expose_mulligan: bool = False
     record_trace: bool = False
+    payment_version: int = 0
 
-    def to_json(self) -> dict[str, bool]:
+    def to_json(self) -> dict[str, bool | int]:
         """导出为可 JSON 序列化的字典。
 
         Returns:
-            四个开关的字典。
+            包含四个布尔开关与付费版本的字典。
         """
         return {
             "fold_forced_single": self.fold_forced_single,
             "fold_equivalent_runes": self.fold_equivalent_runes,
             "expose_mulligan": self.expose_mulligan,
             "record_trace": self.record_trace,
+            "payment_version": int(self.payment_version),
         }
 
 
@@ -141,16 +147,43 @@ class EngineSession:
         self.seed = int(seed)
         self.first_seat = int(first_seat)
         self.options = options or EngineOptions()
-        self._pool = bridge.RiftboundEnvPool(
-            self._pack_path,
-            self._decks_dir,
-            1,
-            enable_privileged=False,
-            fold_forced_single=self.options.fold_forced_single,
-            record_trace=self.options.record_trace,
-            fold_equivalent_runes=self.options.fold_equivalent_runes,
-            expose_mulligan=self.options.expose_mulligan,
-        )
+        self.force_visibility: str | None = None
+        requested_pv = int(self.options.payment_version)
+        if requested_pv not in (0, 1, 2):
+            raise ValueError(f"payment_version 必须为 0、1 或 2，实际 {requested_pv}")
+        pool_kwargs: dict[str, Any] = {
+            "enable_privileged": False,
+            "fold_forced_single": self.options.fold_forced_single,
+            "record_trace": self.options.record_trace,
+            "fold_equivalent_runes": self.options.fold_equivalent_runes,
+            "expose_mulligan": self.options.expose_mulligan,
+        }
+        if requested_pv != 0:
+            pool_kwargs["payment_version"] = requested_pv
+        try:
+            self._pool = bridge.RiftboundEnvPool(
+                self._pack_path,
+                self._decks_dir,
+                1,
+                **pool_kwargs,
+            )
+            self.effective_payment_version = requested_pv
+        except TypeError as exc:
+            if requested_pv == 0 or "payment_version" not in str(exc):
+                raise
+            _LOG.warning(
+                "当前原生桥 RiftboundEnvPool 不支持 payment_version=%s，已降级至 Legacy(0)：%s",
+                requested_pv,
+                exc,
+            )
+            pool_kwargs.pop("payment_version", None)
+            self._pool = bridge.RiftboundEnvPool(
+                self._pack_path,
+                self._decks_dir,
+                1,
+                **pool_kwargs,
+            )
+            self.effective_payment_version = 0
         if personas_yaml:
             self._pool.load_personas_yaml(personas_yaml)
         self.history: list[Action] = []

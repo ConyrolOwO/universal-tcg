@@ -8,8 +8,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
+import os
 import secrets
 import time
+from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from threading import RLock
@@ -32,8 +35,14 @@ from .agents.registry import HUMAN, AgentRegistry
 from .agents.trusted import TrustedChooseOptions, TrustedPosition
 from .bridge import kernel_info
 from .catalog import CardCatalog
-from .config import M1_MODEL_ID, WorkbenchConfig
-from .engine.actions import action_from_json, action_text, normalize_action
+from .coach_advisor import (
+    advise_position,
+    attach_optional_cot_card,
+    build_mistake_record,
+    export_mistakes_jsonl,
+)
+from .config import WorkbenchConfig
+from .engine.actions import action_from_json, action_text, action_to_json, normalize_action
 from .engine.decks import DeckStore
 from .engine.session import DecisionRecord, EngineOptions, EngineSession
 from .projection import (
@@ -62,6 +71,17 @@ AI_STEP_CAP = 512
 
 #: 人类席位的教练分析预算。
 COACH_BUDGET = "none"
+
+#: 历史与已知推理模型的展示名兜底映射。
+_KNOWN_AGENT_NAMES: dict[str, str] = {
+    "v4_M1_star_pureB": "M1* Pure-B",
+    "M1_star_pureB": "M1* Pure-B",
+    "v4_nemesis_v2_u13723": "Nemesis V2 (u13723)",
+    "nemesis_v2_u13723": "Nemesis V2 (u13723)",
+}
+
+_LOG = logging.getLogger(__name__)
+_ENV_AUTOSAVE_DIR = "RIFTBOUND_WORKBENCH_AUTOSAVE_DIR"
 
 
 class Conflict(RuntimeError):
@@ -139,6 +159,14 @@ class Match:
     job_id: str | None = None
     analysis_job_id: str | None = None
     replay_seats: list[dict[str, Any] | None] | None = None
+    blind_mode: bool = False
+    force_visibility: str | None = None
+    integrity_flags: dict[str, Any] = field(
+        default_factory=lambda: {"xray_ever_enabled": False, "coach_count": 0, "preview_count": 0}
+    )
+    prompt_shown_at: float = field(default_factory=time.perf_counter)
+    auto_save_dir: Path | None = None
+    auto_saved_path: str | None = None
     lock: RLock = field(default_factory=RLock)
     created_at: float = field(default_factory=time.time)
 
@@ -491,10 +519,12 @@ class MatchService:
         return seats, None
 
     def _default_budget(self, agent_id: str, deck_slug: str = "") -> str:
-        """M1 对局按己方牌组推荐，未评测牌组用标准搜索，不指定牌组的教练快评用直选。"""
-        if agent_id == M1_MODEL_ID:
-            return self._recommended_budgets.get(deck_slug, DEFAULT_MATCH_BUDGET) if deck_slug else DIRECT
+        """主推理模型按己方牌组推荐，未评测牌组用标准搜索，不指定牌组的教练快评用直选。"""
         adapter = self._agent(agent_id)
+        if getattr(adapter, "is_primary_m1", False) or (
+            agent_id == self._registry.default_id() and adapter.family == "feat4"
+        ):
+            return self._recommended_budgets.get(deck_slug, DEFAULT_MATCH_BUDGET) if deck_slug else DIRECT
         return adapter.budgets[0].id if adapter.budgets else ""
 
     def _validate_seats(self, seats: list[SeatBinding]) -> None:
@@ -527,11 +557,16 @@ class MatchService:
             or any(self._agent(s.agent_id).family == "feat4" for s in seats)
         )
         has_human = any(s.agent_id == HUMAN for s in seats)
+        raw_pv = fold.get("payment_version")
+        payment_version = (2 if cross else 0) if raw_pv is None else int(raw_pv)
+        if payment_version not in (0, 1, 2):
+            raise ValueError("payment_version 只能是 0、1 或 2")
         return EngineOptions(
             fold_forced_single=bool(fold.get("fold_forced_single", not cross)),
             fold_equivalent_runes=bool(fold.get("fold_equivalent_runes", not cross)),
             expose_mulligan=bool(fold.get("expose_mulligan", has_human or cross)),
             record_trace=False,
+            payment_version=payment_version,
         )
 
     def _new_session(
@@ -607,7 +642,17 @@ class MatchService:
         seats, human_seat = self._parse_seats(payload, mode, (deck0, deck1))
         self._validate_seats(seats)
         options = self._engine_options(payload, seats)
+        force_visibility_raw = payload.get("force_visibility")
+        force_visibility: str | None = None
+        if force_visibility_raw not in (None, ""):
+            force_visibility = str(force_visibility_raw).strip().lower()
+            if force_visibility not in ("open", "closed"):
+                raise ValueError("force_visibility 只能为 open 或 closed")
+        blind_mode = bool(payload.get("blind_mode", False))
+        auto_save_dir = self._resolve_auto_save_dir(payload)
         session = self._new_session((deck0, deck1), seed, first_seat, options)
+        session.force_visibility = force_visibility
+        xray_enabled = bool(payload.get("xray", mode == "ai_vs_ai"))
         match = Match(
             match_id=secrets.token_urlsafe(12),
             mode=mode,
@@ -617,16 +662,33 @@ class MatchService:
             viewer=self._initial_viewer(session, mode, human_seat, payload),
             deck_slugs=(deck0, deck1),
             deck_names=(self._deck_name(deck0), self._deck_name(deck1)),
-            xray_enabled=bool(payload.get("xray", mode == "ai_vs_ai")),
+            xray_enabled=xray_enabled,
             coach_agent=str(payload.get("coach_agent") or self._registry.default_id()),
             auto_pass=bool(payload.get("auto_pass", mode in ("pve", "hotseat"))),
             auto=bool(payload.get("auto", False)),
             auto_ai=bool(payload.get("auto_ai", True)),
             auto_interval_ms=int(payload.get("auto_interval_ms") or 450),
+            blind_mode=blind_mode,
+            force_visibility=force_visibility,
+            integrity_flags={
+                "xray_ever_enabled": bool(xray_enabled),
+                "coach_count": 0,
+                "preview_count": 0,
+            },
+            auto_save_dir=auto_save_dir,
         )
         self._matches[match.match_id] = match
         self._after_change(match)
         return self.view(match)
+
+    def _resolve_auto_save_dir(self, payload: dict[str, Any]) -> Path | None:
+        """解析终局自动落盘目录（仅在显式开启或配置环境变量时启用）。"""
+        raw_dir = payload.get("auto_save_dir") or os.environ.get(_ENV_AUTOSAVE_DIR)
+        if raw_dir:
+            return Path(str(raw_dir)).resolve()
+        if payload.get("auto_save_on_finish") is True:
+            return (self._cfg.workbench_dir / "replays").resolve()
+        return None
 
     def load_replay(self, payload: dict[str, Any]) -> dict[str, Any]:
         """载入一盘 Codex 历史对局并定位到指定步。
@@ -720,6 +782,7 @@ class MatchService:
             fold_equivalent_runes=bool(raw_opts.get("fold_equivalent_runes", False)),
             expose_mulligan=bool(raw_opts.get("expose_mulligan", True)),
             record_trace=False,
+            payment_version=int(raw_opts.get("payment_version", 0)),
         )
         seed = sess_raw.get("seed")
         if type(seed) is str and 0 < len(seed) <= 20 and seed.isascii() and seed.isdecimal():
@@ -1075,7 +1138,7 @@ class MatchService:
                         "budget": orig_budget,
                     }
                 except ValueError:
-                    name = "M1* Pure-B" if orig_id == "v4_M1_star_pureB" else orig_id
+                    name = _KNOWN_AGENT_NAMES.get(orig_id, orig_id)
                     agent_meta = {
                         "id": orig_id,
                         "name": name,
@@ -1091,6 +1154,18 @@ class MatchService:
         adapter = self._agent(binding.agent_id)
         if binding.agent_id == HUMAN:
             name = "你" if seat == viewer else "人类玩家"
+        elif match.blind_mode and not match.session.describe().get("done"):
+            return {
+                "name": "AI 对手（盲测）",
+                "agent": {
+                    "id": "blind_ai",
+                    "name": "AI 对手（盲测）",
+                    "family": adapter.family,
+                    "capabilities": sorted(adapter.capabilities),
+                    "budget": "",
+                },
+                "deck": deck,
+            }
         else:
             name = adapter.name
         return {
@@ -1116,11 +1191,12 @@ class MatchService:
         coach = job_id == match.analysis_job_id
         adapter = self._agent(match.coach_agent if coach else match.seats[seat].agent_id)
         started = (job.started_at or job.created_at) if job else time.time()
+        masked = match.blind_mode and not coach and not desc.get("done")
         return {
             "seat": seat,
             "kind": "analyze" if coach else "ai",
-            "agent_id": adapter.id,
-            "agent_name": adapter.name,
+            "agent_id": "blind_ai" if masked else adapter.id,
+            "agent_name": "AI 对手（盲测）" if masked else adapter.name,
             "elapsed_ms": int((time.time() - started) * 1000),
         }
 
@@ -1150,7 +1226,7 @@ class MatchService:
         observer = viewer
         done = bool(desc.get("done"))
         pending = self._handoff_seat(match)
-        visible = match.last_analysis if match.xray_enabled and not done else None
+        visible = match.last_analysis if (match.xray_enabled or match.mode == "replay") and not done else None
 
         meta = {
             "match_id": match.match_id,
@@ -1304,7 +1380,7 @@ class MatchService:
         for sub in self._events.subscribers(match.match_id):
             if (
                 sub.viewer_seat == match.viewer == analysis.get("viewer_seat")
-                and match.xray_enabled
+                and (match.xray_enabled or match.mode == "replay")
                 and self._handoff_seat(match) is None
             ):
                 sub.put("analysis", analysis)
@@ -1362,8 +1438,10 @@ class MatchService:
                     )
                 ):
                     raise Conflict("推荐已失效，请在当前局面重新分析")
+            think_ms = max(0, round((time.perf_counter() - match.prompt_shown_at) * 1000))
             record = match.session.apply(action)
-            self._append_log(match, record, desc, "你", None, None)
+            self._append_log(match, record, desc, "你", None, think_ms, think_ms=think_ms)
+            match.prompt_shown_at = time.perf_counter()
         self._publish_state(match)
         self._after_change(match)
         return self.view(match)
@@ -1451,6 +1529,8 @@ class MatchService:
         actor: str,
         analysis: Any,
         elapsed_ms: int | None,
+        *,
+        think_ms: int | None = None,
     ) -> None:
         """记录一步动作与（可选的）胜率点。"""
         viewer = int(record.seat)
@@ -1490,25 +1570,30 @@ class MatchService:
                 break
             point.update(action_text=text, _public_action=public)
         self._invalidate(match)
-        match.log.append(
-            {
-                "step": record.step,
-                "turn": record.turn,
-                "phase": record.phase,
-                "seat": record.seat,
-                "actor": actor,
-                "text": text,
-                "_public_action": public,
-                "winrate_actor": winrate_actor,
-                "elapsed_ms": elapsed_ms,
-            }
-        )
+        row: dict[str, Any] = {
+            "step": record.step,
+            "turn": record.turn,
+            "phase": record.phase,
+            "seat": record.seat,
+            "actor": actor,
+            "text": text,
+            "_public_action": public,
+            "winrate_actor": winrate_actor,
+            "elapsed_ms": elapsed_ms,
+        }
+        if think_ms is not None:
+            row["think_ms"] = int(think_ms)
+        match.log.append(row)
         self._append_disclosures(match, record)
+        if match.session.describe().get("done"):
+            self._maybe_auto_save(match)
 
     def _after_change(self, match: Match) -> None:
         """状态变化后：先替人类让过无意义的时点，再按模式推进 AI。"""
         if self._auto_pass(match):
             self._publish_state(match)
+        with match.lock:
+            match.prompt_shown_at = time.perf_counter()
         self._maybe_schedule_coach(match)
         self._maybe_schedule_ai(match)
 
@@ -1720,6 +1805,8 @@ class MatchService:
                 )
             # 先替人类让过无意义的时点，再统一推送，避免客户端看到马上会被改掉的选票
             self._auto_pass(match)
+            with match.lock:
+                match.prompt_shown_at = time.perf_counter()
             self._publish_state(match)
             steps -= 1
             if auto and token.wait(match.auto_interval_ms / 1000.0):
@@ -1866,9 +1953,13 @@ class MatchService:
     def request_analysis(self, match_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         """锁内绑定请求、模型、预算和席位，队列中的旧作业不能跟到下一张选票。
 
+        在 `mode == "replay"` 下放开只读分析：不修改对局历史与版本号，且仅允许分析
+        当前已授权席位 `match.viewer` 的决策窗口（可选通过 `payload["step"]` 定位到
+        任意历史步），严守零泄露。
+
         Args:
             match_id: 对局号。
-            payload: 指定教练、预算和当前局面身份。
+            payload: 指定教练、预算、可选复盘步号和当前局面身份。
 
         Returns:
             可查询和取消的后台作业。
@@ -1876,13 +1967,32 @@ class MatchService:
         match = self._get(match_id)
         with match.lock:
             self._check_revision(match, payload)
-            desc = match.session.describe()
+            target_session = match.session
+            if match.mode == "replay" and payload.get("step") is not None:
+                step = int(payload["step"])
+                if not 0 <= step <= match.session.step_count:
+                    raise ValueError("复盘分析步号越界")
+                shadow_session = self._new_session(
+                    match.deck_slugs,
+                    match.session.seed,
+                    match.session.first_seat,
+                    match.session.options,
+                    match.session.deck_file_sha256,
+                )
+                shadow_session.force_visibility = match.force_visibility
+                shadow_session.replay(list(match.session.history[:step]))
+                target_session = shadow_session
+            desc = target_session.describe()
             if desc.get("done"):
                 raise Conflict("对局已结束")
-            if payload.get("request_id") is not None and int(payload["request_id"]) != desc.get("request_id"):
+            if (
+                payload.get("step") is None
+                and payload.get("request_id") is not None
+                and int(payload["request_id"]) != desc.get("request_id")
+            ):
                 raise Conflict("选票已变化")
             seat = int(desc["active_seat"])
-            if seat != match.viewer or match.mode == "replay":
+            if seat != match.viewer:
                 raise PermissionDenied("只能在我方决策窗口分析")
             adapter = self._agent(str(payload.get("agent_id") or match.coach_agent or self._registry.default_id()))
             budget = adapter.budget(str(payload.get("budget") or self._default_budget(adapter.id)))
@@ -1892,7 +2002,27 @@ class MatchService:
                 match.last_analysis = None
             match.coach_agent = adapter.id
             match.analysis_id = secrets.token_urlsafe(12)
-            ctx = self._position(match, seat, adapter)
+            if match.mode != "replay":
+                match.integrity_flags["coach_count"] = int(match.integrity_flags.get("coach_count", 0)) + 1
+            if target_session is match.session:
+                ctx = self._position(match, seat, adapter)
+            elif self._registry.is_trusted(adapter):
+                ctx = TrustedPosition(
+                    deck_indices=target_session.deck_indices,
+                    seed=target_session.seed,
+                    first_seat=target_session.first_seat,
+                    options=target_session.options,
+                    history=tuple(target_session.history),
+                    step=target_session.step_count,
+                    acting_seat=seat,
+                    session=target_session,
+                )
+            else:
+                ctx = Position.from_projection(
+                    target_session.describe(viewer_seat=seat),
+                    seat,
+                    target_session.step_count,
+                )
             identity = {
                 "match_id": match_id,
                 "revision": match.revision,
@@ -1911,6 +2041,7 @@ class MatchService:
                     top_k,
                     ctx,
                     int(desc.get("turn") or 0),
+                    desc,
                 ),
                 kind="analyze",
                 match_id=match_id,
@@ -1919,6 +2050,56 @@ class MatchService:
             match.analysis_job_id = job.id
         self._publish_state(match)
         return dict(job.to_json(), **identity)
+
+    def _resolve_cot_card_label(self, raw_card_id: str) -> str:
+        """将 feat4 卡牌 ID 解析为面向玩家的中文卡名（无中文时回退英文或去前缀 ID）。"""
+        cid = str(raw_card_id or "").strip()
+        if not cid:
+            return ""
+        stripped = cid.removeprefix("riftbound:")
+        for candidate in (cid, stripped):
+            entry = self._catalog.get(candidate)
+            if entry is not None:
+                label = entry.get("zh_name") or entry.get("en_name") or candidate
+                if label:
+                    return str(label)
+        return stripped
+
+    def _cot_entity_labels(self, adapter: Any, ctx: Any) -> dict[int, str] | None:
+        """从已同步的 feat4 公开观测提取槽位编号到中文卡名的映射（严格零隐藏泄露）。"""
+        if adapter is None or ctx is None or not hasattr(adapter, "mirror"):
+            return None
+        try:
+            adapter_lock = getattr(adapter, "_lock", None) or nullcontext()
+            with adapter_lock:
+                mirror = adapter.mirror
+                mirror.sync(ctx)
+                pool = mirror.pool
+                card_ids = list(getattr(pool, "card_ids", ()) or ())
+                if not card_ids:
+                    return None
+                obs = pool.observe()
+            headers = obs.get("token_header")
+            if headers is None or len(headers) == 0:
+                return None
+            faces = [int(row[4]) for row in headers]
+            events = obs.get("history_event")
+            if events is not None and len(events) > 0:
+                n_tok = len(faces)
+                for ev in events:
+                    tok_idx = int(ev[0])
+                    if 0 <= tok_idx < n_tok:
+                        faces[tok_idx] = int(ev[8])
+            labels_map: dict[int, str] = {}
+            n_cards = len(card_ids)
+            for slot_idx, raw_def in enumerate(faces):
+                if 0 <= raw_def < n_cards:
+                    label = self._resolve_cot_card_label(card_ids[raw_def])
+                    if label:
+                        labels_map[slot_idx] = label
+            return labels_map or None
+        except Exception:
+            return None
 
     def _run_analysis(
         self,
@@ -1930,6 +2111,7 @@ class MatchService:
         top_k: int,
         ctx: Position | TrustedPosition,
         turn: int,
+        desc: dict[str, Any] | None = None,
     ) -> None:
         estimate = None
         baseline = None
@@ -1972,8 +2154,23 @@ class MatchService:
                 raise ValueError("分析返回的席位或模型不匹配")
             if baseline:
                 data["belief"], data["belief_meta"] = baseline
+            if self._cfg.cot_adapter_path is not None:
+                entity_labels = self._cot_entity_labels(adapter, ctx)
+                attach_optional_cot_card(
+                    data,
+                    cot_adapter_path=self._cfg.cot_adapter_path,
+                    adapter=adapter,
+                    ctx=ctx,
+                    desc=desc,
+                    entity_labels=entity_labels,
+                )
             with match.lock:
                 check()
+                played_action: dict[str, Any] | None = None
+                if match.mode == "replay" and 0 <= ctx.step < len(match.session.history):
+                    kind, payload_val = action_to_json(match.session.history[ctx.step])
+                    played_action = {"kind": kind, "payload": payload_val}
+                data["coach_advisor"] = advise_position(data, played_action=played_action, desc=desc)
                 self._belief_history(match, data)
                 self._record_analysis(match, data, turn)
                 match.last_analysis = data
@@ -2027,6 +2224,8 @@ class MatchService:
             if not 0 <= step <= session.step_count:
                 raise ValueError("预览步号越界")
             viewer, mode = self._resolve_view(match, session.describe(), view_mode, seat)
+            if match.mode != "replay":
+                match.integrity_flags["preview_count"] = int(match.integrity_flags.get("preview_count", 0)) + 1
             prefix = list(session.history[:step])
             shadow = replace(
                 match,
@@ -2169,6 +2368,8 @@ class MatchService:
             agent_id = str(payload.get("agent_id") or match.coach_agent or self._registry.default_id())
             self._agent(agent_id)
             match.xray_enabled = bool(payload.get("enabled", True))
+            if match.xray_enabled:
+                match.integrity_flags["xray_ever_enabled"] = True
             if not match.xray_enabled or match.coach_agent != agent_id:
                 self._invalidate(match, advance=False)
             match.coach_agent = agent_id
@@ -2194,6 +2395,132 @@ class MatchService:
             current.update(scope="seat", ballot=None, thinking=None, xray=None)
             return current
 
+    def _build_full_replay_payload(self, match: Match) -> dict[str, Any]:
+        """构建完整复盘导出字典（调用方须持 `match.lock` 且已确认终局）。"""
+        desc = match.session.describe()
+        think_rows = [
+            {"step": int(row["step"]), "seat": int(row["seat"]), "think_ms": int(row["think_ms"])}
+            for row in match.log
+            if row.get("think_ms") is not None
+        ]
+        return {
+            "scope": "full_replay",
+            "game_id": "riftbound",
+            "pack_sha256": self._pack_sha256,
+            "bridge_git_sha": self._cfg.release_sha,
+            "match_id": match.match_id,
+            "revision": match.revision,
+            "mode": match.mode,
+            "created_at": match.created_at,
+            "done": bool(desc.get("done")),
+            "winner_seat": desc.get("winner_seat"),
+            "decks": list(match.deck_slugs),
+            "deck_file_sha256": list(match.session.deck_file_sha256 or ()),
+            "seats": [{"agent": s.agent_id, "budget": s.budget_id} for s in match.seats],
+            "blind_mode": bool(match.blind_mode),
+            "force_visibility": match.force_visibility,
+            "integrity_flags": dict(match.integrity_flags),
+            "think_ms_by_step": think_rows,
+            # JavaScript 的 Number 无法无损往返 64 位种子。
+            "session": {**match.session.export(), "seed": str(match.session.seed)},
+        }
+
+    def _maybe_auto_save(self, match: Match) -> None:
+        """若启用了终局自动落盘且尚未写入，则原子写出完整复盘 JSON。"""
+        if match.auto_save_dir is None or match.auto_saved_path is not None:
+            return
+        try:
+            match.auto_save_dir.mkdir(parents=True, exist_ok=True)
+            target = match.auto_save_dir / f"riftbound-{match.match_id}.json"
+            tmp = target.with_suffix(".json.tmp")
+            payload = self._build_full_replay_payload(match)
+            tmp.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+            tmp.replace(target)
+            match.auto_saved_path = str(target)
+        except OSError as exc:
+            _LOG.warning("终局自动落盘失败（match_id=%s）：%s", match.match_id, exc)
+
+    def export_mistakes(
+        self,
+        match_id: str,
+        *,
+        include_abstained: bool = False,
+        output_path: Path | str | None = None,
+        series_id: str | None = None,
+    ) -> dict[str, Any]:
+        """将当前对局/复盘中已分析且未弃权的显著错题（`>=8 pp`）导出为 Wave 2A JSONL。
+
+        严格仅消费当前授权席位 `match.viewer` 的历史分析记录，不泄露对手隐藏信息，
+        不修改对局状态或版本号。
+
+        Args:
+            match_id: 对局号。
+            include_abstained: 是否一并包含已触发不确定度弃权的审计帧，默认 False。
+            output_path: 可选本地落盘路径（提供时原子写出 JSONL 文件）。
+            series_id: 可选系列赛标识（供 Wave 2A 85/15 零泄漏切分使用）。
+
+        Returns:
+            包含 `match_id`、`count`、`abstained_skipped`、`records`、`jsonl` 与 `saved_path` 的字典。
+        """
+        match = self._get(match_id)
+        with match.lock:
+            records: list[dict[str, Any]] = []
+            abstained_skipped = 0
+            history = list(match.session.history)
+            decisions = list(match.session.decisions)
+            for step, analysis_data in sorted(match.analysis_history.items()):
+                if analysis_data.get("viewer_seat") != match.viewer:
+                    continue
+                if not (0 <= step < len(history)):
+                    continue
+                kind, payload_val = action_to_json(history[step])
+                played_action = {"kind": kind, "payload": payload_val}
+                dec = decisions[step] if step < len(decisions) else None
+                turn = int(dec.turn) if dec is not None else 0
+                desc_hint = (
+                    {
+                        "turn": turn,
+                        "phase": dec.phase,
+                        "window": dec.window,
+                        "viewer_seat": match.viewer,
+                    }
+                    if dec is not None
+                    else None
+                )
+                advisor = advise_position(analysis_data, played_action=played_action, desc=desc_hint)
+                if advisor["abstained"]:
+                    abstained_skipped += 1
+                prefix = [{"kind": k, "payload": p} for k, p in (action_to_json(act) for act in history[:step])]
+                rec = build_mistake_record(
+                    match_id=match.match_id,
+                    pack_sha256=self._pack_sha256,
+                    decks=match.deck_slugs,
+                    seed=match.session.seed,
+                    first_seat=match.session.first_seat,
+                    step=step,
+                    turn=turn,
+                    actor=match.viewer,
+                    analysis_data=analysis_data,
+                    advisor=advisor,
+                    played_action=played_action,
+                    action_prefix=prefix,
+                    desc=desc_hint,
+                    series_id=series_id,
+                    include_abstained=include_abstained,
+                )
+                if rec is not None:
+                    records.append(rec)
+            target = Path(output_path).resolve() if output_path is not None else None
+            jsonl_text = export_mistakes_jsonl(records, output_path=target)
+            return {
+                "match_id": match.match_id,
+                "count": len(records),
+                "abstained_skipped": abstained_skipped,
+                "records": records,
+                "jsonl": jsonl_text,
+                "saved_path": str(target) if target is not None else None,
+            }
+
     def export_replay(self, match_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         """在终局和单次明确授权后导出可复现实验记录
 
@@ -2212,21 +2539,7 @@ class MatchService:
             self._check_revision(match, payload)
             if payload.get("authorize_full_replay") is not True or not match.session.describe().get("done"):
                 raise PermissionDenied("只有终局经明确授权后才能导出完整复盘")
-            return {
-                "scope": "full_replay",
-                "game_id": "riftbound",
-                "pack_sha256": self._pack_sha256,
-                "bridge_git_sha": self._cfg.release_sha,
-                "match_id": match.match_id,
-                "revision": match.revision,
-                "mode": match.mode,
-                "created_at": match.created_at,
-                "decks": list(match.deck_slugs),
-                "deck_file_sha256": list(match.session.deck_file_sha256 or ()),
-                "seats": [{"agent": s.agent_id, "budget": s.budget_id} for s in match.seats],
-                # JavaScript 的 Number 无法无损往返 64 位种子。
-                "session": {**match.session.export(), "seed": str(match.session.seed)},
-            }
+            return self._build_full_replay_payload(match)
 
     def shutdown(self) -> None:
         """关闭服务：取消全部作业。"""

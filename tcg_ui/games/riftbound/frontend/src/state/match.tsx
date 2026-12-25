@@ -112,7 +112,12 @@ export interface MatchStore extends MatchState {
   undoTo: (step: number) => Promise<void>;
   takeover: (seat: number) => Promise<void>;
   fork: (step?: number) => Promise<void>;
-  exportLog: () => Promise<void>;
+  exportLog: (calibration?: api.CalibrationMetaParams) => Promise<void>;
+  exportMistakes: (options?: {
+    includeAbstained?: boolean;
+    fallbackJsonl?: string;
+    fallbackFilename?: string;
+  }) => Promise<void>;
   toggleDrawer: () => Promise<void>;
   closeDrawer: () => void;
   setAnalysisAgent: (agentId: string) => void;
@@ -840,14 +845,16 @@ export function MatchProvider({ children }: { children: ReactNode }) {
     } catch (error) { say(message(error)); }
   }, [adopt, say]);
 
-  const exportLog = useCallback(async () => {
+  const exportLog = useCallback(async (calibration?: api.CalibrationMetaParams) => {
     const view = stateRef.current.view;
     if (!view) {
       return;
     }
     try {
       const full = view.done && window.confirm('导出完整复盘？文件包含双方卡组、种子与全部动作。取消则仅保存当前席位摘要。');
-      const data = full ? await api.exportAuthorized(view) : await api.exportMatch(view.match_id);
+      const data = full
+        ? await api.exportAuthorized(view, calibration)
+        : await api.exportMatch(view.match_id, calibration);
       const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
@@ -857,8 +864,61 @@ export function MatchProvider({ children }: { children: ReactNode }) {
       link.click();
       link.remove();
       URL.revokeObjectURL(url);
-      say(full ? '已保存完整复盘' : '已保存席位摘要，摘要不含重放所需的私有信息');
+      const tag = calibration?.playerTier ? `（已标注分段 ${calibration.playerTier}）` : '';
+      say((full ? '已保存完整复盘' : '已保存席位摘要，摘要不含重放所需的私有信息') + tag);
     } catch (error) {
+      say(message(error));
+    }
+  }, [say]);
+
+  const exportMistakes = useCallback(async (options?: {
+    includeAbstained?: boolean;
+    fallbackJsonl?: string;
+    fallbackFilename?: string;
+  }) => {
+    const view = stateRef.current.view;
+    if (!view) {
+      return;
+    }
+    const triggerDownload = (text: string, filename: string) => {
+      const blob = new Blob([text], { type: 'application/x-ndjson;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = filename;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+    };
+    try {
+      const { text, filename } = await api.exportMistakesJsonl(view.match_id, {
+        includeAbstained: options?.includeAbstained,
+      });
+      if (text.trim().length > 0) {
+        triggerDownload(text, filename);
+        const count = text.trim().split('\n').length;
+        say(`已导出整局错题库 JSONL（共 ${count} 条非弃权错题）`);
+        return;
+      }
+      if (options?.fallbackJsonl) {
+        triggerDownload(
+          options.fallbackJsonl,
+          options.fallbackFilename ?? `riftbound-mistake-${view.match_id}-step${view.step}.jsonl`,
+        );
+        say('整局尚无复盘错题记录，已导出当前帧错题 JSONL');
+        return;
+      }
+      say('当前对局暂无满足 >=8 pp 且非弃权条件的已分析错题');
+    } catch (error) {
+      if (options?.fallbackJsonl) {
+        triggerDownload(
+          options.fallbackJsonl,
+          options.fallbackFilename ?? `riftbound-mistake-${view.match_id}-step${view.step}.jsonl`,
+        );
+        say('后端错题接口暂不可用，已导出当前帧离线错题 JSONL');
+        return;
+      }
       say(message(error));
     }
   }, [say]);
@@ -1088,6 +1148,7 @@ export function MatchProvider({ children }: { children: ReactNode }) {
     takeover,
     fork,
     exportLog,
+    exportMistakes,
     toggleDrawer,
     closeDrawer: () => void toggleDrawer(),
     setAnalysisAgent: (agentId) => {

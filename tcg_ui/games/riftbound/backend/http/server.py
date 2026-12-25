@@ -34,6 +34,48 @@ MAX_REQUEST_BYTES = 8 << 20
 #: SSE 心跳间隔（秒）。
 SSE_KEEPALIVE = 15.0
 
+#: 标定玩家分段白名单（对齐 `human_calibration.py`）。
+_VALID_PLAYER_TIERS = frozenset({"casual", "skilled", "competitive"})
+_BOOL_TRUE = frozenset({"1", "true", "yes"})
+_BOOL_FALSE = frozenset({"0", "false", "no"})
+
+
+def _parse_bool_param(raw: str | None, name: str, *, default: bool = False) -> bool:
+    """解析查询参数中的布尔标志。"""
+    if raw is None or raw == "":
+        return default
+    norm = raw.strip().lower()
+    if norm in _BOOL_TRUE:
+        return True
+    if norm in _BOOL_FALSE:
+        return False
+    raise ValueError(f"{name} 仅支持 0/1 或 true/false")
+
+
+def _build_calibration_meta(
+    match_id: str,
+    player_tier: str | None,
+    pair_id: str | None,
+) -> dict[str, Any] | None:
+    """校验并构造可选的真人棋力标定元数据（无参数时返回 None 保持旧契约不变）。"""
+    meta: dict[str, Any] = {}
+    if player_tier is not None and player_tier.strip() != "":
+        tier = player_tier.strip().lower()
+        if tier not in _VALID_PLAYER_TIERS:
+            raise ValueError("player_tier 仅支持 casual、skilled 或 competitive")
+        meta["player_tier"] = tier
+    if pair_id is not None and pair_id.strip() != "":
+        pid = pair_id.strip()
+        if len(pid) > 128:
+            raise ValueError("pair_id 长度不能超过 128")
+        meta["pair_id"] = pid
+    if not meta:
+        return None
+    meta["game_id"] = "riftbound"
+    meta["match_id"] = match_id
+    return meta
+
+
 _CONTENT_POLICY = (
     "default-src 'self'; img-src 'self' https: data: blob:; font-src 'self' data:; "
     "media-src 'self' blob:; "
@@ -286,8 +328,19 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             if match and match.group(2) == "/events":
                 self._stream_events(match.group(1), view, seat)
                 return
+            if match and match.group(2) in ("/mistakes", "/mistakes/export"):
+                self._send_mistakes(match.group(1), view, seat, query)
+                return
             if match and match.group(2) == "/export":
-                self._send_json(self.server.service.export(match.group(1), seat=seat))
+                exported = self.server.service.export(match.group(1), seat=seat)
+                cal_meta = _build_calibration_meta(
+                    match.group(1),
+                    query.get("player_tier", [None])[0],
+                    query.get("pair_id", [None])[0],
+                )
+                if cal_meta is not None:
+                    exported = dict(exported, calibration_meta=cal_meta)
+                self._send_json(exported)
                 return
             if path.startswith(API):
                 self._send_json({"error": "未找到对应接口"}, HTTPStatus.NOT_FOUND)
@@ -295,6 +348,71 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
             self._serve_static(parsed.path)
         except (OSError, ValueError, TypeError, LookupError, RuntimeError, AgentUnavailable, OverflowError) as exc:
             self._fail(exc)
+
+    def _send_mistakes(
+        self,
+        match_id: str,
+        view: str | None,
+        seat: int | None,
+        query: dict[str, list[str]],
+    ) -> None:
+        """发送当前授权席位的 Wave 2A 错题导出（支持 JSON 与 NDJSON 下载，严守零泄露）。"""
+        service = self.server.service
+        match_obj = service._get(match_id)
+        with match_obj.lock:
+            service._resolve_view(match_obj, {}, view, seat)
+            allow_replay_fields = match_obj.mode == "replay" or bool(match_obj.session.describe().get("done"))
+
+        include_abstained = _parse_bool_param(
+            query.get("include_abstained", [None])[0],
+            "include_abstained",
+            default=False,
+        )
+        fmt = (query.get("format", ["json"])[0] or "json").strip().lower()
+        if fmt not in ("json", "jsonl"):
+            raise ValueError("format 仅支持 json 或 jsonl")
+        series_raw = query.get("series_id", [None])[0]
+        series_id = series_raw.strip() if isinstance(series_raw, str) and series_raw.strip() else None
+        if series_id is not None and len(series_id) > 128:
+            raise ValueError("series_id 长度不能超过 128")
+
+        result = service.export_mistakes(
+            match_id,
+            include_abstained=include_abstained,
+            series_id=series_id,
+        )
+        records = result["records"]
+        if not allow_replay_fields:
+            # 未终局实时对局剥离种子、牌组与完整前缀，防止泄露开局发牌随机流。
+            sanitized = [
+                {k: v for k, v in row.items() if k not in ("seed", "decks", "action_prefix")} for row in records
+            ]
+            lines = [json.dumps(row, ensure_ascii=False, separators=(",", ":")) for row in sanitized]
+            jsonl_text = ("\n".join(lines) + "\n") if lines else ""
+        else:
+            sanitized = records
+            jsonl_text = result["jsonl"]
+
+        if fmt == "jsonl":
+            self._send(
+                jsonl_text.encode("utf-8"),
+                "application/x-ndjson; charset=utf-8",
+                HTTPStatus.OK,
+                {
+                    "Cache-Control": "no-store",
+                    "Content-Disposition": f'attachment; filename="riftbound-mistakes-{match_id}.jsonl"',
+                },
+            )
+            return
+        self._send_json(
+            {
+                "match_id": result["match_id"],
+                "count": len(sanitized),
+                "abstained_skipped": result["abstained_skipped"],
+                "records": sanitized,
+                "jsonl": jsonl_text,
+            }
+        )
 
     def _send_catalog(self) -> None:
         """发送卡表（gzip + ETag）。"""
@@ -492,6 +610,29 @@ class WorkbenchHandler(BaseHTTPRequestHandler):
         if action == "/video":
             base_url = f"http://127.0.0.1:{self.server.server_port}"
             self._send_json(service.request_video_export(match_id, payload, server_base_url=base_url))
+            return
+        if action == "/export":
+            exported = service.export_replay(match_id, payload)
+            cal_meta = _build_calibration_meta(
+                match_id,
+                str(payload["player_tier"]) if payload.get("player_tier") is not None else None,
+                str(payload["pair_id"]) if payload.get("pair_id") is not None else None,
+            )
+            if cal_meta is not None:
+                exported = dict(exported, calibration_meta=cal_meta)
+            self._send_json(exported)
+            return
+        if action in ("/mistakes", "/mistakes/export"):
+            query: dict[str, list[str]] = {}
+            if "include_abstained" in payload:
+                query["include_abstained"] = ["1" if bool(payload["include_abstained"]) else "0"]
+            if "format" in payload and payload["format"] is not None:
+                query["format"] = [str(payload["format"])]
+            if "series_id" in payload and payload["series_id"] is not None:
+                query["series_id"] = [str(payload["series_id"])]
+            seat_val = payload.get("seat")
+            seat = int(seat_val) if seat_val is not None else None
+            self._send_mistakes(match_id, None, seat, query)
             return
         routes = {
             "/actions": service.submit_action,
