@@ -257,8 +257,10 @@ fn bug16_miss_fortune_move_with_face_down_and_face_up_cards_does_not_fail_orient
         let SessionProgress::Choice(req) = req else {
             break;
         };
-        if matches!(req.phase, SessionPhase::Priority(PriorityPrompt::Choice { .. }))
-            && s.duel().turn().priority().chain().is_empty()
+        if matches!(
+            req.phase,
+            SessionPhase::Priority(PriorityPrompt::Choice { .. })
+        ) && s.duel().turn().priority().chain().is_empty()
             && readied_trigger_offered
         {
             break;
@@ -305,7 +307,11 @@ fn bug16_miss_fortune_move_with_face_down_and_face_up_cards_does_not_fail_orient
         "Miss Fortune's rules-first-move trigger must open cleanly"
     );
     assert_eq!(
-        s.duel().world().resolve_entity(exhausted_ally).unwrap().orientation,
+        s.duel()
+            .world()
+            .resolve_entity(exhausted_ally)
+            .unwrap()
+            .orientation,
         crate::setup::READY,
         "Miss Fortune's trigger must ready the exhausted ally"
     );
@@ -376,9 +382,7 @@ fn bug17_battlefield_exchange_on_additional_third_battlefield_succeeds() {
         .candidates()
         .unwrap()
         .iter()
-        .position(|c| {
-            c.kind == PriorityActionKind::PlayUnit as u16 && c.subject == Some(baron_h)
-        })
+        .position(|c| c.kind == PriorityActionKind::PlayUnit as u16 && c.subject == Some(baron_h))
         .expect("Baron Nashor deploy must be offered") as u16;
     s.submit(A, req.request, &SessionInput::Option(play_idx))
         .unwrap();
@@ -408,8 +412,10 @@ fn bug17_battlefield_exchange_on_additional_third_battlefield_succeeds() {
                 .unwrap();
             continue;
         }
-        if matches!(req.phase, SessionPhase::Priority(PriorityPrompt::Choice { .. }))
-            && s.duel().turn().priority().chain().is_empty()
+        if matches!(
+            req.phase,
+            SessionPhase::Priority(PriorityPrompt::Choice { .. })
+        ) && s.duel().turn().priority().chain().is_empty()
             && s.duel().turn().priority().showdown().is_none()
             && saw_exchange
         {
@@ -417,18 +423,20 @@ fn bug17_battlefield_exchange_on_additional_third_battlefield_succeeds() {
         }
         match schema {
             ChoiceSchema::Option => {
-                let pick =
-                    if matches!(req.phase, SessionPhase::Priority(PriorityPrompt::Choice { .. })) {
-                        cands
-                            .iter()
-                            .position(|c| {
-                                c.kind == PriorityActionKind::Pass as u16
-                                    || c.kind == PriorityActionKind::EndTurn as u16
-                            })
-                            .unwrap_or(0) as u16
-                    } else {
-                        0
-                    };
+                let pick = if matches!(
+                    req.phase,
+                    SessionPhase::Priority(PriorityPrompt::Choice { .. })
+                ) {
+                    cands
+                        .iter()
+                        .position(|c| {
+                            c.kind == PriorityActionKind::Pass as u16
+                                || c.kind == PriorityActionKind::EndTurn as u16
+                        })
+                        .unwrap_or(0) as u16
+                } else {
+                    0
+                };
                 s.submit(req.actor, req.request, &SessionInput::Option(pick))
                     .unwrap();
             }
@@ -2027,9 +2035,14 @@ fn fuzz_wave6_human_decks_zero_errors() {
     if !has_guarded_parallel_convergence(&pack) {
         return;
     }
-    let data_root = std::env::var_os("TCG_DATA_DIR").expect("set TCG_DATA_DIR for the ArenaBar deck pool");
+    let data_root =
+        std::env::var_os("TCG_DATA_DIR").expect("set TCG_DATA_DIR for the ArenaBar deck pool");
     let dir = Path::new(&data_root).join("decks/riftbound/arenabar_human_all");
-    assert!(dir.is_dir(), "missing ArenaBar deck pool: {}", dir.display());
+    assert!(
+        dir.is_dir(),
+        "missing ArenaBar deck pool: {}",
+        dir.display()
+    );
     // 1. Exact previously failing matchups from Round 1 & Round 2 Wave 6 scans.
     let targeted = [
         ("ab_1f280f8711ee", "ab_7c542116ff96", 20268846u64), // Bug #2 defender-of-tomorrow
