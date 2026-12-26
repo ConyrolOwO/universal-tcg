@@ -439,22 +439,6 @@ fn payable_pair_allowed(
     pairs.is_none_or(|pairs| pairs.binary_search(&key).is_ok())
 }
 
-#[cfg(test)]
-mod pair_key_tests {
-    use super::*;
-    #[test]
-    fn ordered_payments_preserve_direction() {
-        let pairs = Some([[0, 1]].as_slice());
-        for (schema, reversed) in [
-            (ChoiceSchema::Set { min: 2, max: 2 }, true),
-            (ChoiceSchema::Ordered { min: 2, max: 2 }, false),
-        ] {
-            assert!(payable_pair_allowed(schema, pairs, [0, 1]));
-            assert_eq!(payable_pair_allowed(schema, pairs, [1, 0]), reversed);
-        }
-    }
-}
-
 impl SpellTargetBallot {
     fn new(
         request: NonZeroU32,
@@ -3955,4 +3939,20 @@ fn finalized_items<C: SpellChainItem>(
         .filter(|entry| before.is_none_or(|current| entry.id < current))
         .filter_map(|entry| entry.payload.finalized(entry.id, entry.controller))
         .collect()
+}
+
+#[cfg(test)]
+mod pair_key_tests {
+    use super::*;
+    #[test]
+    fn ordered_payments_preserve_direction() {
+        let pairs = Some([[0, 1]].as_slice());
+        for (schema, reversed) in [
+            (ChoiceSchema::Set { min: 2, max: 2 }, true),
+            (ChoiceSchema::Ordered { min: 2, max: 2 }, false),
+        ] {
+            assert!(payable_pair_allowed(schema, pairs, [0, 1]));
+            assert_eq!(payable_pair_allowed(schema, pairs, [1, 0]), reversed);
+        }
+    }
 }

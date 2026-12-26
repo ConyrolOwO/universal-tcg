@@ -1836,7 +1836,7 @@ impl EnvPool {
             .map(|item| {
                 let label = item
                     .declared_card_def
-                    .map(&card_name)
+                    .map(card_name)
                     .unwrap_or_else(|| format!("{:?}", item.kind));
                 format!("P{}:{label}", item.controller.index())
             })

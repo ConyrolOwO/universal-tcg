@@ -818,6 +818,32 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     }
 }
 
+#[derive(Clone)]
+pub(crate) struct CachedStaticSpec<'p> {
+    pub(crate) spec: StaticSpecRef<'p>,
+    pub(crate) has_positive: bool,
+    pub(crate) has_grant_or_copy: bool,
+}
+
+impl<'p> CachedStaticSpec<'p> {
+    pub(crate) fn from_spec(pack: &'p ArchivedGamePack, spec: StaticSpecRef<'p>) -> Self {
+        let has_grant_or_copy = spec.copies_on_attach().unwrap_or(false)
+            || spec
+                .activation_grants()
+                .is_ok_and(|grants| !grants.is_empty());
+        let non_positive_only = matches!(
+            spec.layer.name,
+            "combat_restrictions" | "move_cost" | "additional_move_cost"
+        );
+        let _ = pack;
+        Self {
+            spec,
+            has_positive: has_grant_or_copy || !non_positive_only,
+            has_grant_or_copy,
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use tcg_core::{EntityId, Incarnation};
@@ -898,31 +924,5 @@ mod tests {
         assert_eq!(cause.source, origin.source);
         assert_eq!(cause.chain_item, origin.chain_item);
         assert_eq!(Origin::from_event_cause(cause), origin);
-    }
-}
-
-#[derive(Clone)]
-pub(crate) struct CachedStaticSpec<'p> {
-    pub(crate) spec: StaticSpecRef<'p>,
-    pub(crate) has_positive: bool,
-    pub(crate) has_grant_or_copy: bool,
-}
-
-impl<'p> CachedStaticSpec<'p> {
-    pub(crate) fn from_spec(pack: &'p ArchivedGamePack, spec: StaticSpecRef<'p>) -> Self {
-        let has_grant_or_copy = spec.copies_on_attach().unwrap_or(false)
-            || spec
-                .activation_grants()
-                .is_ok_and(|grants| !grants.is_empty());
-        let non_positive_only = matches!(
-            spec.layer.name,
-            "combat_restrictions" | "move_cost" | "additional_move_cost"
-        );
-        let _ = pack;
-        Self {
-            spec,
-            has_positive: has_grant_or_copy || !non_positive_only,
-            has_grant_or_copy,
-        }
     }
 }

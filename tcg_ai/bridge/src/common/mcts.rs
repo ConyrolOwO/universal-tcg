@@ -238,11 +238,19 @@ fn vote_across_worlds(
             }
             global_q_sum += weight * world_sum;
             global_visits += weight * world_visits as f64;
-            let fallback = (world_visits > 0).then(|| world_sum / world_visits as f64);
+            let fallback = if world_visits > 0 {
+                Some(world_sum / world_visits as f64)
+            } else {
+                None
+            };
             Some((q, visits, weight, fallback))
         })
         .collect();
-    let completed_fallback = (global_visits > 0.0).then(|| global_q_sum / global_visits);
+    let completed_fallback = if global_visits > 0.0 {
+        Some(global_q_sum / global_visits)
+    } else {
+        None
+    };
 
     for a in 0..n {
         let estimate = |q: &[f32], visits: &[u32], fallback: Option<f64>| {

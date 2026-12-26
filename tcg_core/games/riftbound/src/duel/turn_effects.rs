@@ -86,7 +86,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         if !arguments.is_empty() {
             return Err(failure());
         }
-        let event = self.event_kind(event).ok_or_else(&failure)?;
+        let event = self.event_kind(event).ok_or_else(failure)?;
         let Window::Resolving(id) = self.turn.priority().window() else {
             return Err(failure());
         };
