@@ -1006,29 +1006,37 @@ def validate_launch_bundle(
     }
 
 
-_DEFAULT_REMOTE_PACK = (
-    "/home/h3c/new_sim_test/data/packs/riftbound/riftbound_2026-11-29_standard_v136_tournament-validation.tcgpak"
-)
-_DEFAULT_REMOTE_EMB = (
-    "/home/h3c/new_sim_test/data/embeddings/riftbound/"
-    "riftbound_2026-11-29_standard_v136_tournament-validation_bge-m3-1024d.safetensors"
-)
+# 启动命令与 .venv 一样从远端仓库根执行，数据目录与仓库并列。
+_DEFAULT_REMOTE_DATA = "../data"
+_DEFAULT_ENDGAME_BANK = "{data}/endgame/mined_human_blunders.jsonl"
+_DEFAULT_ENDGAME_HOLDOUT = "{data}/endgame/holdout_series.txt"
 
 
 def build_default_4090_bundle(
     *,
-    run_root: str = "/home/h3c/new_sim_test/data/runs/riftbound/human_bc_v2_v8",
-    tcg_data_dir: str = "/home/h3c/new_sim_test/data",
-    pack: str = _DEFAULT_REMOTE_PACK,
-    decks: str = "/home/h3c/new_sim_test/universal-tcg/tcg_database/games/riftbound/decks/tournament",
-    embeddings: str = _DEFAULT_REMOTE_EMB,
-    resume_ckpt: str = "/home/h3c/new_sim_test/data/runs/riftbound/human_bc_v1_20261224/main/latest.pt",
-    initial_target: str = "/home/h3c/new_sim_test/data/models/riftbound/M1_star_pureB.inference.safetensors",
-    endgame_bank_jsonl: str | None = "/home/h3c/new_sim_test/data/endgame/mined_human_blunders.jsonl",
-    endgame_holdout_series: str | None = "/home/h3c/new_sim_test/data/endgame/holdout_series.txt",
+    run_root: str | None = None,
+    tcg_data_dir: str = _DEFAULT_REMOTE_DATA,
+    pack: str | None = None,
+    decks: str = "tcg_database/games/riftbound/decks/tournament",
+    embeddings: str | None = None,
+    resume_ckpt: str | None = None,
+    initial_target: str | None = None,
+    endgame_bank_jsonl: str | None = _DEFAULT_ENDGAME_BANK,
+    endgame_holdout_series: str | None = _DEFAULT_ENDGAME_HOLDOUT,
     host_occupied_gpus: tuple[int, ...] = (0, 1, 7),
 ) -> tuple[list[CloudJobSpec], dict[str, Any]]:
     """构造覆盖 Plan A/B/C/D 的标准 `4090-2` 零冲突运行包并执行全量门禁校验"""
+    data = tcg_data_dir.rstrip("/")
+    stem = "riftbound_2026-11-29_standard_v136_tournament-validation"
+    run_root = run_root or f"{data}/runs/riftbound/human_bc_v2_v8"
+    pack = pack or f"{data}/packs/riftbound/{stem}.tcgpak"
+    embeddings = embeddings or f"{data}/embeddings/riftbound/{stem}_bge-m3-1024d.safetensors"
+    resume_ckpt = resume_ckpt or f"{data}/runs/riftbound/human_bc_v1_20261224/main/latest.pt"
+    initial_target = initial_target or f"{data}/models/riftbound/M1_star_pureB.inference.safetensors"
+    if endgame_bank_jsonl == _DEFAULT_ENDGAME_BANK:
+        endgame_bank_jsonl = _DEFAULT_ENDGAME_BANK.format(data=data)
+    if endgame_holdout_series == _DEFAULT_ENDGAME_HOLDOUT:
+        endgame_holdout_series = _DEFAULT_ENDGAME_HOLDOUT.format(data=data)
     plan_a_main, plan_a_watcher = build_plan_a_human_bc_v2(
         run_dir=run_root,
         pack=pack,
@@ -1147,10 +1155,10 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     cli.add_argument("--smoke", action="store_true", help="生成并校验标准 4090-2 Plan A–E 全量运行手册")
     cli.add_argument(
         "--run-root",
-        default="/home/h3c/new_sim_test/data/runs/riftbound/human_bc_v2_v8",
-        help="远端实验根目录",
+        default=None,
+        help="远端实验根目录，默认位于数据根的 runs/riftbound/human_bc_v2_v8",
     )
-    cli.add_argument("--tcg-data-dir", default="/home/h3c/new_sim_test/data", help="远端 TCG_DATA_DIR")
+    cli.add_argument("--tcg-data-dir", default=_DEFAULT_REMOTE_DATA, help="远端 TCG_DATA_DIR，默认相对仓库根为 ../data")
     cli.add_argument("--host-occupied-gpus", default="0,1,7", help="逗号分隔的宿主机他人占用卡列表（严禁触碰）")
     cli.add_argument("--out-md", type=Path, default=None, help="可选 Markdown 启动手册导出路径")
     cli.add_argument("--out-json", type=Path, default=None, help="可选结构化 JSON 编排清单导出路径")

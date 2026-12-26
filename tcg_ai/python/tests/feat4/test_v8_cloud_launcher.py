@@ -174,6 +174,18 @@ def test_hard_safety_gates_reject_gpu_cpu_env_watcher_and_cli_violations():
         launcher.validate_launch_bundle([by_id["plan_b_exploiter"], clash_e_cpu], host_occupied_gpus=(0, 1, 7))
 
 
+def test_bundle_paths_follow_remote_data_root():
+    """默认资产跟随远端数据根，显式指定的路径和关闭选项优先"""
+    jobs, _ = launcher.build_default_4090_bundle(tcg_data_dir="external/data/")
+    commands = "\n".join(job.shell_command() for job in jobs)
+    for folder in ("packs", "embeddings", "models", "runs", "endgame"):
+        assert f"external/data/{folder}/" in commands
+    assert "../data/" not in commands
+    jobs, _ = launcher.build_default_4090_bundle(pack="custom.tcgpak", endgame_bank_jsonl=None)
+    assert "custom.tcgpak" in jobs[0].argv
+    assert "--endgame-bank-jsonl" not in jobs[0].argv
+
+
 def test_full_recipe_asset_validation_and_smoke_cli_export(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ):

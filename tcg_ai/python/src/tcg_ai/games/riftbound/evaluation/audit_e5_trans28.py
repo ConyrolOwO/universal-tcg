@@ -1,6 +1,6 @@
 """E5 回归集 `trans28.v1` 覆盖审计与无损离线补录诊断工具
 
-严守只读安全纪律：绝不改写原盘 `E:\\TCG-DATA\\replays\\riftbound\\regression\\e5\\`；
+原始回归集位于 `TCG_DATA_DIR` 下的 `replays/riftbound/regression/e5/`，始终只读。
 补录结果仅写入显式指定的独立 `--out-dir` 副本目录，并逐帧校验原观察张量逐位相等后，
 才将真实 `transition_feat` `[2, 28]` 与 `trans_valid` 写入副本 `*_pair.npz`。
 
