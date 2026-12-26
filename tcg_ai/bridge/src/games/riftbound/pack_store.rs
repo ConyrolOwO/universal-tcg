@@ -513,7 +513,11 @@ mod tests {
             .join("../../tcg_database/games/riftbound/decks/tournament");
         let error = load_decks_from_dir(&decks, &HashMap::new()).unwrap_err();
         assert!(error.contains("unknown card riftbound:"));
-        assert!(error.contains("in section main of deck budapest-04"));
+        // Parallel loading can report any of the invalid tournament decks first.
+        let (_, detail) = error.split_once(" in section main of deck ").unwrap();
+        let (deck_id, _) = detail.split_once(" (").unwrap();
+        let file = decks.join(format!("{deck_id}.json"));
+        assert!(file.is_file() && error.ends_with(&format!("({})", file.display())));
     }
 
     #[test]
@@ -663,16 +667,41 @@ mod tests {
             "/../../tcg_database/games/riftbound/rulesets/schema-dict.yaml"
         )))
         .unwrap();
-        let ids = |section: &str, namespace: &str| {
-            dictionary[section]
-                .as_array()
-                .unwrap()
-                .iter()
-                .map(|name| pack_symbol(archive, namespace, name.as_str().unwrap()).unwrap())
-                .collect::<BTreeSet<_>>()
-        };
-        assert_eq!(ids("keywords", "keyword"), (0..35).collect());
-        assert_eq!(ids("resources", "resource").len(), 12);
+        let keyword_ids = dictionary["keywords"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|name| pack_symbol(archive, "keyword", name.as_str().unwrap()).unwrap())
+            .collect::<BTreeSet<_>>();
+        assert_eq!(keyword_ids, (0..35).collect());
+
+        // New releases append resources after the frozen V136 vocabulary.
+        const V136_RESOURCES: [&str; 12] = [
+            "energy",
+            "experience",
+            "power_body",
+            "power_calm",
+            "power_chaos",
+            "power_fury",
+            "power_mind",
+            "power_order",
+            "power_wild",
+            "power_spell",
+            "power_gear",
+            "energy_showdown",
+        ];
+        let resources = dictionary["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|name| name.as_str().unwrap())
+            .collect::<Vec<_>>();
+        assert!(resources.starts_with(&V136_RESOURCES));
+        let resource_ids = V136_RESOURCES
+            .map(|name| pack_symbol(archive, "resource", name).unwrap())
+            .into_iter()
+            .collect::<BTreeSet<_>>();
+        assert_eq!(resource_ids.len(), V136_RESOURCES.len());
         for (namespace, name, actual) in [
             ("resource", "power_spell", pack.power_spell_resource),
             ("resource", "power_gear", pack.power_gear_resource),
