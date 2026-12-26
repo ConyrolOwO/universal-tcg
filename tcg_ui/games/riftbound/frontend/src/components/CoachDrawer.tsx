@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import type { CalibrationTier } from '../api/client';
-import type { ThinkingView, XrayView } from '../api/types';
+import type { CoTCoachCardView, ThinkingView, XrayView } from '../api/types';
 import { budgetName, isM1Agent, M1_SEARCH_HINT, quickBudget } from '../lib/searchBudget';
 import { useMatch } from '../state/match';
 import { CoachCandidates } from './CoachCandidates';
@@ -37,47 +37,8 @@ interface CoachAdvisorView {
   severity: string;
 }
 
-interface CoTThreatAlert {
-  name?: string;
-  label_zh: string;
-  prob: number;
-  pct: number;
-  severity?: 'high' | 'medium' | 'low' | string;
-}
-
-interface CoTBranchesView {
-  root_zh: string;
-  if_opp_pass_zh: string;
-  if_opp_disrupts_zh: string;
-  summary_zh?: string;
-  branch_divergence?: number;
-  divergence_level?: 'high' | 'medium' | 'low' | string;
-}
-
-/** 对齐后端 `cot_coach.py` 的 `riftbound.cot_coach_card.v1` 载荷。 */
-interface CoTCoachCardView {
-  schema_version?: string;
-  verdict: 'high_alert_branch' | 'tactical_plan' | 'uncertain_abstain' | string;
-  uncertainty_abstained: boolean;
-  abstention_reasons?: string[];
-  uncertainty_note_zh?: string | null;
-  headline_zh: string;
-  gate_active?: boolean;
-  gate_mode_zh?: string;
-  read_entropy?: number;
-  max_threat_prob?: number;
-  opp_read_alerts_zh?: string[];
-  opp_read_alerts?: CoTThreatAlert[];
-  stance_zh?: string;
-  reserve_bucket?: string;
-  stance_and_reserve_zh?: string;
-  conditional_branches_zh?: CoTBranchesView;
-  value_summary_zh?: string | null;
-}
-
 type XrayWithAdvisor = XrayView & {
   coach_advisor?: CoachAdvisorView | null;
-  cot_coach_card?: CoTCoachCardView | null;
 };
 
 function buildSingleFrameMistakeJsonl(xray: XrayWithAdvisor, advisor: CoachAdvisorView): string {
@@ -115,8 +76,62 @@ function buildSingleFrameMistakeJsonl(xray: XrayWithAdvisor, advisor: CoachAdvis
   return `${JSON.stringify(record)}\n`;
 }
 
-function CoTCoachCardPanel({ card }: { card: CoTCoachCardView | null | undefined }) {
-  if (!card || !card.headline_zh) return null;
+function formatCotCopyText(card: CoTCoachCardView): string {
+  if (card.full_commentary_zh && card.full_commentary_zh.trim()) {
+    return card.full_commentary_zh.trim();
+  }
+  const parts: string[] = [`【${card.headline_zh}】`];
+  if (card.uncertainty_note_zh) parts.push(card.uncertainty_note_zh);
+  if (card.opp_read_alerts_zh?.length) parts.push(`对手威胁：${card.opp_read_alerts_zh.join('；')}`);
+  if (card.stance_and_reserve_zh) parts.push(card.stance_and_reserve_zh);
+  const b = card.conditional_branches_zh;
+  if (b) {
+    parts.push(`${b.root_zh}；${b.if_opp_pass_zh}；${b.if_opp_disrupts_zh}`);
+  }
+  if (card.value_summary_zh) parts.push(card.value_summary_zh);
+  return parts.join('\n');
+}
+
+function divergenceMeta(level?: string, value?: number): { label: string; style: Record<string, string> } {
+  const pctText = typeof value === 'number' && Number.isFinite(value) ? ` ${Math.round(value * 100)}%` : '';
+  if (level === 'high' || (typeof value === 'number' && value >= 0.45)) {
+    return {
+      label: `高分叉${pctText}`,
+      style: { background: 'rgba(255, 133, 142, 0.16)', color: '#ff858e', border: '1px solid rgba(255, 133, 142, 0.45)' },
+    };
+  }
+  if (level === 'medium' || (typeof value === 'number' && value >= 0.18)) {
+    return {
+      label: `中分叉${pctText}`,
+      style: { background: 'rgba(247, 196, 89, 0.16)', color: '#f7c459', border: '1px solid rgba(247, 196, 89, 0.45)' },
+    };
+  }
+  return {
+    label: `低分叉${pctText}`,
+    style: { background: 'rgba(148, 163, 184, 0.14)', color: 'var(--text-muted)', border: '1px solid var(--stroke-default)' },
+  };
+}
+
+function CoTCoachCardPanel({
+  card,
+  noticeZh,
+  onCopied,
+}: {
+  card: CoTCoachCardView | null | undefined;
+  noticeZh?: string | null;
+  onCopied?: (msg: string) => void;
+}) {
+  const [copied, setCopied] = useState(false);
+  if (!card || !card.headline_zh) {
+    if (!noticeZh) return null;
+    return (
+      <section className="xr-panel" aria-label="V8.5 思维链教练提示">
+        <div className="xr-warning" role="status" style={{ fontSize: '12px' }}>
+          {noticeZh}
+        </div>
+      </section>
+    );
+  }
   const abstained = Boolean(card.uncertainty_abstained || card.verdict === 'uncertain_abstain');
   const highAlert = !abstained && card.verdict === 'high_alert_branch';
   const badgeStyle = abstained
@@ -126,13 +141,28 @@ function CoTCoachCardPanel({ card }: { card: CoTCoachCardView | null | undefined
       : { background: 'rgba(129, 176, 255, 0.14)', color: '#81b0ff', border: '1px solid rgba(129, 176, 255, 0.45)' };
   const alerts = card.opp_read_alerts ?? [];
   const branches = card.conditional_branches_zh;
+  const reasons = card.gate_reasons_zh ?? [];
+  const divInfo = branches ? divergenceMeta(branches.divergence_level, branches.branch_divergence) : null;
+
+  const handleCopy = async () => {
+    const text = formatCotCopyText(card);
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      onCopied?.('已复制 V8.5 中文战术解说');
+      window.setTimeout(() => setCopied(false), 1800);
+    } catch {
+      onCopied?.('浏览器未授权剪贴板写入');
+    }
+  };
+
   return (
     <section
       className="xr-panel"
       aria-label="V8.5 思维链中文战术解说"
       style={highAlert ? { borderColor: 'rgba(255, 133, 142, 0.45)' } : abstained ? { borderColor: 'rgba(247, 196, 89, 0.45)' } : undefined}
     >
-      <div className="xr-line">
+      <div className="xr-line" style={{ gap: '6px', flexWrap: 'wrap' }}>
         <strong style={{ fontSize: '12px', color: 'var(--text-primary)' }}>{card.headline_zh}</strong>
         <span
           style={{
@@ -146,18 +176,87 @@ function CoTCoachCardPanel({ card }: { card: CoTCoachCardView | null | undefined
           {abstained ? '主动弃权读牌' : highAlert ? '高危对手威胁' : 'V8.5 条件规划'}
         </span>
       </div>
+      <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', fontSize: '11px' }}>
+        {card.gate_mode_zh && (
+          <span
+            style={{
+              background: 'rgba(129, 176, 255, 0.12)',
+              color: '#81b0ff',
+              border: '1px solid rgba(129, 176, 255, 0.35)',
+              borderRadius: '999px',
+              padding: '1px 7px',
+            }}
+          >
+            窗口 · {card.gate_mode_zh}
+          </span>
+        )}
+        {card.stance_zh && (
+          <span
+            style={{
+              background: 'rgba(74, 222, 128, 0.12)',
+              color: '#6ee7b7',
+              border: '1px solid rgba(74, 222, 128, 0.35)',
+              borderRadius: '999px',
+              padding: '1px 7px',
+            }}
+          >
+            姿态 · {card.stance_zh}
+          </span>
+        )}
+        {card.reserve_bucket != null && (
+          <span
+            style={{
+              background: 'rgba(247, 196, 89, 0.14)',
+              color: '#f7c459',
+              border: '1px solid rgba(247, 196, 89, 0.35)',
+              borderRadius: '999px',
+              padding: '1px 7px',
+            }}
+          >
+            建议留 {card.reserve_bucket} 费
+          </span>
+        )}
+        {card.adapter_name && (
+          <span className="xr-muted" style={{ padding: '1px 4px' }}>
+            {card.adapter_name}
+          </span>
+        )}
+      </div>
+      {reasons.length > 0 && (
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '4px', alignItems: 'center' }}>
+          <span className="xr-muted" style={{ fontSize: '11px' }}>深想触发：</span>
+          {reasons.map((reason, idx) => (
+            <span
+              key={`${reason}:${idx}`}
+              style={{
+                background: 'rgba(148, 163, 184, 0.12)',
+                color: 'var(--text-secondary, var(--text-primary))',
+                border: '1px solid var(--stroke-default)',
+                borderRadius: '4px',
+                padding: '1px 6px',
+                fontSize: '11px',
+              }}
+            >
+              {reason}
+            </span>
+          ))}
+        </div>
+      )}
       {abstained && (
         <div
           className="xr-warning"
           role="status"
           style={{
-            background: 'rgba(247, 196, 89, 0.08)',
+            background: 'rgba(247, 196, 89, 0.12)',
+            border: '1px solid rgba(247, 196, 89, 0.45)',
             borderRadius: '6px',
             padding: '6px 8px',
             fontSize: '12px',
+            color: '#f7c459',
           }}
         >
-          {card.uncertainty_note_zh || '暗区信息不足，AI 不强行猜测对手手牌，建议按公开盘面稳健应对。'}
+          <strong>主动弃权读牌，不强行编造手牌：</strong>
+          {card.uncertainty_note_zh || '暗区信息不足，建议按公开盘面稳健应对。'}
         </div>
       )}
       {!abstained && alerts.length > 0 && (
@@ -196,7 +295,22 @@ function CoTCoachCardPanel({ card }: { card: CoTCoachCardView | null | undefined
       )}
       {branches && (
         <div style={{ display: 'grid', gap: '4px', fontSize: '12px' }}>
-          <div className="xr-muted" style={{ color: 'var(--text-primary)' }}>{branches.root_zh}</div>
+          <div className="xr-line" style={{ gap: '6px' }}>
+            <span style={{ color: 'var(--text-primary)', fontWeight: 500 }}>{branches.root_zh}</span>
+            {divInfo && (
+              <span
+                style={{
+                  ...divInfo.style,
+                  borderRadius: '999px',
+                  padding: '0 6px',
+                  fontSize: '11px',
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                {divInfo.label}
+              </span>
+            )}
+          </div>
           <div
             style={{
               background: 'rgba(74, 222, 128, 0.08)',
@@ -220,7 +334,19 @@ function CoTCoachCardPanel({ card }: { card: CoTCoachCardView | null | undefined
         </div>
       )}
       {card.stance_and_reserve_zh && <div className="xr-muted">{card.stance_and_reserve_zh}</div>}
-      {card.value_summary_zh && <div className="xr-muted">{card.value_summary_zh}</div>}
+      <div className="xr-line" style={{ gap: '6px', paddingTop: '2px' }}>
+        <span className="xr-muted" style={{ flex: 1 }}>
+          {card.value_summary_zh || ''}
+        </span>
+        <button
+          type="button"
+          className="btn btn--sm"
+          onClick={() => void handleCopy()}
+          title="复制本帧 V8.5 中文战术解说到剪贴板"
+        >
+          {copied ? '已复制 ✓' : '复制中文解说'}
+        </button>
+      </div>
     </section>
   );
 }
@@ -437,17 +563,33 @@ export function CoachDrawer() {
         { title: '组合技深搜', mode: budgets.find((b) => b.id === 'mcts_g0_full') },
       ];
   const more = budgets.filter((b) => !presets.some(({ mode }) => b.id === mode?.id));
-  const waiting = view.mode === 'pve' && view.active_seat !== view.viewer_seat;
-  const blocked = m.busy || !!view.thinking || m.isPreview || view.done || waiting;
+  const waiting = view.mode === 'pve' && !m.isPreview && view.active_seat !== view.viewer_seat;
+  const canAnalyzePreview = m.isPreview && (view.mode === 'replay' || m.liveDone) && !view.done && view.active_seat === view.viewer_seat;
+  const canAnalyzeReplay = view.mode === 'replay' && !view.done && view.active_seat === view.viewer_seat;
+  const blocked = m.busy || !!view.thinking || view.done || waiting
+    || (m.isPreview && !canAnalyzePreview)
+    || (view.mode === 'replay' && !canAnalyzeReplay);
+  const cotAdapters = m.config?.cot_coach?.adapters ?? [];
+  const activeCotAdapter = cotAdapters.find((item) => item.id === m.cotAdapterId) ?? cotAdapters[0];
+  const cotStatusText = cotAdapters.length === 0
+    ? '未检测到旁路权重'
+    : m.cotEnabled
+      ? `已启用 · ${activeCotAdapter?.name ?? m.cotAdapterId}`
+      : '已关闭';
+  const cotStatusStyle = cotAdapters.length === 0
+    ? { background: 'rgba(148, 163, 184, 0.12)', color: 'var(--text-muted)', border: '1px solid var(--stroke-default)' }
+    : m.cotEnabled
+      ? { background: 'rgba(74, 222, 128, 0.14)', color: '#6ee7b7', border: '1px solid rgba(74, 222, 128, 0.4)' }
+      : { background: 'rgba(247, 196, 89, 0.12)', color: '#f7c459', border: '1px solid rgba(247, 196, 89, 0.35)' };
   const xray = view.xray;
   const last = xray != null && xray.step !== view.step;
   const byOther = xray != null && xray.viewer_seat !== view.viewer_seat;
   const key = `${view.match_id}:${view.revision}:${xray?.analysis_id}`;
   return (
-    <aside className={`drawer xr${wide ? ' xr-wide' : ''}`} aria-label="AI 教练 X-Ray">
+    <aside className={`drawer xr${wide ? ' xr-wide' : ''}`} aria-label="AI 中文教练">
       <header className="xr-head">
         <div className="xr-line">
-          <h2>AI 教练 <span>· X-Ray</span></h2>
+          <h2>AI 中文教练</h2>
           {m.isPreview && <b className="xr-visit">历史回看</b>}
           <div className="xr-tools">
             <button type="button" className="btn btn--sm xr-expand" aria-pressed={wide}
@@ -458,7 +600,7 @@ export function CoachDrawer() {
           </div>
         </div>
         <div className="xr-line">
-          <select aria-label="教练模型" value={m.analysisAgent} disabled={m.isPreview}
+          <select aria-label="教练模型" value={m.analysisAgent} disabled={m.isPreview && !canAnalyzePreview}
             onChange={(event) => m.setAnalysisAgent(event.target.value)}>
             {agents.map((agent) => (
               <option key={agent.id} value={agent.id} disabled={!agent.ready}>
@@ -469,6 +611,82 @@ export function CoachDrawer() {
           {more.length > 0 && (
             <button type="button" className="btn btn--sm" aria-expanded={advanced}
               onClick={() => setAdvanced(!advanced)}>高级 {advanced ? '⌃' : '⌄'}</button>
+          )}
+        </div>
+        <div
+          style={{
+            display: 'grid',
+            gap: '5px',
+            padding: '6px 8px',
+            borderRadius: '6px',
+            background: 'rgba(148, 163, 184, 0.08)',
+            border: '1px solid var(--stroke-default)',
+          }}
+        >
+          <div className="xr-line" style={{ gap: '6px' }}>
+            <label style={{ display: 'flex', alignItems: 'center', gap: '5px', fontSize: '12px', cursor: cotAdapters.length ? 'pointer' : 'not-allowed' }}>
+              <input
+                type="checkbox"
+                aria-label="启用 V8.5 思维链教练"
+                checked={m.cotEnabled && cotAdapters.length > 0}
+                disabled={cotAdapters.length === 0}
+                onChange={(event) => {
+                  const nextEnabled = event.target.checked;
+                  const nextId = m.cotAdapterId || cotAdapters[0]?.id || '';
+                  m.setCotEnabled(nextEnabled);
+                  if (nextId && nextId !== m.cotAdapterId) m.setCotAdapterId(nextId);
+                  if (!blocked && selected?.ready) {
+                    void m.analyze(undefined, { cotEnabled: nextEnabled, cotAdapterId: nextId });
+                  }
+                }}
+              />
+              <span>V8.5 思维链教练</span>
+            </label>
+            <span
+              style={{
+                ...cotStatusStyle,
+                borderRadius: '999px',
+                padding: '1px 7px',
+                fontSize: '11px',
+                fontWeight: 500,
+                maxWidth: '58%',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+              }}
+              title={cotStatusText}
+            >
+              {cotStatusText}
+            </span>
+          </div>
+          {cotAdapters.length > 0 && (
+            <select
+              aria-label="思维链旁路权重"
+              value={m.cotAdapterId || cotAdapters[0].id}
+              disabled={!m.cotEnabled}
+              onChange={(event) => {
+                const nextId = event.target.value;
+                m.setCotAdapterId(nextId);
+                if (!blocked && selected?.ready && m.cotEnabled) {
+                  void m.analyze(undefined, { cotEnabled: true, cotAdapterId: nextId });
+                }
+              }}
+              style={{
+                height: '26px',
+                fontSize: '12px',
+                border: '1px solid var(--stroke-default)',
+                borderRadius: 'var(--radius-sm)',
+                background: 'var(--bg-inset)',
+                color: 'var(--text-primary)',
+                padding: '0 6px',
+              }}
+            >
+              {cotAdapters.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.name}（{item.size_mb.toFixed(1)} MB{item.base_hint ? ` · ${item.base_hint}` : ''}）
+                </option>
+              ))}
+            </select>
           )}
         </div>
         <div className="xr-modes">
@@ -490,7 +708,7 @@ export function CoachDrawer() {
             ))}
           </div>
         )}
-        {view.thinking && !m.isPreview && <Thinking task={view.thinking} cancel={() => void m.cancelAi()} />}
+        {view.thinking && <Thinking task={view.thinking} cancel={() => void m.cancelAi()} />}
       </header>
       <WinrateChart points={view.winrate} viewerSeat={view.viewer_seat} step={view.step}
         xray={last ? null : xray} onJump={(step) => void m.previewStep(step)} />
@@ -504,7 +722,11 @@ export function CoachDrawer() {
               fallbackFilename,
             })}
           />
-          <CoTCoachCardPanel card={(xray as XrayWithAdvisor).cot_coach_card} />
+          <CoTCoachCardPanel
+            card={(xray as XrayWithAdvisor).cot_coach_card}
+            noticeZh={(xray as XrayWithAdvisor).cot_coach_notice_zh}
+            onCopied={m.say}
+          />
           {(last || byOther) && (
             <div className="xr-note">下方为第 {xray.step} 步、席 {xray.viewer_seat} 的行动与读牌视角</div>
           )}
@@ -513,7 +735,11 @@ export function CoachDrawer() {
         </>
       ) : (
         <div className="xr-panel xr-empty" role="status">
-          {m.isPreview ? '此步没有保存候选和手牌估计。' : view.done ? '对局已结束，可点击曲线回看。'
+          {m.isPreview
+            ? (canAnalyzePreview
+                ? '此历史步尚无分析记录，可点击上方档位发起只读中文教练复盘。'
+                : '此步不是我方决策窗口或尚无已保存的候选估计。')
+            : view.done ? '对局已结束，可点击上方胜率曲线任意历史步进行只读复盘分析。'
             : waiting ? '轮到你行动时更新本席的行动建议与手牌预测。'
             : view.thinking ? '正在评估当前局面…' : '可点击上方档位分析当前局面。'}
         </div>
@@ -542,9 +768,9 @@ export function CoachDrawer() {
                 }}
               >
                 <option value="">不标注</option>
-                <option value="casual">普通 (casual)</option>
-                <option value="skilled">熟练 (skilled)</option>
-                <option value="competitive">竞技 (competitive)</option>
+                <option value="casual">休闲玩家</option>
+                <option value="skilled">进阶玩家</option>
+                <option value="competitive">竞技选手</option>
               </select>
             </label>
           </div>
@@ -552,8 +778,8 @@ export function CoachDrawer() {
             <span className="xr-muted">配对编号</span>
             <input
               type="text"
-              aria-label="配对编号 pair_id"
-              placeholder="可选，如 pair_01"
+              aria-label="先/后手配对编号"
+              placeholder="可选，如 对局01"
               maxLength={64}
               value={pairId}
               onChange={(event) => setPairId(event.target.value)}
@@ -575,18 +801,18 @@ export function CoachDrawer() {
               className="btn btn--sm"
               disabled={view.step === 0 || m.busy}
               onClick={() => void m.exportLog({ playerTier, pairId })}
-              title="附带 calibration_meta 导出 JSON，可直接送入 human_calibration.py"
+              title="附带真人标定分段元数据导出对局记录"
             >
-              导出标定 JSON
+              导出标定记录
             </button>
             <button
               type="button"
               className="btn btn--sm"
               disabled={view.step === 0 || m.busy}
               onClick={() => void m.exportMistakes()}
-              title="从后端拉取本局全部 >=8 pp 且非弃权错题（Wave 2A JSONL）"
+              title="从后端拉取本局全部 >=8 pp 且非弃权错题库"
             >
-              导出整局错题 JSONL
+              导出整局错题库
             </button>
           </div>
         </div>

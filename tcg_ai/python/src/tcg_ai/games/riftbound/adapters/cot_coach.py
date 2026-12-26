@@ -36,8 +36,8 @@ VERDICT_UNCERTAIN_ABSTAIN = "uncertain_abstain"
 
 #: 10 维零卡名对手威胁槽的中文展示描述与风险类别。
 OPP_THREAT_ZH: dict[str, tuple[str, str]] = {
-    "OPP_PLAYABLE_REACTION_NOW": ("对手握有即时反应牌（Reaction）", "即时反制"),
-    "OPP_PLAYABLE_ACTION_SHOWDOWN": ("对手握有交锋战斗戏法（Action）", "交锋戏法"),
+    "OPP_PLAYABLE_REACTION_NOW": ("对手握有即时反应牌（可连锁响应）", "即时反制"),
+    "OPP_PLAYABLE_ACTION_SHOWDOWN": ("对手握有交锋战斗戏法（交锋可用）", "交锋戏法"),
     "OPP_CONCEALED_READY_THREAT": ("对手盖伏牌已满足翻开反制条件", "盖伏威胁"),
     "OPP_CAN_DISRUPT_NOW": ("对手当前窗口可直接打断或解场", "打断解场"),
     "OPP_COMBAT_SWING_THREAT": ("对手具备交锋战力翻盘手段", "战力反转"),

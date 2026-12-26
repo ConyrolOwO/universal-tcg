@@ -865,3 +865,125 @@ def test_service_cot_entity_labels_renders_real_card_names(tmp_path: Path, monke
         clear_cot_adapter_cache()
         service.shutdown()
         jobs.shutdown()
+
+
+def test_cot_adapter_discovery_runtime_toggle_and_zh_battlefield_labels(tmp_path: Path, monkeypatch) -> None:
+    """核验 CoT 旁路自动发现、/config 清单、/analyze 动态开关/热切/降级提示及战场英文名中文化。"""
+    import _tcg_ai_bridge
+
+    import tcg_ui.games.riftbound.backend.__main__ as main_mod
+    from tcg_ai.common.models.cot_v8 import BeliefPlanCoTWrapper, CoTConfig
+    from tcg_ai.common.training.cot_trainer import save_cot_adapter
+    from tcg_ui.games.riftbound.backend.config import discover_cot_adapters
+    from tcg_ui.games.riftbound.backend.projection import candidate_label_zh
+
+    clear_cot_adapter_cache()
+    # 1) 测试自动发现：同时识别环境变量旁路与 models/riftbound/cot_v8*.safetensors 并去重。
+    fake_root = tmp_path / "data_root"
+    models_dir = fake_root / "models" / "riftbound"
+    models_dir.mkdir(parents=True)
+    scanned_file = models_dir / "cot_v8_u16000_26k.safetensors"
+    env_file = tmp_path / "cot_v8_u13723_4090.safetensors"
+
+    monkeypatch.setenv("RIFTBOUND_WORKBENCH_DIR", str(tmp_path / "wb_toggle"))
+    monkeypatch.setenv("TCG_COT_ADAPTER_PATH", str(env_file))
+    monkeypatch.setattr(main_mod, "load_bridge", lambda _cfg: _tcg_ai_bridge)
+
+    service, jobs, _ = main_mod.build_service("127.0.0.1", 0, warmup=False, no_ai=False)
+    try:
+        m1_adapter = service._registry.get(service._cfg.baseline_adapter_id)
+        real_base = m1_adapter._load()
+        wrapper = BeliefPlanCoTWrapper(
+            real_base,
+            cot_config=CoTConfig(plan_layers=1, rerank_hidden_dim=16, value_hidden_dim=16),
+        ).eval()
+        save_cot_adapter(env_file, wrapper)
+        save_cot_adapter(scanned_file, wrapper)
+
+        discovered = discover_cot_adapters(fake_root, env_file)
+        assert [item.id for item in discovered] == ["cot_v8_u13723_4090", "cot_v8_u16000_26k"]
+        assert "u13723" in discovered[0].name and "4090" in discovered[0].name
+        assert "u16000" in discovered[1].name and discovered[1].size_mb > 0.0
+
+        # 2) 验证战场英文名通过 CardCatalog.zh_name_by_en + candidate_label_zh 自动中文化。
+        zh_grove = service._catalog.zh_name_by_en("Grove of the God-Willow")
+        assert zh_grove and zh_grove != "Grove of the God-Willow"
+        move_label = candidate_label_zh(
+            {"action_kind": "Move", "destination": {"zone": "Grove of the God-Willow", "zone_id": 12}},
+            service._catalog.name,
+            0,
+        )
+        assert zh_grove in move_label and "Grove of the God-Willow" not in move_label
+
+        # 3) 验证 config() 输出完整 cot_coach 元数据。
+        cfg_json = service.config()
+        cot_cfg = cfg_json["cot_coach"]
+        assert cot_cfg["default_enabled"] is True
+        assert cot_cfg["default_adapter_id"] == "cot_v8_u13723_4090"
+        assert any(a["id"] == "cot_v8_u13723_4090" and a["size_mb"] > 0 for a in cot_cfg["adapters"])
+        assert all("path" not in adapter for adapter in cot_cfg["adapters"])
+
+        # 4) 验证 /analyze 动态开关 cot_enabled=False 严格零开销不挂载，True+id 正常挂载，坏 ID 优雅提示。
+        view = service.create_match(
+            {
+                "mode": "pve",
+                "human_seat": 0,
+                "first_seat": 0,
+                "auto_ai": False,
+                "auto_pass": False,
+                "xray": False,
+            }
+        )
+        mid = view["match_id"]
+        match = service._get(mid)
+        for _ in range(24):
+            desc_now = match.session.describe()
+            if desc_now.get("done") or int(desc_now["active_seat"]) == 0:
+                break
+            act = match.session.pool.select_tactical_actions(0.0, 0.0)[0]
+            rec = match.session.apply((str(act[0]), act[1]))
+            service._append_log(match, rec, desc_now, "快进", None, None)
+        assert int(match.session.describe()["active_seat"]) == 0
+
+        def _wait_job(payload: dict) -> dict:
+            info = service.request_analysis(mid, payload)
+            for _ in range(200):
+                job = jobs.get(info["id"])
+                if job and job.status not in ("running", "queued"):
+                    break
+                time.sleep(0.05)
+            job = jobs.get(info["id"])
+            assert job is not None and job.status == "succeeded"
+            assert match.last_analysis is not None
+            return match.last_analysis
+
+        off_res = _wait_job({"revision": match.revision, "budget": "step_greedy", "cot_enabled": False})
+        assert "cot_coach_card" not in off_res
+        assert "cot_coach_notice_zh" not in off_res
+
+        on_res = _wait_job(
+            {
+                "revision": match.revision,
+                "budget": "step_greedy",
+                "cot_enabled": True,
+                "cot_adapter_id": "cot_v8_u13723_4090",
+            }
+        )
+        assert isinstance(on_res.get("cot_coach_card"), dict)
+        _assert_valid_cot_coach_card(on_res["cot_coach_card"])
+        assert on_res["cot_coach_card"]["adapter_id"] == "cot_v8_u13723_4090"
+
+        bad_res = _wait_job(
+            {
+                "revision": match.revision,
+                "budget": "step_greedy",
+                "cot_enabled": True,
+                "cot_adapter_id": "nonexistent_cot_weight",
+            }
+        )
+        assert "cot_coach_card" not in bad_res
+        assert "未找到指定的思维链旁路权重" in str(bad_res.get("cot_coach_notice_zh") or "")
+    finally:
+        clear_cot_adapter_cache()
+        service.shutdown()
+        jobs.shutdown()

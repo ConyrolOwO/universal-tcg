@@ -68,6 +68,8 @@ export interface MatchState {
   drawerOpen: boolean;
   analysisAgent: string;
   analysisBudget: string;
+  cotEnabled: boolean;
+  cotAdapterId: string;
   autoPlay: boolean;
   autoInterval: number;
   videoDialogOpen: boolean;
@@ -102,8 +104,12 @@ export interface MatchStore extends MatchState {
   aiStep: () => Promise<void>;
   setAuto: (enabled: boolean, intervalMs?: number) => Promise<void>;
   cancelAi: () => Promise<void>;
-  analyze: (budgetId?: string) => Promise<void>;
+  analyze: (
+    budgetId?: string,
+    overrides?: { cotEnabled?: boolean; cotAdapterId?: string },
+  ) => Promise<void>;
   isPreview: boolean;
+  liveDone: boolean;
   previewStep: (step: number) => Promise<void>;
   returnLive: () => void;
   previewAction: (item: XrayCandidate) => void;
@@ -122,6 +128,8 @@ export interface MatchStore extends MatchState {
   closeDrawer: () => void;
   setAnalysisAgent: (agentId: string) => void;
   setAnalysisBudget: (budgetId: string) => void;
+  setCotEnabled: (enabled: boolean) => void;
+  setCotAdapterId: (adapterId: string) => void;
   togglePriority: () => Promise<void>;
   toggleMotion: () => void;
   hoverChain: (id: number | null) => void;
@@ -163,6 +171,8 @@ const INITIAL: MatchState = {
   drawerOpen: false,
   analysisAgent: '',
   analysisBudget: '',
+  cotEnabled: false,
+  cotAdapterId: '',
   autoPlay: false,
   autoInterval: 600,
   videoDialogOpen: false,
@@ -262,7 +272,8 @@ export function MatchProvider({ children }: { children: ReactNode }) {
       if (old?.match_id === view.match_id && old.revision > view.revision) return prev;
       if (view.handoff_seat != null) {
         return { ...INITIAL, config: prev.config, catalog: prev.catalog, motion: prev.motion,
-          analysisAgent: prev.analysisAgent, analysisBudget: prev.analysisBudget, view, status: 'ready' };
+          analysisAgent: prev.analysisAgent, analysisBudget: prev.analysisBudget,
+          cotEnabled: prev.cotEnabled, cotAdapterId: prev.cotAdapterId, view, status: 'ready' };
       }
       let next = view;
       if (old?.match_id === view.match_id && old.revision === view.revision && old.step === view.step) {
@@ -309,14 +320,25 @@ export function MatchProvider({ children }: { children: ReactNode }) {
       unsubRef.current = view.handoff_seat != null ? null : api.subscribeEvents(view.match_id, {
         state: (next: MatchView) => applyView(next),
         thinking: (thinking: MatchView['thinking']) =>
-          setState((prev) => (prev.view?.match_id === view.match_id ? { ...prev, view: { ...prev.view, thinking } } : prev)),
+          setState((prev) => {
+            if (prev.view?.match_id !== view.match_id) return prev;
+            const nextHistory = prev.historyView && prev.historyView.match_id === view.match_id
+              ? { ...prev.historyView, thinking }
+              : prev.historyView;
+            return { ...prev, view: { ...prev.view, thinking }, historyView: nextHistory };
+          }),
         analysis: (xray: MatchView['xray']) =>
           setState((prev) => {
             const live = prev.view;
             if (!live || !xray || live.match_id !== xray.match_id || live.revision !== xray.revision
-              || live.step !== xray.step || xray.viewer_seat !== live.active_seat
-              || (live.ballot && live.ballot.request_id !== xray.request_id)
               || prev.analysisAgent !== xray.model_id || !prev.drawerOpen) return prev;
+            const hist = prev.historyView;
+            if (hist && hist.match_id === xray.match_id && hist.step === xray.step
+              && xray.viewer_seat === hist.viewer_seat) {
+              return { ...prev, historyView: { ...hist, xray }, analysisBudget: xray.budget_id };
+            }
+            if (live.step !== xray.step || xray.viewer_seat !== live.active_seat
+              || (live.ballot && live.ballot.request_id !== xray.request_id)) return prev;
             return { ...prev, view: { ...live, xray }, analysisBudget: xray.budget_id };
           }),
         error: (event: { error?: string } | string) =>
@@ -341,12 +363,15 @@ export function MatchProvider({ children }: { children: ReactNode }) {
       const agent =
         config.agents.find((item) => item.id === config.default_model) ??
         config.agents.find((item) => item.family !== 'human');
+      const cotCfg = config.cot_coach;
       patch({
         config,
         catalog,
         status: 'ready',
         analysisAgent: agent?.id ?? '',
         analysisBudget: quickBudget(agent)?.id ?? '',
+        cotEnabled: Boolean(cotCfg?.default_enabled),
+        cotAdapterId: cotCfg?.default_adapter_id ?? cotCfg?.adapters?.[0]?.id ?? '',
       });
       const last = sessionStorage.getItem('tcg.active-match');
       if (last && !activeId.current && !new URLSearchParams(location.search).has('replay')) {
@@ -668,15 +693,33 @@ export function MatchProvider({ children }: { children: ReactNode }) {
     [patch, say],
   );
 
-  const analyze = useCallback(async (budgetId?: string) => {
-    const { view, analysisAgent, analysisBudget, historyView } = stateRef.current;
-    if (!view || !analysisAgent || historyView) return;
+  const analyze = useCallback(async (
+    budgetId?: string,
+    overrides?: { cotEnabled?: boolean; cotAdapterId?: string },
+  ) => {
+    const { view, analysisAgent, analysisBudget, historyView, cotEnabled, cotAdapterId } = stateRef.current;
+    if (!view || !analysisAgent) return;
+    const isHistorical = Boolean(historyView);
+    if (isHistorical && view.mode !== 'replay' && !view.done) return;
     const budget = budgetId || analysisBudget;
-    patch({ analysisBudget: budget });
+    const nextCotEnabled = overrides?.cotEnabled ?? cotEnabled;
+    const nextCotAdapterId = overrides?.cotAdapterId ?? cotAdapterId;
+    patch({
+      analysisBudget: budget,
+      ...(overrides?.cotEnabled !== undefined ? { cotEnabled: overrides.cotEnabled } : {}),
+      ...(overrides?.cotAdapterId !== undefined ? { cotAdapterId: overrides.cotAdapterId } : {}),
+    });
     try {
       await api.analyze(view.match_id, {
-        agent_id: analysisAgent, budget, top_k: 64, revision: view.revision,
-        request_id: view.ballot?.request_id,
+        agent_id: analysisAgent,
+        budget,
+        top_k: 64,
+        revision: view.revision,
+        ...(isHistorical && historyView
+          ? { step: historyView.step }
+          : { request_id: view.ballot?.request_id }),
+        cot_enabled: nextCotEnabled,
+        ...(nextCotEnabled && nextCotAdapterId ? { cot_adapter_id: nextCotAdapterId } : {}),
       });
     } catch (error) {
       say(message(error));
@@ -1119,6 +1162,7 @@ export function MatchProvider({ children }: { children: ReactNode }) {
     ...derived,
     view: state.historyView ?? state.view,
     isPreview: Boolean(state.historyView),
+    liveDone: Boolean(state.view?.done),
     hoverCandidate: state.hoverCandidate ?? state.pinned,
     previewStep, returnLive, previewAction, executeAction, switchSeat,
     boot,
@@ -1159,6 +1203,8 @@ export function MatchProvider({ children }: { children: ReactNode }) {
         .catch((error) => say(message(error)));
     },
     setAnalysisBudget: (budgetId) => patch({ analysisBudget: budgetId }),
+    setCotEnabled: (enabled) => patch({ cotEnabled: enabled }),
+    setCotAdapterId: (adapterId) => patch({ cotAdapterId: adapterId }),
     togglePriority,
     toggleMotion,
     hoverChain: (id) => patch({ hoverChainId: id }),

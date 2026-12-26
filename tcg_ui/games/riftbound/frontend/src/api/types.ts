@@ -445,7 +445,55 @@ export interface XrayBeliefMeta {
   inventory_size?: number;
 }
 
-/** X-Ray 分析（观战 / 复盘 / 教练抽屉）。 */
+export interface CoTThreatAlert {
+  name?: string;
+  label_zh: string;
+  prob: number;
+  pct: number;
+  severity?: 'high' | 'medium' | 'low' | string;
+}
+
+export interface CoTBranchesView {
+  root_zh: string;
+  if_opp_pass_zh: string;
+  if_opp_disrupts_zh: string;
+  summary_zh?: string;
+  branch_divergence?: number;
+  divergence_level?: 'high' | 'medium' | 'low' | string;
+}
+
+/** 对齐后端 `cot_coach.py` 的 `riftbound.cot_coach_card.v1` 中文战术解说载荷。 */
+export interface CoTCoachCardView {
+  schema_version?: string;
+  verdict: 'high_alert_branch' | 'tactical_plan' | 'uncertain_abstain' | string;
+  uncertainty_abstained: boolean;
+  abstention_reasons?: string[];
+  uncertainty_note_zh?: string | null;
+  headline_zh: string;
+  gate_active?: boolean;
+  gate_mode?: string;
+  gate_mode_zh?: string;
+  gate_reasons?: string[];
+  gate_reasons_zh?: string[];
+  read_entropy?: number;
+  public_risk_score?: number;
+  max_threat_prob?: number;
+  opp_read_alerts_zh?: string[];
+  opp_read_alerts?: CoTThreatAlert[];
+  stance?: string;
+  stance_zh?: string;
+  reserve_bucket?: string;
+  stance_and_reserve_zh?: string;
+  conditional_branches_zh?: CoTBranchesView;
+  value_summary_zh?: string | null;
+  v_pub_base_prob?: number | null;
+  v_pub_cot_prob?: number | null;
+  full_commentary_zh?: string;
+  adapter_id?: string;
+  adapter_name?: string;
+}
+
+/** 教练分析载荷（实时对战 / 观战 / 复盘抽屉）。 */
 export interface XrayView {
   available: boolean;
   match_id: string;
@@ -470,6 +518,8 @@ export interface XrayView {
   sims: number;
   worlds: number;
   elapsed_ms: number;
+  cot_coach_card?: CoTCoachCardView | null;
+  cot_coach_notice_zh?: string | null;
 }
 
 /** 当前对局允许的操作。 */
@@ -602,6 +652,21 @@ export interface VideoExportCapability {
   resolutions: VideoExportResolution[];
 }
 
+/** 单个可用 V8.5 思维链中文教练旁路权重描述。 */
+export interface CotAdapterInfo {
+  id: string;
+  name: string;
+  size_mb: number;
+  base_hint: string;
+}
+
+/** GET /api/v1/config 中的 V8.5 思维链教练配置段。 */
+export interface CotCoachConfig {
+  default_enabled: boolean;
+  default_adapter_id: string | null;
+  adapters: CotAdapterInfo[];
+}
+
 /** GET /api/v1/config */
 export interface Config {
   engine: EngineInfo;
@@ -617,6 +682,7 @@ export interface Config {
     cross_engine: FoldDefaults;
   };
   video_export?: VideoExportCapability;
+  cot_coach?: CotCoachConfig;
 }
 
 /** GET /api/v1/catalog —— card_id → 卡面信息。 */
@@ -770,9 +836,12 @@ export interface CancelAiResult {
 export interface AnalyzeBody {
   revision?: number;
   request_id?: number;
+  step?: number;
   agent_id: string;
   budget: string;
   top_k: number;
+  cot_enabled?: boolean;
+  cot_adapter_id?: string;
 }
 
 export interface UndoBody {

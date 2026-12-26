@@ -41,7 +41,7 @@ from .coach_advisor import (
     build_mistake_record,
     export_mistakes_jsonl,
 )
-from .config import WorkbenchConfig
+from .config import CotAdapterSpec, WorkbenchConfig, discover_cot_adapters
 from .engine.actions import action_from_json, action_text, action_to_json, normalize_action
 from .engine.decks import DeckStore
 from .engine.session import DecisionRecord, EngineOptions, EngineSession
@@ -384,6 +384,77 @@ class MatchService:
                 }
         return out
 
+    def _available_cot_adapters(self) -> tuple[CotAdapterSpec, ...]:
+        """实时发现可用的 V8.5 思维链旁路清单（环境变量优先，其次扫描 `models/riftbound/cot_v8*.safetensors`）。"""
+        if not self._cfg.ai_enabled:
+            return ()
+        from tcg_ai.common.assets import data_root
+
+        return discover_cot_adapters(data_root(), self._cfg.cot_adapter_path)
+
+    def _cot_coach_config(self) -> dict[str, Any]:
+        """构造 `/api/v1/config` 的 `cot_coach` 配置段。"""
+        adapters = self._available_cot_adapters()
+        default_id: str | None = None
+        if self._cfg.cot_adapter_path is not None:
+            env_resolved = self._cfg.cot_adapter_path.resolve()
+            for spec in adapters:
+                if spec.path == env_resolved:
+                    default_id = spec.id
+                    break
+        if default_id is None and adapters:
+            default_id = adapters[0].id
+        return {
+            "default_enabled": default_id is not None,
+            "default_adapter_id": default_id,
+            "adapters": [
+                {
+                    "id": spec.id,
+                    "name": spec.name,
+                    "size_mb": spec.size_mb,
+                    "base_hint": spec.base_hint,
+                }
+                for spec in adapters
+            ],
+        }
+
+    def _resolve_cot_request(
+        self,
+        cot_enabled: bool | None,
+        cot_adapter_id: str | None,
+    ) -> tuple[Path | None, CotAdapterSpec | None, str | None, bool]:
+        """解析单次 `/analyze` 请求对应的 V8.5 思维链旁路路径与降级文案。
+
+        Returns:
+            `(adapter_path, adapter_spec, notice_zh, explicit_requested)`。
+        """
+        if cot_enabled is False:
+            return None, None, None, False
+        adapters = self._available_cot_adapters()
+        by_id = {spec.id: spec for spec in adapters}
+
+        if cot_adapter_id:
+            spec = by_id.get(cot_adapter_id)
+            if spec is not None:
+                return spec.path, spec, None, True
+            return None, None, f"未找到指定的思维链旁路权重（{cot_adapter_id}），已回退为常规教练分析。", True
+
+        if cot_enabled is True:
+            if self._cfg.cot_adapter_path is not None:
+                env_resolved = self._cfg.cot_adapter_path.resolve()
+                spec = next((item for item in adapters if item.path == env_resolved), None)
+                return self._cfg.cot_adapter_path, spec, None, True
+            if adapters:
+                return adapters[0].path, adapters[0], None, True
+            return None, None, "当前未检测到可用的 V8.5 思维链旁路权重，已展示常规教练分析。", True
+
+        # 未显式传参时严格保持既有行为：仅在环境变量配置 cot_adapter_path 时启用，零额外开销。
+        if self._cfg.cot_adapter_path is not None:
+            env_resolved = self._cfg.cot_adapter_path.resolve()
+            spec = next((item for item in adapters if item.path == env_resolved), None)
+            return self._cfg.cot_adapter_path, spec, None, False
+        return None, None, None, False
+
     def config(self) -> dict[str, Any]:
         """返回前端启动所需的全部配置。
 
@@ -411,6 +482,7 @@ class MatchService:
                 },
             },
             "video_export": video_export_capability(self._cfg),
+            "cot_coach": self._cot_coach_config(),
         }
 
     # ------------------------------------------------------------------ 对局生命周期
@@ -1968,7 +2040,8 @@ class MatchService:
         with match.lock:
             self._check_revision(match, payload)
             target_session = match.session
-            if match.mode == "replay" and payload.get("step") is not None:
+            live_desc = match.session.describe()
+            if payload.get("step") is not None and (match.mode == "replay" or bool(live_desc.get("done"))):
                 step = int(payload["step"])
                 if not 0 <= step <= match.session.step_count:
                     raise ValueError("复盘分析步号越界")
@@ -1982,7 +2055,7 @@ class MatchService:
                 shadow_session.force_visibility = match.force_visibility
                 shadow_session.replay(list(match.session.history[:step]))
                 target_session = shadow_session
-            desc = target_session.describe()
+            desc = target_session.describe() if target_session is not match.session else live_desc
             if desc.get("done"):
                 raise Conflict("对局已结束")
             if (
@@ -2031,6 +2104,12 @@ class MatchService:
                 "analysis_id": match.analysis_id,
             }
             top_k = max(1, min(256, int(payload.get("top_k") or 64)))
+            raw_cot_enabled = payload.get("cot_enabled")
+            cot_enabled = None if raw_cot_enabled is None else bool(raw_cot_enabled)
+            raw_adapter_id = payload.get("cot_adapter_id")
+            cot_adapter_id = str(raw_adapter_id).strip() if raw_adapter_id is not None else None
+            cot_adapter_id = cot_adapter_id or None
+            cot_path, cot_spec, cot_notice, cot_explicit = self._resolve_cot_request(cot_enabled, cot_adapter_id)
             job = self._jobs.submit(
                 lambda token: self._run_analysis(
                     match,
@@ -2042,6 +2121,10 @@ class MatchService:
                     ctx,
                     int(desc.get("turn") or 0),
                     desc,
+                    cot_adapter_path=cot_path,
+                    cot_adapter_spec=cot_spec,
+                    cot_notice_zh=cot_notice,
+                    cot_explicit=cot_explicit,
                 ),
                 kind="analyze",
                 match_id=match_id,
@@ -2112,6 +2195,11 @@ class MatchService:
         ctx: Position | TrustedPosition,
         turn: int,
         desc: dict[str, Any] | None = None,
+        *,
+        cot_adapter_path: Path | None = None,
+        cot_adapter_spec: CotAdapterSpec | None = None,
+        cot_notice_zh: str | None = None,
+        cot_explicit: bool = False,
     ) -> None:
         estimate = None
         baseline = None
@@ -2154,20 +2242,27 @@ class MatchService:
                 raise ValueError("分析返回的席位或模型不匹配")
             if baseline:
                 data["belief"], data["belief_meta"] = baseline
-            if self._cfg.cot_adapter_path is not None:
+            if cot_notice_zh:
+                data["cot_coach_notice_zh"] = cot_notice_zh
+            elif cot_adapter_path is not None:
                 entity_labels = self._cot_entity_labels(adapter, ctx)
                 attach_optional_cot_card(
                     data,
-                    cot_adapter_path=self._cfg.cot_adapter_path,
+                    cot_adapter_path=cot_adapter_path,
                     adapter=adapter,
                     ctx=ctx,
                     desc=desc,
                     entity_labels=entity_labels,
+                    adapter_id=cot_adapter_spec.id if cot_adapter_spec is not None else None,
+                    adapter_name=cot_adapter_spec.name if cot_adapter_spec is not None else None,
+                    record_notice_on_failure=cot_explicit,
                 )
             with match.lock:
                 check()
                 played_action: dict[str, Any] | None = None
-                if match.mode == "replay" and 0 <= ctx.step < len(match.session.history):
+                if (match.mode == "replay" or bool(match.session.describe().get("done"))) and 0 <= ctx.step < len(
+                    match.session.history
+                ):
                     kind, payload_val = action_to_json(match.session.history[ctx.step])
                     played_action = {"kind": kind, "payload": payload_val}
                 data["coach_advisor"] = advise_position(data, played_action=played_action, desc=desc)

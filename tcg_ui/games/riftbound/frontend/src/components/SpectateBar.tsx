@@ -83,35 +83,35 @@ export function SpectateBar() {
         aria-label="复盘导出玩家分段"
         value={playerTier}
         onChange={(event) => setPlayerTier(event.target.value as CalibrationTier | '')}
-        title="可选：导出对局 JSON 时附加真人标定分段（直连 human_calibration.py）"
+        title="可选：导出对局记录时附加真人标定分段"
         style={{ height: '26px', fontSize: '12px' }}
       >
         <option value="">分段：不标</option>
-        <option value="casual">普通 casual</option>
-        <option value="skilled">熟练 skilled</option>
-        <option value="competitive">竞技 competitive</option>
+        <option value="casual">休闲玩家</option>
+        <option value="skilled">进阶玩家</option>
+        <option value="competitive">竞技选手</option>
       </select>
       <input
         type="text"
         aria-label="复盘导出配对编号"
-        placeholder="pair_id"
+        placeholder="配对编号"
         maxLength={64}
         value={pairId}
         onChange={(event) => setPairId(event.target.value)}
-        title="可选：配对先/后手编号"
+        title="可选：先/后手配对编号"
         style={{ width: '78px', height: '26px', fontSize: '12px', padding: '0 6px' }}
       />
       <button type="button" className="btn btn--sm" onClick={() => void m.exportLog({ playerTier, pairId })}>
-        导出 JSON
+        导出记录
       </button>
       <button
         type="button"
         className="btn btn--sm"
         onClick={() => void m.exportMistakes()}
         disabled={view.step === 0 || thinking}
-        title="导出整局 >=8 pp 非弃权错题库 JSONL"
+        title="导出整局 >=8 pp 非弃权错题库"
       >
-        导出错题
+        导出错题库
       </button>
       <button type="button" className="btn btn--sm btn--primary" onClick={m.openVideoDialog} disabled={view.mode !== 'replay' || thinking}>
         导出视频

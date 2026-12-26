@@ -298,3 +298,10 @@ def test_http_mistakes_auth_formats_zero_leak_and_calibration_meta(tmp_path: Pat
             "game_id": "riftbound",
             "match_id": mid,
         }
+
+        # GET /api/v1/config 返回结构完整的 cot_coach 旁路清单段。
+        cfg_resp = client.json("/config")
+        assert "cot_coach" in cfg_resp
+        cot_cfg = cfg_resp["cot_coach"]
+        assert isinstance(cot_cfg["default_enabled"], bool)
+        assert isinstance(cot_cfg["adapters"], list)

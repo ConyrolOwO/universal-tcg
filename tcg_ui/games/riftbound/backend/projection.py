@@ -260,7 +260,13 @@ def candidate_label_zh(
         parts.append("→ 目标:" + name_of(tgt.get("card_id"), tgt.get("name") or ""))
     dest = cand.get("destination")
     if isinstance(dest, dict) and dest.get("zone"):
-        parts.append("→ " + labels.zone_zh(str(dest["zone"]), viewer_seat))
+        raw_zone = str(dest["zone"])
+        zone_text = labels.zone_zh(raw_zone, viewer_seat)
+        if zone_text == raw_zone:
+            localized = name_of(None, raw_zone)
+            if localized:
+                zone_text = localized
+        parts.append("→ " + zone_text)
     if cand.get("mode") is not None:
         parts.append(f"[模式 {cand['mode']}]")
     if cand.get("amount") is not None:
@@ -298,10 +304,13 @@ def candidate_view(
     dest_view = None
     if isinstance(dest, dict):
         zone = str(dest.get("zone") or "")
+        zone_zh = labels.zone_zh(zone, viewer_seat)
+        if zone and zone_zh == zone:
+            zone_zh = catalog.zh_name_by_en(zone) or zone_zh
         dest_view = {
             "zone": zone,
             "zone_id": dest.get("zone_id"),
-            "zone_zh": labels.zone_zh(zone, viewer_seat),
+            "zone_zh": zone_zh,
         }
     return {
         "idx": int(cand["idx"]),

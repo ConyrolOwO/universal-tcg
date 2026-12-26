@@ -60,6 +60,7 @@ class CardCatalog:
             db_path: 规则与图源 SQLite 库路径。
         """
         self._cards: dict[str, dict[str, Any]] = {}
+        self._by_en_name: dict[str, str] = {}
         self._gzip: bytes | None = None
         self._etag: str = ""
         if zh_path.is_file():
@@ -99,6 +100,11 @@ class CardCatalog:
                         entry["fallback_image_url"] = fallback
             finally:
                 con.close()
+        for entry in self._cards.values():
+            en_name = (entry.get("en_name") or "").strip().lower()
+            zh_name = (entry.get("zh_name") or "").strip()
+            if en_name and zh_name and en_name not in self._by_en_name:
+                self._by_en_name[en_name] = zh_name
 
     def __len__(self) -> int:
         """卡表条目数。"""
@@ -117,20 +123,51 @@ class CardCatalog:
             return None
         return self._cards.get(card_id)
 
+    def zh_name_by_en(self, en_name: str | None) -> str | None:
+        """按英文卡名（忽略大小写与前后空白）反查中文卡名。
+
+        Args:
+            en_name: 英文卡名或战场名。
+
+        Returns:
+            匹配到的中文卡名；未命中返回 None。
+        """
+        if not en_name:
+            return None
+        key = en_name.strip().lower()
+        if not key:
+            return None
+        direct = self._by_en_name.get(key)
+        if direct:
+            return direct
+        for prefix in ("battlefield:", "site:"):
+            if key.startswith(prefix):
+                trimmed = key[len(prefix) :].strip()
+                hit = self._by_en_name.get(trimmed)
+                if hit:
+                    return hit
+        return None
+
     def name(self, card_id: str | None, fallback: str = "") -> str:
-        """返回卡牌显示名（优先中文）。
+        """返回卡牌显示名（优先中文，缺 card_id 时尝试按英文名反查中文）。
 
         Args:
             card_id: 卡牌 ID。
-            fallback: 卡表缺记录时的兜底名。
+            fallback: 卡表缺记录时的兜底名或英文卡名。
 
         Returns:
             显示名。
         """
         info = self.get(card_id)
-        if info is None:
-            return fallback or (card_id or "")
-        return info["zh_name"] or info["en_name"] or fallback or (card_id or "")
+        if info is None and card_id:
+            info = self.get(card_id.removeprefix("riftbound:"))
+        if info is not None:
+            return info["zh_name"] or info["en_name"] or fallback or (card_id or "")
+        if fallback:
+            zh = self.zh_name_by_en(fallback)
+            if zh:
+                return zh
+        return fallback or (card_id or "")
 
     def as_dict(self) -> dict[str, dict[str, Any]]:
         """返回整张卡表（只读使用）。

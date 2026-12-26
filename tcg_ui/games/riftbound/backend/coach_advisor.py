@@ -690,6 +690,9 @@ def attach_optional_cot_card(
     entity_labels: Mapping[int | str, str] | None = None,
     action_labels: Mapping[str, str] | None = None,
     force_gate: bool = False,
+    adapter_id: str | None = None,
+    adapter_name: str | None = None,
+    record_notice_on_failure: bool = False,
 ) -> dict[str, Any] | None:
     """按需生成并挂载 V8.5 思维链中文复盘卡片（`data["cot_coach_card"]`）。
 
@@ -740,12 +743,16 @@ def attach_optional_cot_card(
         path = Path(cot_adapter_path)
         if not path.is_file():
             _LOG.warning("可选 V8.5 CoT 旁路文件不存在，已跳过：%s", path)
+            if record_notice_on_failure:
+                data["cot_coach_notice_zh"] = f"思维链旁路文件不存在（{path.name}），已自动回退为常规教练分析。"
             return None
 
         model = base_model
         if model is None:
             load_fn = getattr(adapter, "_load", None)
             if not callable(load_fn) or not getattr(adapter, "ready", False):
+                if record_notice_on_failure:
+                    data["cot_coach_notice_zh"] = "当前所选教练模型不支持思维链旁路，已展示常规分析。"
                 return None
             model = load_fn()
 
@@ -825,8 +832,14 @@ def attach_optional_cot_card(
         if not cards:
             return None
         card = cards[0]
+        if adapter_id:
+            card["adapter_id"] = str(adapter_id)
+        if adapter_name:
+            card["adapter_name"] = str(adapter_name)
         data["cot_coach_card"] = card
         return card
     except Exception as exc:
         _LOG.warning("可选 V8.5 CoT 旁路生成失败，已跳过：%s", exc)
+        if record_notice_on_failure:
+            data["cot_coach_notice_zh"] = "思维链旁路加载失败或与当前底座维度不兼容，已优雅降级为常规教练分析。"
         return None

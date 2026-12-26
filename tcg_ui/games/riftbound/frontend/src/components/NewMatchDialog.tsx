@@ -214,7 +214,7 @@ export function NewMatchDialog({
                     checked={xray}
                     onChange={(event) => setXray(event.target.checked)}
                   />
-                  <span>打开教练面板（X-Ray）</span>
+                  <span>打开 AI 中文教练面板</span>
                 </label>
               </div>
             </>

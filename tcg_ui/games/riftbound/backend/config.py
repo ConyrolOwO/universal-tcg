@@ -5,7 +5,9 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
+import struct
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
@@ -54,6 +56,115 @@ def display_name_for_model(model_id: str, entry: dict | None = None) -> str:
 
 
 @dataclass(frozen=True)
+class CotAdapterSpec:
+    """工作台自动发现或环境变量指定的 V8.5 思维链旁路权重描述。
+
+    Attributes:
+        id: 旁路唯一标识（通常为去扩展名文件名）。
+        name: 面向界面的中文可读名称。
+        path: `.safetensors` 旁路文件绝对路径。
+        size_mb: 文件大小（MiB，保留 2 位小数）。
+        base_hint: 适配底座提示（如 `u16000` / `u13723` / `d=256/h=8`）。
+    """
+
+    id: str
+    name: str
+    path: Path
+    size_mb: float
+    base_hint: str = ""
+
+
+def _read_safetensors_meta_fast(path: Path) -> dict[str, str]:
+    """仅用标准库读取 `.safetensors` 头部元数据（不导入 torch 或 safetensors）。"""
+    try:
+        with path.open("rb") as fh:
+            raw_len = fh.read(8)
+            if len(raw_len) != 8:
+                return {}
+            header_len = struct.unpack("<Q", raw_len)[0]
+            if header_len <= 0 or header_len > 16 * 1024 * 1024:
+                return {}
+            header = json.loads(fh.read(header_len).decode("utf-8"))
+        meta = header.get("__metadata__")
+        return {str(k): str(v) for k, v in meta.items()} if isinstance(meta, dict) else {}
+    except (OSError, ValueError, UnicodeDecodeError, struct.error):
+        return {}
+
+
+def _infer_cot_adapter_display(stem: str, meta: dict[str, str], *, from_env: bool) -> tuple[str, str]:
+    """由文件名与元数据推导中文展示名和适配底座提示。"""
+    lower = stem.lower()
+    hints: list[str] = []
+    if match := re.search(r"u(\d{4,6})", lower):
+        hints.append(f"u{match.group(1)}")
+    elif "m1" in lower:
+        hints.append("M1*")
+    if meta.get("base_d_model") and meta.get("base_nhead"):
+        hints.append(f"d={meta['base_d_model']}/h={meta['base_nhead']}")
+    base_hint = " · ".join(hints)
+
+    tags: list[str] = []
+    if match := re.search(r"u(\d{4,6})", lower):
+        tags.append(f"u{match.group(1)}")
+    elif "m1" in lower:
+        tags.append("M1*")
+    if "4090" in lower:
+        tags.append("4090 正式版")
+    elif "pilot" in lower:
+        tags.append("试训版")
+    elif "26k" in lower or "human" in lower:
+        tags.append("大池正式版")
+    if from_env:
+        tags.append("指定旁路")
+    label = f"V8.5 思维链（{' · '.join(tags)}）" if tags else f"V8.5 思维链（{stem}）"
+    return label, base_hint
+
+
+def discover_cot_adapters(root: Path, env_path: Path | None = None) -> tuple[CotAdapterSpec, ...]:
+    """自动发现可用的 V8.5 思维链旁路权重（优先环境变量，再扫描 `models/riftbound/cot_v8*.safetensors`）。
+
+    Args:
+        root: `TCG_DATA_DIR` 根目录。
+        env_path: 环境变量指定的旁路路径（可为空）。
+
+    Returns:
+        按优先级去重后的 `CotAdapterSpec` 元组。
+    """
+    candidates: list[tuple[Path, bool]] = []
+    if env_path is not None and env_path.is_file():
+        candidates.append((env_path.resolve(), True))
+    models_dir = root / "models" / "riftbound"
+    if models_dir.is_dir():
+        found = [p for p in models_dir.glob("cot_v8*.safetensors") if p.is_file()]
+        found.sort(key=lambda p: (-p.stat().st_mtime_ns, p.name))
+        for item in found:
+            candidates.append((item.resolve(), False))
+
+    specs: list[CotAdapterSpec] = []
+    seen_paths: set[Path] = set()
+    used_ids: set[str] = set()
+    for path, from_env in candidates:
+        if path in seen_paths:
+            continue
+        seen_paths.add(path)
+        meta = _read_safetensors_meta_fast(path)
+        # 仅自动收录合法 V8.5 旁路；环境变量显式指定的文件即使损坏也保留以便前端展示降级提示。
+        if not from_env and meta.get("format_version") not in ("cot_v8_adapter.v1", None, ""):
+            continue
+        stem = path.stem
+        adapter_id = stem
+        suffix = 2
+        while adapter_id in used_ids:
+            adapter_id = f"{stem}_{suffix}"
+            suffix += 1
+        used_ids.add(adapter_id)
+        name, base_hint = _infer_cot_adapter_display(stem, meta, from_env=from_env)
+        size_mb = round(path.stat().st_size / (1024.0 * 1024.0), 2)
+        specs.append(CotAdapterSpec(id=adapter_id, name=name, path=path, size_mb=size_mb, base_hint=base_hint))
+    return tuple(specs)
+
+
+@dataclass(frozen=True)
 class WorkbenchConfig:
     """工作台的不可变启动配置
 
@@ -75,6 +186,7 @@ class WorkbenchConfig:
         embeddings_meta_path: 与向量逐行对应的索引。
         belief_path: 可选的校准读牌权重。
         cot_adapter_path: 可选的 V8.5 思维链旁路适配器路径（默认 None，未配置时零开销跳过）。
+        cot_adapters: 启动时发现的可用 V8.5 思维链旁路清单（环境变量 + `models/riftbound/cot_v8*.safetensors`）。
         device: 推理设备。
         host: 本机监听地址。
         port: 候选工作台端口。
@@ -100,6 +212,7 @@ class WorkbenchConfig:
     embeddings_meta_path: Path | None = None
     belief_path: Path | None = None
     cot_adapter_path: Path | None = None
+    cot_adapters: tuple[CotAdapterSpec, ...] = ()
     baseline_model_id: str = M1_BASELINE
     baseline_adapter_id: str = M1_MODEL_ID
     baseline_display_name: str = "M1* Pure-B"
@@ -285,6 +398,8 @@ def load_config(*, no_ai: bool = False) -> WorkbenchConfig:
         _check("卡数", len(table["cards"]), pack["card_count"])
         _check("中文卡序", hashlib.sha256(("\n".join(table["cards"]) + "\n").encode()).hexdigest(), ordered)
         folder, fingerprints = _tournament(root, release)
+        env_cot_path = None if no_ai else _optional_cot_adapter_path()
+        cot_adapters = () if no_ai else discover_cot_adapters(root, env_cot_path)
         return WorkbenchConfig(
             pack_path=_asset(root, pack),
             pack_sha256=pack["sha256"],
@@ -297,7 +412,8 @@ def load_config(*, no_ai: bool = False) -> WorkbenchConfig:
             zh_catalog_path=zh,
             catalog_db=_asset(root, release_entry(release, "catalog")),
             ai_enabled=not no_ai,
-            cot_adapter_path=None if no_ai else _optional_cot_adapter_path(),
+            cot_adapter_path=env_cot_path,
+            cot_adapters=cot_adapters,
             device=os.environ.get(_ENV_PREFIX + "DEVICE", "cpu"),
             host=os.environ.get(_ENV_PREFIX + "HOST", "127.0.0.1"),
             port=int(os.environ.get(_ENV_PREFIX + "PORT", "8782")),
