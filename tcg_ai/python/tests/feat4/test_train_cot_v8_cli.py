@@ -6,6 +6,7 @@ import json
 from pathlib import Path
 
 import numpy as np
+import pytest
 import torch
 
 from tcg_ai.common.features.batch import adapt_batch
@@ -28,6 +29,7 @@ from tcg_ai.games.riftbound.evaluation.train_cot_v8_cli import (
     disable_window_residual,
     evaluate_holdout_read_metrics,
     main,
+    parse_opponent_weights_specs,
     slice_single_frame_obs,
 )
 
@@ -415,3 +417,195 @@ def test_collect_real_cot_episodes_step_resilient_isolates_single_slot_error():
     assert stats["completed_games"] == 3
     assert len(episodes) == 3
     assert all(len(ep.frames) == 2 and ep.winner == 0 for ep in episodes)
+
+
+def test_parse_opponent_weights_specs_validation():
+    """验证 `--opponent-weights` 多对手权重解析与越界总和拒绝"""
+    parsed = parse_opponent_weights_specs(
+        ["u13723.safetensors=0.30,M1_star.safetensors=0.20", "u15000.safetensors=0.10"]
+    )
+    assert len(parsed) == 3
+    assert parsed[0] == (Path("u13723.safetensors"), pytest.approx(0.30))
+    assert parsed[1] == (Path("M1_star.safetensors"), pytest.approx(0.20))
+    assert parsed[2] == (Path("u15000.safetensors"), pytest.approx(0.10))
+
+    with pytest.raises(ValueError, match="exceeds 1.0"):
+        parse_opponent_weights_specs(["a.safetensors=0.70,b.safetensors=0.40"])
+    with pytest.raises(ValueError, match="expected 'path=prob'"):
+        parse_opponent_weights_specs(["bad_entry_without_prob"])
+
+
+def test_collect_only_shards_and_sharded_streaming_train_with_ood_cli(tmp_path: Path):
+    """端到端纯 CPU 验证 `--collect-only` 分片落盘与 `--train-shards-glob` + `--ood-val-dataset` 流式训练闭环"""
+    shards_dir = tmp_path / "train_shards"
+    val_dir = tmp_path / "val_shards"
+    ood_dir = tmp_path / "ood_shards"
+    train_out = tmp_path / "train_out"
+
+    # 1) 分片采集：8 局按每片 4 局切为 2 片（起始偏移 2 -> pilot_0002.pt, pilot_0003.pt）。
+    rc_c = main(
+        [
+            "--smoke",
+            "--collect-only",
+            "--shards-dir",
+            str(shards_dir),
+            "--num-games",
+            "8",
+            "--shard-size-games",
+            "4",
+            "--shard-prefix",
+            "pilot",
+            "--shard-index-offset",
+            "2",
+            "--batch-size",
+            "4",
+            "--seed",
+            "1001",
+        ]
+    )
+    assert rc_c == 0
+    assert (shards_dir / "pilot_0002.pt").exists()
+    assert (shards_dir / "pilot_0003.pt").exists()
+    manifest = json.loads((shards_dir / "pilot_manifest.json").read_text(encoding="utf-8"))
+    assert manifest["num_shards"] == 2
+    assert manifest["total_frames"] > 0
+
+    # 2) 分别生成同分布验证集与 Batch 11 OOD 验证集快照。
+    assert (
+        main(
+            [
+                "--smoke",
+                "--collect-only",
+                "--shards-dir",
+                str(val_dir),
+                "--num-games",
+                "4",
+                "--shard-size-games",
+                "4",
+                "--shard-prefix",
+                "val",
+                "--batch-size",
+                "4",
+                "--seed",
+                "2002",
+            ]
+        )
+        == 0
+    )
+    assert (
+        main(
+            [
+                "--smoke",
+                "--collect-only",
+                "--shards-dir",
+                str(ood_dir),
+                "--num-games",
+                "4",
+                "--shard-size-games",
+                "4",
+                "--shard-prefix",
+                "ood",
+                "--batch-size",
+                "4",
+                "--seed",
+                "3003",
+            ]
+        )
+        == 0
+    )
+
+    # 3) 分片流式训练 + 独立 OOD 评测 + dropout / stage_c_read_lr_mult=0.0 / restore_best_stage_a。
+    rc_t = main(
+        [
+            "--smoke",
+            "--out-dir",
+            str(train_out),
+            "--train-shards-glob",
+            str(shards_dir / "pilot_*.pt"),
+            "--val-dataset",
+            str(val_dir / "val_0000.pt"),
+            "--ood-val-dataset",
+            str(ood_dir / "ood_0000.pt"),
+            "--dropout",
+            "0.15",
+            "--weight-decay",
+            "0.02",
+            "--stage-c-read-lr-mult",
+            "0.0",
+            "--restore-best-stage-a",
+            "--bf16",
+            "--stage-a-epochs",
+            "2",
+            "--stage-b-epochs",
+            "2",
+            "--stage-c-epochs",
+            "2",
+            "--disable-window-residual",
+            "--nontrivial-eval-filter",
+            "--adapter-filename",
+            "cot_v8_sharded.safetensors",
+        ]
+    )
+    assert rc_t == 0
+    report = json.loads((train_out / "cot_train_report.json").read_text(encoding="utf-8"))
+    json.dumps(report, ensure_ascii=False, allow_nan=False)
+    assert report["dataset_audit"]["sharded_streaming"] is True
+    assert report["dataset_audit"]["num_train_shards"] == 2
+    assert report["step0_zero_drift_ok"] is True
+    assert report["base_model_frozen_ok"] is True
+    assert report["dropout"] == pytest.approx(0.15)
+    assert report["stage_c_read_lr_mult"] == pytest.approx(0.0)
+    assert report["restore_best_stage_a"] is True
+    assert report["holdout_read_metrics"]["nontrivial_frames"]["merged"]["num_frames"] > 0
+    assert report["ood_holdout_read_metrics"] is not None
+    assert report["ood_holdout_read_metrics"]["nontrivial_frames"]["merged"]["num_frames"] > 0
+    assert (train_out / "cot_v8_sharded.safetensors").exists()
+
+
+def test_cli_ablation_plain_residual_flags_and_decision_quality_report(tmp_path: Path):
+    """回归验证 `--ablation-mode plain_residual --no-branch-q-in-rerank --no-followup-ptrs --smoke` 全链路"""
+    out_dir = tmp_path / "plain_res_run"
+    rc = main(
+        [
+            "--smoke",
+            "--out-dir",
+            str(out_dir),
+            "--ablation-mode",
+            "plain_residual",
+            "--no-branch-q-in-rerank",
+            "--no-followup-ptrs",
+            "--stage-a-epochs",
+            "2",
+            "--stage-b-epochs",
+            "2",
+            "--stage-c-epochs",
+            "2",
+            "--adapter-filename",
+            "cot_plain_residual.safetensors",
+        ]
+    )
+    assert rc == 0
+
+    adapter_path = out_dir / "cot_plain_residual.safetensors"
+    report_path = out_dir / "cot_train_report.json"
+    assert adapter_path.exists() and report_path.exists()
+
+    report = json.loads(report_path.read_text(encoding="utf-8"))
+    json.dumps(report, ensure_ascii=False, allow_nan=False)
+    assert report["ablation_mode"] == "plain_residual"
+    assert report["use_branch_q_in_rerank"] is False
+    assert report["supervise_followup_ptrs"] is False
+    assert isinstance(report["trainable_params"], int) and report["trainable_params"] > 0
+    assert report["step0_zero_drift_ok"] is True
+    assert report["base_model_frozen_ok"] is True
+    # plain_residual 自动跳过 Stage A/B，直接训练 Stage C。
+    assert report["stage_a"] == [] and report["stage_b"] == []
+    assert len(report["stage_c"]) == 2
+    dq = report["decision_quality"]
+    assert dq is not None
+    for key in ("correct_flip_rate", "harmful_flip_rate", "net_flip_gain", "plan_root_legal_rate"):
+        assert key in dq and isinstance(dq[key], (int, float))
+    assert dq["correct_flip_rate"] - dq["harmful_flip_rate"] == pytest.approx(dq["net_flip_gain"])
+    # 验证 `--no-followup-ptrs` 已透传至 CoTDatasetConfig（后续实体指针全部屏蔽，ptr_valid_rate == 0.0）。
+    assert report["dataset_audit"]["train_stats"]["ptr_masked_rate"] == pytest.approx(1.0)
+    assert report["dataset_audit"]["train_stats"]["ptr_valid_rate"] == pytest.approx(0.0)

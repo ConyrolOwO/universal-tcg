@@ -15,7 +15,7 @@ from torch.nn import functional as F
 from tcg_ai.common.features.actions import VERBS, ActionBatch, PackedPaths, _offsets
 from tcg_ai.common.features.batch import FEAT4_COLUMNS, WorldBatch
 from tcg_ai.common.models.config import V4ModelConfig
-from tcg_ai.common.models.decoder import SequenceScores, _DecoderLayer
+from tcg_ai.common.models.decoder import SequenceScores
 from tcg_ai.common.models.encoder import EncodedWorld
 from tcg_ai.common.models.policy import V4Model
 from tcg_ai.common.models.reranker import segment_log_softmax
@@ -45,6 +45,12 @@ _P_CONCEALED = FEAT4_COLUMNS["global_player"].index("concealed_count")
 _NUM_WINDOW_TYPES = 12
 _NUM_PHASE_IDS = 8
 _SHOWDOWN_OR_CHAIN_WINDOWS = (1, 2, 3)
+
+# 关键候选筛选与响应动作族常量（对齐 feat4 稳定规范动词编号）。
+_WIRE_PASS_VERB = 1
+_WIRE_END_TURN_VERB = 2
+_WIRE_REVEAL_VERB = 9
+_WIRE_REACTION_VERBS = frozenset({5, 6, 7, 13, 15, 16, 17})
 
 
 class _SafeRMSNorm(nn.RMSNorm):
@@ -90,6 +96,30 @@ RESERVE_BUCKETS: tuple[str, ...] = ("0", "1", "2", "3+")
 NUM_RESERVE_BUCKETS = len(RESERVE_BUCKETS)
 
 PLAN_SLOTS = 4
+
+# 6 臂消融架构模式：
+# - full_tree: Arm E/F 完整共享根树形双分支 CoT
+# - read_rerank: Arm C 读牌 + FiLM 重排（跳过姿态与浅树）
+# - read_stance_rerank: Arm D 读牌 + 姿态留费 + 重排（跳过浅树）
+# - plain_residual: Arm B 等参数量普通公开残差控制组（无显式读牌/姿态/规划瓶颈）
+ABLATION_MODES: tuple[str, ...] = (
+    "full_tree",
+    "read_rerank",
+    "read_stance_rerank",
+    "plain_residual",
+)
+
+# 严格 4x4 共享根树形因果注意力掩码：
+# 槽 0 (ROOT_STEP):       仅 attend [0]
+# 槽 1 (IF_OPP_PASS_1):   attend [0, 1]
+# 槽 2 (IF_OPP_PASS_2):   attend [0, 1, 2]
+# 槽 3 (IF_OPP_DISRUPTS): 仅 attend [0, 3]（严禁 attend [1, 2]）
+_TREE_SELF_MASK: tuple[tuple[bool, bool, bool, bool], ...] = (
+    (True, False, False, False),
+    (True, True, False, False),
+    (True, True, True, False),
+    (True, False, False, True),
+)
 
 
 class GateMode(IntEnum):
@@ -192,6 +222,86 @@ class PlanVerb(IntEnum):
     """停止投入并留费转守"""
 
 
+#: 全仓唯一的 `feat4` 底层动词 → `PlanVerb` 映射表（仅 `1=Pass` 允许映射为 `PlanVerb.PASS_BAIT`）。
+WIRE_VERB_TO_PLAN_VERB: dict[int, PlanVerb] = {
+    0: PlanVerb.END_PLAN,
+    1: PlanVerb.PASS_BAIT,
+    2: PlanVerb.HOLD_DEFEND,
+    5: PlanVerb.PLAY,
+    6: PlanVerb.PLAY,
+    7: PlanVerb.PLAY,
+    8: PlanVerb.HIDE_SET,
+    9: PlanVerb.REVEAL_FLIP,
+    10: PlanVerb.MOVE,
+    11: PlanVerb.MOVE,
+    12: PlanVerb.MOVE,
+    13: PlanVerb.ACTIVATE,
+    15: PlanVerb.ACTIVATE,
+    16: PlanVerb.ACTIVATE,
+    17: PlanVerb.ACTIVATE,
+}
+
+
+def map_wire_verb_to_plan_verb(wire_verb: int) -> PlanVerb | None:
+    """将 `feat4` 底层规范动词编号映射为条件浅树 `PlanVerb`（未映射动词返回 `None`，绝不回退 `PASS_BAIT`）
+
+    Args:
+        wire_verb: `feat4` 规范路径底层动词编号（仅 `1` 允许映射为 `PlanVerb.PASS_BAIT`）。
+
+    Returns:
+        对应的 `PlanVerb` 枚举成员；未在规划词表中的动词（如 `ResourceTap=18`、`AcceptOrPay=3`、
+        `DeclineOrSkip=4`、`ResourceRecycle=19` 等）严格返回 `None`。
+    """
+    return WIRE_VERB_TO_PLAN_VERB.get(int(wire_verb))
+
+
+def _coerce_i64_array(raw: Any) -> np.ndarray:
+    """将张量、NumPy 数组或含 `None` 占位的嵌套序列安全转为 `int64` 数组（`None` 记 `-1`）"""
+    if isinstance(raw, Tensor):
+        return raw.detach().cpu().numpy().astype(np.int64, copy=False)
+    if isinstance(raw, np.ndarray) and raw.dtype != object:
+        return raw.astype(np.int64, copy=False)
+
+    def _replace_none(obj: Any) -> Any:
+        if obj is None:
+            return -1
+        if isinstance(obj, (list, tuple)):
+            return [_replace_none(x) for x in obj]
+        return int(obj)
+
+    return np.asarray(_replace_none(raw), dtype=np.int64)
+
+
+def count_false_pass_plan_labels(
+    wire_verbs: Any,
+    plan_verbs: Any,
+    plan_step_mask: Any,
+) -> int:
+    """统计所有已激活监督槽中误标为 `PlanVerb.PASS_BAIT` 但底层动词并非 `Pass(1)` 的槽位数
+
+    Args:
+        wire_verbs: 底层 `feat4` 动词编号数组（支持 1D/2D `Tensor`/`ndarray`/嵌套序列，`None` 视为 `-1`）。
+        plan_verbs: 对应槽位的规划动词标签数组（同形状）。
+        plan_step_mask: 对应槽位的有效监督掩码数组（`> 0.5` 视为参与监督）。
+
+    Returns:
+        满足 `plan_step_mask > 0.5`、`plan_verb == PlanVerb.PASS_BAIT` 且 `wire_verb != 1` 的槽位总数。
+
+    Raises:
+        ValueError: 三者数组形状不一致。
+    """
+    w = _coerce_i64_array(wire_verbs)
+    p = _coerce_i64_array(plan_verbs)
+    m = np.asarray(
+        plan_step_mask.detach().cpu().numpy() if isinstance(plan_step_mask, Tensor) else plan_step_mask,
+        dtype=np.float32,
+    )
+    if w.shape != p.shape or w.shape != m.shape:
+        raise ValueError(f"shape mismatch: wire_verbs={w.shape}, plan_verbs={p.shape}, plan_step_mask={m.shape}")
+    false_pass = (m > 0.5) & (p == int(PlanVerb.PASS_BAIT)) & (w != 1)
+    return int(np.count_nonzero(false_pass))
+
+
 class PlanBranchSlot(IntEnum):
     """条件浅树的四个固定分支槽位"""
 
@@ -241,6 +351,13 @@ class CoTConfig:
         value_hidden_dim: 思维链公开价值残差适配器隐层宽度。
         rerank_cap: 重排残差软限幅尺度。
         gate: 关键帧门控阈值配置。
+        dropout: 无参数特征 Dropout 概率（默认 `0.0`，不改变任何参数键名）。
+        ablation_mode: 消融构型（`full_tree` / `read_rerank` / `read_stance_rerank` / `plain_residual`）。
+        use_branch_q_in_rerank: 是否将候选条件化双分支期望估值 `(p_disrupt, v_pass, v_disrupt, Q_branch)`
+            显式注入 `CoTRerankAdapter`（外加零初始化 `alpha_q * logit(Q_branch)` 残差）；设为 `False` 时
+            分支估值仅作辅助监督损失，供独立 A/B 消融验证。
+        cand_branch_top_k: 每帧候选条件化双分支推演的基础 Top-K 策略候选数（外加强制保留合法
+            `Pass`、`EndTurn`、`RevealOrFlip` 与交锋/连锁关键响应候选）。
     """
 
     plan_layers: int = 2
@@ -248,6 +365,18 @@ class CoTConfig:
     value_hidden_dim: int = 128
     rerank_cap: float = 8.0
     gate: GateConfig = GateConfig()
+    dropout: float = 0.0
+    ablation_mode: str = "full_tree"
+    use_branch_q_in_rerank: bool = True
+    cand_branch_top_k: int = 4
+
+    def __post_init__(self) -> None:
+        if not 0.0 <= self.dropout < 1.0:
+            raise ValueError("dropout must lie in [0, 1)")
+        if self.ablation_mode not in ABLATION_MODES:
+            raise ValueError(f"unsupported ablation_mode {self.ablation_mode!r}; expected one of {ABLATION_MODES}")
+        if self.cand_branch_top_k < 1:
+            raise ValueError("cand_branch_top_k must be >= 1")
 
 
 @dataclass(frozen=True)
@@ -273,7 +402,7 @@ class GateDecision:
 
 @dataclass(frozen=True)
 class BranchPlanOutput:
-    """条件浅树解码器的原始预测与隐状态输出
+    """共享根树形双分支条件浅树解码器的原始预测、分支价值与隐状态输出
 
     Attributes:
         verb_logits: 4 个分支槽位的 8 类动词 logits `[B, 4, 8]`。
@@ -282,6 +411,8 @@ class BranchPlanOutput:
         pred_ptrs: 解码得到的分支指针下标 `[B, 4]`（`N` 表示 `NONE`）。
         slot_hidden: 4 个槽位的归一化解码隐状态 `[B, 4, D]`。
         branch_divergence: `IF_OPP_PASS_1` 与 `IF_OPP_DISRUPTS` 之间的条件分叉度 `[B]`，范围 `[0, 1]`。
+        v_pass_logit: 对手不响应主线期望价值 logit `[B]`。
+        v_disrupt_logit: 对手反制后应对期望价值 logit `[B]`（与 `PASS1/PASS2` 严格零串扰）。
     """
 
     verb_logits: Tensor
@@ -290,6 +421,30 @@ class BranchPlanOutput:
     pred_ptrs: Tensor
     slot_hidden: Tensor
     branch_divergence: Tensor
+    v_pass_logit: Tensor
+    v_disrupt_logit: Tensor
+
+
+@dataclass(frozen=True)
+class CandidateBranchOutput:
+    """候选行动条件化的双分支期望估值输出（仅针对筛选出的关键候选子集执行推演）
+
+    Attributes:
+        eval_mask: 各候选路径是否纳入本帧关键候选子集 `C(s)` 的布尔掩码 `[K]`。
+        p_disrupt_logit: 执行候选 `a` 后对手实际交出反制的条件概率 logit `[K]`。
+        p_disrupt: 执行候选 `a` 后对手实际反制概率 `sigmoid(p_disrupt_logit)` `[K]`（未评估位为 `0.0`）。
+        v_pass_logit: 候选 `a` 不被反制时的期望公开胜率 logit `[K]`。
+        v_disrupt_logit: 候选 `a` 被反制时的期望公开胜率 logit `[K]`（严格零 `PASS1/2` 串扰）。
+        q_branch: 显式组合期望估值 `(1 - p_disrupt) * sigmoid(v_pass) + p_disrupt * sigmoid(v_disrupt)` `[K]`
+            （未评估位设为中性 `0.5`）。
+    """
+
+    eval_mask: Tensor
+    p_disrupt_logit: Tensor
+    p_disrupt: Tensor
+    v_pass_logit: Tensor
+    v_disrupt_logit: Tensor
+    q_branch: Tensor
 
 
 @dataclass(frozen=True)
@@ -309,6 +464,7 @@ class CoTForwardOutput:
         stance_logits: 6 类跨回合战略姿态 logits `[B, 6]`。
         reserve_logits: 4 档计划留费桶 logits `[B, 4]`。
         plan: 双分支条件浅树解码输出。
+        cand_branch: 可选候选条件化双分支期望估值输出（`full_tree` 且传入动作候选时填充）。
     """
 
     gate: GateDecision
@@ -323,6 +479,7 @@ class CoTForwardOutput:
     stance_logits: Tensor
     reserve_logits: Tensor
     plan: BranchPlanOutput
+    cand_branch: CandidateBranchOutput | None = None
 
 
 def extract_frame_headers(batch: WorldBatch) -> tuple[Tensor, Tensor]:
@@ -682,7 +839,13 @@ class OppReadHead(nn.Module):
         num_threats: 威胁读牌维度，默认 10 维。
     """
 
-    def __init__(self, config: V4ModelConfig, num_threats: int = NUM_OPP_THREAT_DIMS):
+    def __init__(
+        self,
+        config: V4ModelConfig,
+        num_threats: int = NUM_OPP_THREAT_DIMS,
+        *,
+        dropout: float = 0.0,
+    ):
         super().__init__()
         d = config.d_model
         self.d_model = d
@@ -695,6 +858,7 @@ class OppReadHead(nn.Module):
             nn.Linear(5 * d, d, bias=False),
             _SafeRMSNorm(d, eps=1e-6),
             nn.SiLU(),
+            nn.Dropout(dropout),
         )
         self.out = nn.Linear(d, num_threats)
         self.prob_embed = nn.Sequential(
@@ -752,6 +916,8 @@ class StanceBudgetHead(nn.Module):
         d_model: int,
         num_stances: int = len(StanceKind),
         num_reserve_buckets: int = NUM_RESERVE_BUCKETS,
+        *,
+        dropout: float = 0.0,
     ):
         super().__init__()
         self.num_stances = num_stances
@@ -761,6 +927,7 @@ class StanceBudgetHead(nn.Module):
             nn.Linear(3 * d_model, d_model, bias=False),
             _SafeRMSNorm(d_model, eps=1e-6),
             nn.SiLU(),
+            nn.Dropout(dropout),
         )
         self.stance_out = nn.Linear(d_model, num_stances)
         self.reserve_out = nn.Linear(d_model, num_reserve_buckets)
@@ -815,11 +982,67 @@ class StanceBudgetHead(nn.Module):
         return stance_logits, reserve_logits, cond
 
 
-class BranchPlanDecoder(nn.Module):
-    """2 层因果双分支条件浅树解码器（`ROOT_STEP` + `IF_OPP_PASS(2)` + `IF_OPP_DISRUPTS(1)`）
+class _TreeDecoderLayer(nn.Module):
+    """支持显式 4x4 树形自注意力掩码与分支 KV-cache 复制的解码层"""
 
-    以 `[OPP_READ]` 与 `[STANCE & BUDGET]` 嵌入为条件前缀，复用公开编码世界 `h`
-    进行 Cross-Attention，自回归输出 4 个槽位的 `(verb_8, entity_ptr)` 符号序列。
+    def __init__(self, config: V4ModelConfig):
+        super().__init__()
+        d = config.d_model
+        self.heads = config.nhead
+        self.self_norm = _SafeRMSNorm(d)
+        self.qkv = nn.Linear(d, 3 * d, bias=False)
+        self.self_out = nn.Linear(d, d, bias=False)
+        self.cross_norm = _SafeRMSNorm(d)
+        self.query = nn.Linear(d, d, bias=False)
+        self.memory_kv = nn.Linear(d, 2 * d, bias=False)
+        self.cross_out = nn.Linear(d, d, bias=False)
+        self.ff_norm = _SafeRMSNorm(d)
+        self.gate_up = nn.Linear(d, 2 * d, bias=False)
+        self.down = nn.Linear(d, d, bias=False)
+
+    def split_heads(self, x: Tensor) -> Tensor:
+        return x.unflatten(-1, (self.heads, -1)).transpose(1, 2)
+
+    def memory(self, h: Tensor) -> tuple[Tensor, Tensor]:
+        k, v = self.memory_kv(h).chunk(2, -1)
+        return self.split_heads(k), self.split_heads(v)
+
+    def forward(
+        self,
+        x: Tensor,
+        memory: tuple[Tensor, Tensor],
+        key_mask: Tensor,
+        self_mask: Tensor | None,
+        past: tuple[Tensor, Tensor] | None,
+    ) -> tuple[Tensor, tuple[Tensor, Tensor]]:
+        q, k, v = (self.split_heads(z) for z in self.qkv(self.self_norm(x)).chunk(3, -1))
+        if past is not None:
+            k = torch.cat((past[0], k), dim=2)
+            v = torch.cat((past[1], v), dim=2)
+        if self_mask is not None:
+            a = F.scaled_dot_product_attention(q, k, v, attn_mask=self_mask, is_causal=False)
+        else:
+            a = F.scaled_dot_product_attention(q, k, v, is_causal=past is None)
+        x = x + self.self_out(a.transpose(1, 2).flatten(2))
+        q_cross = self.split_heads(self.query(self.cross_norm(x)))
+        mk, mv = memory
+        a_cross = F.scaled_dot_product_attention(q_cross, mk, mv, attn_mask=key_mask)
+        x = x + self.cross_out(a_cross.transpose(1, 2).flatten(2))
+        gate, up = self.gate_up(self.ff_norm(x)).chunk(2, -1)
+        return x + self.down(F.silu(gate) * up), (k, v)
+
+
+class BranchPlanDecoder(nn.Module):
+    """2 层共享根树形双分支条件浅树解码器（`ROOT_STEP` -> `{IF_OPP_PASS(2), IF_OPP_DISRUPTS(1)}`）
+
+    严格采用共享根节点树形拓扑，彻底杜绝反制分支被未发生的让过分支串扰：
+    - 槽 0 `ROOT_STEP`：仅 attend `[0]`；
+    - 槽 1 `IF_OPP_PASS_1`：前序输入 `root_tok`，attend `[0, 1]`；
+    - 槽 2 `IF_OPP_PASS_2`：前序输入 `pass1_tok`，attend `[0, 1, 2]`；
+    - 槽 3 `IF_OPP_DISRUPTS`：前序输入 `root_tok`（绝不接 `pass2_tok`），仅 attend `[0, 3]`（绝不 attend `[1, 2]`）。
+
+    同时内置独立双分支价值头 `v_pass_head` 与 `v_disrupt_head`，分别估计对手让过主线与
+    对手反制后应对路线的期望公开胜率 logit。
 
     Args:
         config: 主网容量配置。
@@ -831,7 +1054,7 @@ class BranchPlanDecoder(nn.Module):
         d = config.d_model
         self.d_model = d
         self.scale = d**-0.5
-        self.layers = nn.ModuleList(_DecoderLayer(config) for _ in range(num_layers))
+        self.layers = nn.ModuleList(_TreeDecoderLayer(config) for _ in range(num_layers))
         self.slot_emb = nn.Embedding(PLAN_SLOTS, d)
         self.verb_emb = nn.Embedding(len(PlanVerb), d)
         self.none_ptr = nn.Parameter(torch.randn(d) * 0.02)
@@ -839,6 +1062,13 @@ class BranchPlanDecoder(nn.Module):
         self.out_norm = _SafeRMSNorm(d, eps=1e-6)
         self.verb_head = nn.Linear(d, len(PlanVerb))
         self.ptr_query = nn.Linear(d, d, bias=False)
+        self.v_pass_head = nn.Linear(d, 1)
+        self.v_disrupt_head = nn.Linear(d, 1)
+        self.register_buffer(
+            "tree_mask",
+            torch.tensor(_TREE_SELF_MASK, dtype=torch.bool).view(1, 1, PLAN_SLOTS, PLAN_SLOTS),
+            persistent=False,
+        )
 
     def _gather_ptr(self, h: Tensor, ptrs: Tensor) -> Tensor:
         """按指针下标收集公开实体表征，越界末位 `N` 映射至可学习 `none_ptr`"""
@@ -853,11 +1083,19 @@ class BranchPlanDecoder(nn.Module):
         verbs = self.verb_head(z).float()
         q = self.ptr_query(z * self.scale)
         none_tok = self.none_ptr.to(h.dtype).view(1, 1, d).expand(b, 1, d)
-        keys = torch.cat((h, none_tok), dim=1)
+        keys = torch.cat((h, none_tok), dim=1).to(q.dtype)
         ptrs = torch.bmm(q, keys.transpose(1, 2)).float()
         ptr_valid = torch.cat((valid, torch.ones((b, 1), dtype=torch.bool, device=valid.device)), dim=1)
         ptrs = ptrs.masked_fill(~ptr_valid[:, None, :], -torch.inf)
         return verbs, ptrs
+
+    def _predict_branch_values(self, z_all: Tensor) -> tuple[Tensor, Tensor]:
+        """从各自独立分支隐状态预测 `v_pass_logit` 与 `v_disrupt_logit`（两者互不串扰）"""
+        z_pass = 0.5 * (z_all[:, int(PlanBranchSlot.IF_OPP_PASS_1)] + z_all[:, int(PlanBranchSlot.IF_OPP_PASS_2)])
+        z_disrupt = z_all[:, int(PlanBranchSlot.IF_OPP_DISRUPTS)]
+        v_pass = self.v_pass_head(z_pass.to(self.v_pass_head.weight.dtype)).squeeze(-1).float()
+        v_disrupt = self.v_disrupt_head(z_disrupt.to(self.v_disrupt_head.weight.dtype)).squeeze(-1).float()
+        return v_pass, v_disrupt
 
     @staticmethod
     def _divergence(verb_logits: Tensor, ptr_logits: Tensor) -> Tensor:
@@ -870,6 +1108,24 @@ class BranchPlanDecoder(nn.Module):
         tv_ptr = 0.5 * (p_p_pass - p_p_disr).abs().sum(dim=-1)
         return (0.6 * tv_verb + 0.4 * tv_ptr).clamp(0.0, 1.0)
 
+    def _run_step(
+        self,
+        step_embed: Tensor,
+        cond: Tensor,
+        slot_id: Tensor,
+        memory: list[tuple[Tensor, Tensor]],
+        key_mask: Tensor,
+        past: list[tuple[Tensor, Tensor]] | None,
+    ) -> tuple[Tensor, list[tuple[Tensor, Tensor]]]:
+        """执行单槽增量树形前向并返回归一化隐状态与更新后的 KV-cache"""
+        slot_vec = self.slot_emb(slot_id).view(1, 1, self.d_model).to(step_embed.dtype)
+        x = self.step_norm(step_embed + cond.unsqueeze(1) + slot_vec)
+        next_past: list[tuple[Tensor, Tensor]] = []
+        for i, layer in enumerate(self.layers):
+            x, kv = layer(x, memory[i], key_mask, None, None if past is None else past[i])
+            next_past.append(kv)
+        return self.out_norm(x), next_past
+
     def forward(
         self,
         h: Tensor,
@@ -880,7 +1136,7 @@ class BranchPlanDecoder(nn.Module):
         teacher_ptrs: Tensor | None = None,
         teacher_forcing_prob: float = 0.0,
     ) -> BranchPlanOutput:
-        """执行双分支浅树并行教师强制或增量自回归解码
+        """执行共享根树形双分支并行教师强制或增量 KV-cache 拷贝解码
 
         Args:
             h: 公开世界表征 `[B, N, D]`。
@@ -888,10 +1144,10 @@ class BranchPlanDecoder(nn.Module):
             cond_emb: 由读牌、姿态、留费与模式融合而成的条件向量 `[B, D]`。
             teacher_verbs: 可选训练期规划动词真值 `[B, 4]`。
             teacher_ptrs: 可选训练期规划指针真值 `[B, 4]`（`-1` 或 `N` 均解释为 `NONE`）。
-            teacher_forcing_prob: Scheduled Sampling 教师强制概率，设为 `1.0` 时走并行快路径。
+            teacher_forcing_prob: Scheduled Sampling 教师强制概率，设为 `1.0` 时走 4x4 树掩码并行快路径。
 
         Returns:
-            包含 4 槽位动词/指针 logits、解码结果、隐状态及条件分叉度的 `BranchPlanOutput`。
+            含 4 槽动词/指针 logits、独立双分支价值头与条件分叉度的 `BranchPlanOutput`。
         """
         b, n, _ = h.shape
         device = h.device
@@ -903,77 +1159,372 @@ class BranchPlanDecoder(nn.Module):
         use_full_tf = teacher_verbs is not None and teacher_ptrs is not None and teacher_forcing_prob >= 1.0
         if use_full_tf:
             assert teacher_verbs is not None and teacher_ptrs is not None
-            prev_verbs = teacher_verbs[:, :-1].clamp(0, len(PlanVerb) - 1)
-            raw_ptrs = teacher_ptrs[:, :-1]
-            prev_ptrs = torch.where(raw_ptrs < 0, n, raw_ptrs.clamp(0, n))
-            prev_tok = self.verb_emb(prev_verbs) + self._gather_ptr(h, prev_ptrs)
+            # 树形父节点映射：slot 0 <- zeros, slot 1 <- root(0), slot 2 <- pass1(1), slot 3 <- root(0)。
+            root_v = teacher_verbs[:, int(PlanBranchSlot.ROOT_STEP)].clamp(0, len(PlanVerb) - 1)
+            pass1_v = teacher_verbs[:, int(PlanBranchSlot.IF_OPP_PASS_1)].clamp(0, len(PlanVerb) - 1)
+            raw_root_p = teacher_ptrs[:, int(PlanBranchSlot.ROOT_STEP)]
+            raw_pass1_p = teacher_ptrs[:, int(PlanBranchSlot.IF_OPP_PASS_1)]
+            root_p = torch.where(raw_root_p < 0, n, raw_root_p.clamp(0, n))
+            pass1_p = torch.where(raw_pass1_p < 0, n, raw_pass1_p.clamp(0, n))
+
+            root_tok = (self.verb_emb(root_v) + self._gather_ptr(h, root_p.unsqueeze(1)).squeeze(1)).unsqueeze(1)
+            pass1_tok = (self.verb_emb(pass1_v) + self._gather_ptr(h, pass1_p.unsqueeze(1)).squeeze(1)).unsqueeze(1)
             zeros_first = torch.zeros((b, 1, self.d_model), dtype=h.dtype, device=device)
-            seq = self.step_norm(
-                torch.cat((zeros_first, prev_tok), dim=1)
-                + cond.unsqueeze(1)
-                + self.slot_emb(slot_ids).unsqueeze(0).to(h.dtype)
-            )
+
+            prev_seq = torch.cat((zeros_first, root_tok, pass1_tok, root_tok), dim=1)
+            seq = self.step_norm(prev_seq + cond.unsqueeze(1) + self.slot_emb(slot_ids).unsqueeze(0).to(h.dtype))
+            tree_mask = self.tree_mask.to(device=device)
             x = seq
             for i, layer in enumerate(self.layers):
-                x, _ = layer(x, memory[i], key_mask, None, None)
+                x, _ = layer(x, memory[i], key_mask, tree_mask, None)
             z = self.out_norm(x)
             verb_logits, ptr_logits = self._predict_heads(z, h, valid)
+            v_pass, v_disrupt = self._predict_branch_values(z)
             pred_verbs = verb_logits.argmax(dim=-1)
             pred_ptrs = ptr_logits.argmax(dim=-1)
             div = self._divergence(verb_logits, ptr_logits)
-            return BranchPlanOutput(verb_logits, ptr_logits, pred_verbs, pred_ptrs, z, div)
+            return BranchPlanOutput(verb_logits, ptr_logits, pred_verbs, pred_ptrs, z, div, v_pass, v_disrupt)
 
-        # 增量自回归解码（支持推理与 0 < p < 1 的 Scheduled Sampling）。
-        past = None
-        prev_embed = torch.zeros((b, 1, self.d_model), dtype=h.dtype, device=device)
-        all_z: list[Tensor] = []
-        all_v_logits: list[Tensor] = []
-        all_p_logits: list[Tensor] = []
-        all_v_pred: list[Tensor] = []
-        all_p_pred: list[Tensor] = []
-        for step in range(PLAN_SLOTS):
-            slot_vec = self.slot_emb(slot_ids[step]).view(1, 1, self.d_model).to(h.dtype)
-            x = self.step_norm(prev_embed + cond.unsqueeze(1) + slot_vec)
-            next_past = []
-            for i, layer in enumerate(self.layers):
-                x, kv = layer(x, memory[i], key_mask, None, None if past is None else past[i])
-                next_past.append(kv)
-            past = next_past
-            z_step = self.out_norm(x)
-            v_logit, p_logit = self._predict_heads(z_step, h, valid)
-            v_pred = v_logit[:, 0].argmax(dim=-1)
-            p_pred = p_logit[:, 0].argmax(dim=-1)
-            all_z.append(z_step)
-            all_v_logits.append(v_logit)
-            all_p_logits.append(p_logit)
-            all_v_pred.append(v_pred)
-            all_p_pred.append(p_pred)
-            if step + 1 < PLAN_SLOTS:
-                feed_v = v_pred
-                feed_p = p_pred
-                if teacher_verbs is not None and teacher_ptrs is not None and teacher_forcing_prob > 0.0:
-                    use_tf = torch.rand(b, device=device) < teacher_forcing_prob
-                    tf_v = teacher_verbs[:, step].clamp(0, len(PlanVerb) - 1)
-                    raw_p = teacher_ptrs[:, step]
-                    tf_p = torch.where(raw_p < 0, n, raw_p.clamp(0, n))
-                    feed_v = torch.where(use_tf, tf_v, feed_v)
-                    feed_p = torch.where(use_tf, tf_p, feed_p)
-                prev_embed = (self.verb_emb(feed_v) + self._gather_ptr(h, feed_p.unsqueeze(1)).squeeze(1)).unsqueeze(1)
+        # 增量树形解码（推理与 0 < p < 1 的 Scheduled Sampling）：
+        # 在 ROOT_STEP 结束后冻结并拷贝 `root_past` KV-cache 与 `root_embed`，供 PASS 与 DISRUPT 两条分支独立共享。
+        def _select_token_embed(step_idx: int, v_pred: Tensor, p_pred: Tensor) -> Tensor:
+            feed_v = v_pred
+            feed_p = p_pred
+            if teacher_verbs is not None and teacher_ptrs is not None and teacher_forcing_prob > 0.0:
+                use_tf = torch.rand(b, device=device) < teacher_forcing_prob
+                tf_v = teacher_verbs[:, step_idx].clamp(0, len(PlanVerb) - 1)
+                raw_p = teacher_ptrs[:, step_idx]
+                tf_p = torch.where(raw_p < 0, n, raw_p.clamp(0, n))
+                feed_v = torch.where(use_tf, tf_v, feed_v)
+                feed_p = torch.where(use_tf, tf_p, feed_p)
+            return (self.verb_emb(feed_v) + self._gather_ptr(h, feed_p.unsqueeze(1)).squeeze(1)).unsqueeze(1)
 
-        z_all = torch.cat(all_z, dim=1)
-        verb_logits = torch.cat(all_v_logits, dim=1)
-        ptr_logits = torch.cat(all_p_logits, dim=1)
-        pred_verbs = torch.stack(all_v_pred, dim=1)
-        pred_ptrs = torch.stack(all_p_pred, dim=1)
+        zeros_first = torch.zeros((b, 1, self.d_model), dtype=h.dtype, device=device)
+        z0, root_past = self._run_step(zeros_first, cond, slot_ids[0], memory, key_mask, None)
+        v0_l, p0_l = self._predict_heads(z0, h, valid)
+        v0_p, p0_p = v0_l[:, 0].argmax(dim=-1), p0_l[:, 0].argmax(dim=-1)
+        root_embed = _select_token_embed(int(PlanBranchSlot.ROOT_STEP), v0_p, p0_p)
+
+        # 分支 A（对手不响应主线）：[0] -> [0, 1] -> [0, 1, 2]。
+        root_past_for_pass = [(k.clone(), v.clone()) for k, v in root_past]
+        z1, pass1_past = self._run_step(root_embed, cond, slot_ids[1], memory, key_mask, root_past_for_pass)
+        v1_l, p1_l = self._predict_heads(z1, h, valid)
+        v1_p, p1_p = v1_l[:, 0].argmax(dim=-1), p1_l[:, 0].argmax(dim=-1)
+        pass1_embed = _select_token_embed(int(PlanBranchSlot.IF_OPP_PASS_1), v1_p, p1_p)
+
+        z2, _ = self._run_step(pass1_embed, cond, slot_ids[2], memory, key_mask, pass1_past)
+        v2_l, p2_l = self._predict_heads(z2, h, valid)
+        v2_p, p2_p = v2_l[:, 0].argmax(dim=-1), p2_l[:, 0].argmax(dim=-1)
+
+        # 分支 B（对手反制应对线）：严格从 `root_past` + `root_embed` 分叉，绝不接触 `z1/z2` 与 `pass1_past`！
+        root_past_for_disrupt = [(k.clone(), v.clone()) for k, v in root_past]
+        z3, _ = self._run_step(root_embed, cond, slot_ids[3], memory, key_mask, root_past_for_disrupt)
+        v3_l, p3_l = self._predict_heads(z3, h, valid)
+        v3_p, p3_p = v3_l[:, 0].argmax(dim=-1), p3_l[:, 0].argmax(dim=-1)
+
+        z_all = torch.cat((z0, z1, z2, z3), dim=1)
+        verb_logits = torch.cat((v0_l, v1_l, v2_l, v3_l), dim=1)
+        ptr_logits = torch.cat((p0_l, p1_l, p2_l, p3_l), dim=1)
+        pred_verbs = torch.stack((v0_p, v1_p, v2_p, v3_p), dim=1)
+        pred_ptrs = torch.stack((p0_p, p1_p, p2_p, p3_p), dim=1)
+        v_pass, v_disrupt = self._predict_branch_values(z_all)
         div = self._divergence(verb_logits, ptr_logits)
-        return BranchPlanOutput(verb_logits, ptr_logits, pred_verbs, pred_ptrs, z_all, div)
+        return BranchPlanOutput(verb_logits, ptr_logits, pred_verbs, pred_ptrs, z_all, div, v_pass, v_disrupt)
+
+
+def select_key_candidates(
+    base_log_pi: Tensor,
+    sequences: PackedPaths,
+    frame_offsets: np.ndarray,
+    num_frames: int,
+    *,
+    is_showdown_or_chain: Tensor | np.ndarray | None = None,
+    top_k: int = 4,
+) -> Tensor:
+    """按纯公开信息为每帧筛选候选条件化双分支推演的关键候选子集 `C(s)`
+
+    每帧保留策略 `Top-K`（默认 Top-4）候选，并强制并入当前帧所有合法的 `Pass`、`EndTurn`、
+    `RevealOrFlip` 以及交锋/连锁窗口内的前 2 个关键 `Reaction/Play/Activate` 响应候选，
+    防止底座策略低估克制让过或关键反制动作。
+
+    Args:
+        base_log_pi: 底座策略候选对数概率 `[K]`。
+        sequences: 合法完整规范路径 CSR。
+        frame_offsets: 帧到路径偏移 `[B + 1]`。
+        num_frames: 批内帧数 `B`。
+        is_showdown_or_chain: 可选交锋或连锁窗口布尔标志 `[B]`。
+        top_k: 底座策略 Top-K 保留数，默认 `4`。
+
+    Returns:
+        与 `base_log_pi` 同设备的布尔掩码 `[K]`。
+    """
+    k_total = int(base_log_pi.numel())
+    device = base_log_pi.device
+    if k_total == 0 or num_frames == 0:
+        return torch.zeros(k_total, dtype=torch.bool, device=device)
+
+    symbols = np.asarray(sequences["symbols"], dtype=np.int64)
+    path_offsets = _offsets(sequences["offsets"], len(symbols))
+    f_offsets = _offsets(frame_offsets, len(path_offsets) - 1, num_frames)
+    scores_np = base_log_pi.detach().float().cpu().numpy()
+    if is_showdown_or_chain is not None:
+        sd_np = (
+            is_showdown_or_chain.detach().bool().cpu().numpy()
+            if isinstance(is_showdown_or_chain, Tensor)
+            else np.asarray(is_showdown_or_chain, dtype=np.bool_)
+        )
+    else:
+        sd_np = np.zeros(num_frames, dtype=np.bool_)
+
+    selected = np.zeros(k_total, dtype=np.bool_)
+    k_eff = max(1, int(top_k))
+    for i in range(num_frames):
+        a, z = int(f_offsets[i]), int(f_offsets[i + 1])
+        n_c = z - a
+        if n_c <= 0:
+            continue
+        if n_c <= k_eff:
+            selected[a:z] = True
+            continue
+        # 1) 策略 Top-K 候选（稳定排序确保确定性）。
+        order = np.argsort(-scores_np[a:z], kind="mergesort")
+        for idx in order[:k_eff]:
+            selected[a + int(idx)] = True
+        # 2) 强制并入 Pass / EndTurn / RevealOrFlip 与交锋/连锁关键 Reaction 候选。
+        reaction_cands: list[int] = []
+        is_sd = bool(sd_np[i])
+        for p_idx in range(a, z):
+            s0 = int(path_offsets[p_idx])
+            s1 = int(path_offsets[p_idx + 1])
+            if s0 >= s1:
+                continue
+            kind, val = int(symbols[s0, 0]), int(symbols[s0, 1])
+            if kind != 0:
+                continue
+            if val in (_WIRE_PASS_VERB, _WIRE_END_TURN_VERB, _WIRE_REVEAL_VERB):
+                selected[p_idx] = True
+            elif is_sd and val in _WIRE_REACTION_VERBS:
+                reaction_cands.append(p_idx)
+        if reaction_cands:
+            reaction_cands.sort(key=lambda idx: -float(scores_np[idx]))
+            for idx in reaction_cands[:2]:
+                selected[idx] = True
+    return torch.from_numpy(selected).to(device=device)
+
+
+class CandidateBranchEvaluator(nn.Module):
+    """候选行动条件化双分支推演头（预测 `p_disrupt(s, a)`、`v_pass(s, a)`、`v_disrupt(s, a)` 与 `Q_branch(s, a)`）
+
+    仅对每帧选中的关键候选子集 `C(s)` 执行轻量推演，并将 `v_pass_head` 与 `v_disrupt_head`
+    分别严格绑定至 `BranchPlanDecoder` 的独立 `PASS` 分支与 `DISRUPT` 分支隐态，确保
+    `cand_v_disrupt(s, a)` 与未发生的让过分支 `IF_OPP_PASS_1/2` 同样保持逐位零串扰。
+
+    Args:
+        d_model: 世界与解码器表征通道宽度。
+        transition_dim: `trans28.v1` 公开前向摘要维度。
+        hidden_dim: 候选条件化推演隐层宽度。
+        dropout: 无参数特征 Dropout 概率。
+    """
+
+    def __init__(
+        self,
+        d_model: int,
+        transition_dim: int = 28,
+        hidden_dim: int = 128,
+        *,
+        dropout: float = 0.0,
+    ):
+        super().__init__()
+        self.d_model = d_model
+        self.transition_dim = max(transition_dim, 28)
+        self.hidden_dim = hidden_dim
+        self.cand_enc = nn.Sequential(
+            _SafeRMSNorm(d_model + self.transition_dim, eps=1e-6),
+            nn.Linear(d_model + self.transition_dim, hidden_dim, bias=False),
+            _SafeRMSNorm(hidden_dim, eps=1e-6),
+            nn.SiLU(),
+            nn.Dropout(dropout),
+        )
+        self.p_disrupt_head = nn.Sequential(
+            _SafeRMSNorm(hidden_dim + 2 * d_model, eps=1e-6),
+            nn.Linear(hidden_dim + 2 * d_model, hidden_dim, bias=False),
+            _SafeRMSNorm(hidden_dim, eps=1e-6),
+            nn.SiLU(),
+            nn.Dropout(dropout),
+            nn.Linear(hidden_dim, 1),
+        )
+        self.v_pass_head = nn.Sequential(
+            _SafeRMSNorm(hidden_dim + 3 * d_model, eps=1e-6),
+            nn.Linear(hidden_dim + 3 * d_model, hidden_dim, bias=False),
+            _SafeRMSNorm(hidden_dim, eps=1e-6),
+            nn.SiLU(),
+            nn.Dropout(dropout),
+            nn.Linear(hidden_dim, 1),
+        )
+        self.v_disrupt_head = nn.Sequential(
+            _SafeRMSNorm(hidden_dim + 3 * d_model, eps=1e-6),
+            nn.Linear(hidden_dim + 3 * d_model, hidden_dim, bias=False),
+            _SafeRMSNorm(hidden_dim, eps=1e-6),
+            nn.SiLU(),
+            nn.Dropout(dropout),
+            nn.Linear(hidden_dim, 1),
+        )
+
+    def forward(
+        self,
+        z_a: Tensor,
+        opp_read_emb: Tensor,
+        stance_emb: Tensor,
+        plan_pass_h: Tensor,
+        plan_disrupt_h: Tensor,
+        frames: Tensor,
+        eval_mask: Tensor,
+        *,
+        transition_feat: Tensor | np.ndarray | None = None,
+        detach_base_z: bool = False,
+    ) -> CandidateBranchOutput:
+        """仅在 `eval_mask=True` 的关键候选子集上执行动作条件化双分支估值
+
+        Args:
+            z_a: 基础解码器 STOP 隐藏向量 `[K, D]`。
+            opp_read_emb: 帧级读牌嵌入 `[B, D]`。
+            stance_emb: 帧级姿态与留费嵌入 `[B, D]`。
+            plan_pass_h: `IF_OPP_PASS` 独立分支隐态 `[B, D]`。
+            plan_disrupt_h: `IF_OPP_DISRUPTS` 独立分支隐态 `[B, D]`。
+            frames: 每条候选所属帧下标 `[K]`。
+            eval_mask: 关键候选布尔掩码 `[K]`。
+            transition_feat: 可选 `trans28.v1` 公开前向摘要 `[K, 28]`。
+            detach_base_z: 预热阶段是否阻断回传底座解码器的梯度。
+
+        Returns:
+            包含 `p_disrupt`、`v_pass_logit`、`v_disrupt_logit` 与组合 `q_branch` 的 `CandidateBranchOutput`。
+        """
+        k = z_a.size(0)
+        device = z_a.device
+        eval_b = eval_mask.to(device=device, dtype=torch.bool)
+        zero_k = torch.zeros(k, dtype=torch.float32, device=device)
+        neutral_q = torch.full((k,), 0.5, dtype=torch.float32, device=device)
+        if k == 0 or not bool(eval_b.any().item()):
+            return CandidateBranchOutput(eval_b, zero_k, zero_k, zero_k, zero_k, neutral_q)
+
+        sel_idx = eval_b.nonzero(as_tuple=False).squeeze(-1)
+        za = z_a.detach() if detach_base_z else z_a
+        za_sel = za.index_select(0, sel_idx)
+        if transition_feat is not None:
+            t_all = torch.as_tensor(transition_feat, dtype=za_sel.dtype, device=device)
+            if t_all.shape != (k, self.transition_dim):
+                raise ValueError(f"transition_feat shape {tuple(t_all.shape)} != ({k}, {self.transition_dim})")
+            t_sel = t_all.index_select(0, sel_idx)
+        else:
+            t_sel = za_sel.new_zeros((sel_idx.numel(), self.transition_dim))
+
+        f_sel = frames.index_select(0, sel_idx)
+        cand_h = self.cand_enc(torch.cat((za_sel, t_sel), dim=-1))
+        read_sel = opp_read_emb.index_select(0, f_sel).to(cand_h.dtype)
+        stance_sel = stance_emb.index_select(0, f_sel).to(cand_h.dtype)
+        pass_sel = plan_pass_h.index_select(0, f_sel).to(cand_h.dtype)
+        disr_sel = plan_disrupt_h.index_select(0, f_sel).to(cand_h.dtype)
+
+        p_disr_l_sel = self.p_disrupt_head(torch.cat((cand_h, read_sel, stance_sel), dim=-1)).squeeze(-1).float()
+        v_pass_l_sel = self.v_pass_head(torch.cat((cand_h, read_sel, stance_sel, pass_sel), dim=-1)).squeeze(-1).float()
+        v_disr_l_sel = (
+            self.v_disrupt_head(torch.cat((cand_h, read_sel, stance_sel, disr_sel), dim=-1)).squeeze(-1).float()
+        )
+        p_disr_sel = p_disr_l_sel.sigmoid()
+        q_sel = (1.0 - p_disr_sel) * v_pass_l_sel.sigmoid() + p_disr_sel * v_disr_l_sel.sigmoid()
+
+        p_disr_logit = zero_k.index_copy(0, sel_idx, p_disr_l_sel)
+        p_disr = zero_k.index_copy(0, sel_idx, p_disr_sel)
+        v_pass_logit = zero_k.index_copy(0, sel_idx, v_pass_l_sel)
+        v_disrupt_logit = zero_k.index_copy(0, sel_idx, v_disr_l_sel)
+        q_branch = neutral_q.index_copy(0, sel_idx, q_sel)
+        return CandidateBranchOutput(eval_b, p_disr_logit, p_disr, v_pass_logit, v_disrupt_logit, q_branch)
+
+
+class PlainPublicResidualBackbone(nn.Module):
+    """Arm B/G 等参数量纯公开残差控制组主干（无显式读牌/姿态/双分支瓶颈，供严格科学消融对照）
+
+    复用与 `BranchPlanDecoder` 等宽的跨注意力池化与 SwiGLU 残差块直接从公开编码世界提取
+    `z_cot [B, D]`，并根据 `(d_model, rerank_hidden_dim, transition_dim)` 自动对齐融合隐宽，
+    保证整包可训练参数量与 `full_tree` 严格控制在 `<= 3%` 误差内，再送入相同的零初始化
+    `CoTRerankAdapter` 与 `CoTValueAdapter` 保持第 0 步零漂移。
+
+    Args:
+        config: 主网容量配置。
+        num_layers: 公开残差解码层数（对齐 `plan_layers` 以保证参数量对等）。
+        rerank_hidden_dim: 对标 `full_tree` 中 `CandidateBranchEvaluator` 的隐层宽度。
+        transition_dim: 对标 `trans28.v1` 维度，用于精确对齐参数量。
+        dropout: 特征 Dropout 概率。
+    """
+
+    def __init__(
+        self,
+        config: V4ModelConfig,
+        num_layers: int = 2,
+        *,
+        rerank_hidden_dim: int = 128,
+        transition_dim: int = 28,
+        dropout: float = 0.0,
+    ):
+        super().__init__()
+        d = config.d_model
+        h = rerank_hidden_dim
+        t = max(transition_dim, 28)
+        self.d_model = d
+        self.nhead = config.nhead
+        self.queries = nn.Parameter(torch.randn(1, config.nhead, 2, d // config.nhead) * 0.08)
+        self.in_norm = _SafeRMSNorm(6 * d, eps=1e-6)
+        self.in_proj = nn.Sequential(
+            nn.Linear(6 * d, d, bias=False),
+            _SafeRMSNorm(d, eps=1e-6),
+            nn.SiLU(),
+            nn.Dropout(dropout),
+        )
+        self.slot_emb = nn.Embedding(PLAN_SLOTS, d)
+        self.layers = nn.ModuleList(_TreeDecoderLayer(config) for _ in range(num_layers))
+        self.out_norm = _SafeRMSNorm(d, eps=1e-6)
+        # 精确补齐 `full_tree` 独有子模块（opp_read + stance_budget + ptr_query + cot_summary + cand_branch_eval）
+        # 的参数量差额（按 8 的倍数对齐），保证 Arm B/G 与 Arm E/F 参数量误差严格 <= 3%。
+        target_fuse_params = 7 * d * d + (9 * d + 3 * h + t) * h
+        fuse_hidden = max(d, int(round(target_fuse_params / float(3 * d) / 8.0)) * 8)
+        self.fuse = nn.Sequential(
+            _SafeRMSNorm(2 * d, eps=1e-6),
+            nn.Linear(2 * d, fuse_hidden, bias=False),
+            _SafeRMSNorm(fuse_hidden, eps=1e-6),
+            nn.SiLU(),
+            nn.Dropout(dropout),
+            nn.Linear(fuse_hidden, d, bias=False),
+            _SafeRMSNorm(d, eps=1e-6),
+            nn.SiLU(),
+            nn.Dropout(dropout),
+        )
+
+    def forward(self, h: Tensor, valid: Tensor, mode_emb: Tensor) -> Tensor:
+        """从公开世界表征直接提取等容量隐态 `z_cot [B, D]`"""
+        b, n, d = h.shape
+        kv = h.view(b, n, self.nhead, d // self.nhead).transpose(1, 2)
+        q = self.queries.to(h.dtype).expand(b, -1, -1, -1)
+        pooled = F.scaled_dot_product_attention(q, kv, kv, attn_mask=valid[:, None, None, :])
+        pooled_flat = pooled.transpose(1, 2).reshape(b, 2 * d)
+        heads = h[:, :3].reshape(b, 3 * d)
+        seed = self.in_proj(self.in_norm(torch.cat((heads, pooled_flat, mode_emb.to(h.dtype)), dim=-1)))
+
+        slot_ids = torch.arange(PLAN_SLOTS, device=h.device)
+        x = seed.unsqueeze(1) + self.slot_emb(slot_ids).unsqueeze(0).to(h.dtype)
+        key_mask = valid[:, None, None, :]
+        for layer in self.layers:
+            mem = layer.memory(h)
+            x, _ = layer(x, mem, key_mask, None, None)
+        x = self.out_norm(x).mean(dim=1)
+        return self.fuse(torch.cat((seed, x), dim=-1))
 
 
 class CoTRerankAdapter(nn.Module):
-    """思维链条件化动作重排适配器（FiLM 乘性调制候选特征、末层严格零初始化）
+    """思维链条件化动作重排适配器（FiLM 乘性调制候选特征 + 显式双分支 `Q_branch` 零初始化注入）
 
-    通过 `z_cot` 对候选动作特征 `(z_a, trans28, align)` 施加乘性 FiLM 调制，
-    避免纯加性偏移被帧内 `softmax` 抵消，使读牌与分支规划真实改变候选相对排序。
+    通过 `z_cot` 对候选动作特征 `(z_a, trans28, align, cand_branch_q)` 施加乘性 FiLM 调制，
+    并在开启 `use_branch_q` 时叠加零初始化缩放残差 `alpha_q * logit(Q_branch)`，避免纯加性偏移
+    被帧内 `softmax` 抵消，使读牌与候选双分支期望估值真实改变候选相对排序，且第 0 步逐位零漂移。
 
     Args:
         d_model: 解码器 STOP 向量与思维链隐态宽度。
@@ -982,11 +1533,20 @@ class CoTRerankAdapter(nn.Module):
         cap: 软限幅尺度。
     """
 
-    def __init__(self, d_model: int, transition_dim: int = 28, hidden_dim: int = 128, cap: float = 8.0):
+    def __init__(
+        self,
+        d_model: int,
+        transition_dim: int = 28,
+        hidden_dim: int = 128,
+        cap: float = 8.0,
+        *,
+        dropout: float = 0.0,
+    ):
         super().__init__()
         self.transition_dim = max(transition_dim, 28)
         self.cap = cap
-        cand_in_dim = d_model + self.transition_dim + 2
+        # 附加 5 维候选双分支期望估值特征：(p_disrupt, v_pass_prob, v_disrupt_prob, q_branch, eval_mask)。
+        cand_in_dim = d_model + self.transition_dim + 2 + 5
         self.cand_proj = nn.Sequential(
             _SafeRMSNorm(cand_in_dim, eps=1e-6),
             nn.Linear(cand_in_dim, hidden_dim, bias=False),
@@ -1001,9 +1561,12 @@ class CoTRerankAdapter(nn.Module):
             nn.Linear(hidden_dim, hidden_dim, bias=False),
             _SafeRMSNorm(hidden_dim, eps=1e-6),
             nn.SiLU(),
+            nn.Dropout(dropout),
         )
         self.out = nn.Linear(hidden_dim, 1, bias=False)
         nn.init.zeros_(self.out.weight)
+        # 零初始化显式分支价值残差系数，确保第 0 步逐位零漂移。
+        self.alpha_q = nn.Parameter(torch.zeros(()))
 
     def forward(
         self,
@@ -1015,6 +1578,8 @@ class CoTRerankAdapter(nn.Module):
         gate_active: Tensor,
         *,
         transition_feat: Tensor | np.ndarray | None = None,
+        cand_branch: CandidateBranchOutput | None = None,
+        use_branch_q: bool = True,
         detach_base_z: bool = False,
     ) -> Tensor:
         """输出每条候选路径的思维链重排残差，非门控帧严格为零
@@ -1027,6 +1592,8 @@ class CoTRerankAdapter(nn.Module):
             action_batch: 打包动作批次。
             gate_active: 帧门控激活掩码 `[B]`。
             transition_feat: 可选 `trans28.v1` 特征 `[K, 28]`。
+            cand_branch: 可选候选条件化双分支估值输出。
+            use_branch_q: 是否启用分支期望估值参与重排（`False` 时屏蔽输入特征与 `alpha_q` 残差）。
             detach_base_z: 预热阶段可选阻断回传至基础解码器的梯度。
 
         Returns:
@@ -1062,18 +1629,36 @@ class CoTRerankAdapter(nn.Module):
         else:
             t_feat = za.new_zeros((k, self.transition_dim))
 
-        cand_raw = torch.cat((za, t_feat, sem_align, ptr_align), dim=-1)
+        if use_branch_q and cand_branch is not None:
+            ev_f = cand_branch.eval_mask.float()
+            q_feats = torch.stack(
+                (
+                    cand_branch.p_disrupt.float() * ev_f,
+                    cand_branch.v_pass_logit.float().sigmoid() * ev_f,
+                    cand_branch.v_disrupt_logit.float().sigmoid() * ev_f,
+                    cand_branch.q_branch.float() * ev_f,
+                    ev_f,
+                ),
+                dim=-1,
+            ).to(za.dtype)
+            q_logit = torch.logit(cand_branch.q_branch.float().clamp(1e-4, 1.0 - 1e-4))
+            q_direct_delta = self.alpha_q.float() * q_logit.masked_fill(~cand_branch.eval_mask, 0.0)
+        else:
+            q_feats = za.new_zeros((k, 5))
+            q_direct_delta = z_a.new_zeros(k, dtype=torch.float32)
+
+        cand_raw = torch.cat((za, t_feat, sem_align, ptr_align, q_feats), dim=-1)
         cand_h = self.cand_proj(cand_raw)
         gamma, beta = self.cot_film(cot_per_cand).chunk(2, dim=-1)
         modulated = (1.0 + gamma.to(cand_h.dtype)) * cand_h + beta.to(cand_h.dtype)
-        raw = self.out(self.mlp(modulated)).squeeze(-1).float()
+        raw = self.out(self.mlp(modulated)).squeeze(-1).float() + q_direct_delta
         delta = self.cap * torch.tanh(raw / self.cap)
         active_cand = gate_active.index_select(0, frames)
         return delta.masked_fill(~active_cand, 0.0)
 
 
 class CoTValueAdapter(nn.Module):
-    """思维链跨回合公开价值残差适配器（FP32 规范化、末层严格零初始化）
+    """思维链跨回合公开价值残差适配器（FP32 规范化、汇入双分支期望价值、末层严格零初始化）
 
     Args:
         d_model: 模型通道宽度。
@@ -1082,7 +1667,7 @@ class CoTValueAdapter(nn.Module):
 
     def __init__(self, d_model: int, hidden_dim: int = 128):
         super().__init__()
-        in_dim = 3 * d_model
+        in_dim = 3 * d_model + 4
         self.in_norm = nn.RMSNorm(in_dim, eps=1e-6)
         self.fc1 = nn.Linear(in_dim, hidden_dim, bias=False)
         self.hid_norm = nn.RMSNorm(hidden_dim, eps=1e-6)
@@ -1090,7 +1675,15 @@ class CoTValueAdapter(nn.Module):
         nn.init.zeros_(self.out.weight)
         nn.init.zeros_(self.out.bias)
 
-    def forward(self, z_cot: Tensor, opp_read_emb: Tensor, stance_emb: Tensor, gate_active: Tensor) -> Tensor:
+    def forward(
+        self,
+        z_cot: Tensor,
+        opp_read_emb: Tensor,
+        stance_emb: Tensor,
+        gate_active: Tensor,
+        *,
+        branch_value_scalars: Tensor | None = None,
+    ) -> Tensor:
         """在 FP32 下计算思维链公开价值残差，非门控帧严格为零
 
         Args:
@@ -1098,28 +1691,34 @@ class CoTValueAdapter(nn.Module):
             opp_read_emb: 对手读牌嵌入 `[B, D]`。
             stance_emb: 战略姿态与留费嵌入 `[B, D]`。
             gate_active: 帧门控激活掩码 `[B]`。
+            branch_value_scalars: 可选 4 维双分支价值期望特征 `[B, 4]`
+                （`v_pass_prob, v_disrupt_prob, v_expected_prob, p_resp`）。
 
         Returns:
             公开胜率 logit 残差 `[B]`。
         """
         with torch.amp.autocast(z_cot.device.type, enabled=False):
-            feat = torch.cat((z_cot.float(), opp_read_emb.float(), stance_emb.float()), dim=-1)
+            if branch_value_scalars is None:
+                bv = z_cot.new_zeros((z_cot.size(0), 4), dtype=torch.float32)
+            else:
+                bv = branch_value_scalars.float()
+            feat = torch.cat((z_cot.float(), opp_read_emb.float(), stance_emb.float(), bv), dim=-1)
             hid = F.silu(self.hid_norm(self.fc1(self.in_norm(feat))))
             delta = self.out(hid).squeeze(-1)
         return delta.masked_fill(~gate_active, 0.0)
 
 
 class BeliefPlanCoTWrapper(nn.Module):
-    """V8.5 结构化思维链无侵入封装器（零漂移热启任意现役 `V4Model`）
+    """V8.5 结构化思维链无侵入封装器（零漂移热启任意现役 `V4Model`，支持 6 臂科学消融）
 
     包裹现行 `V4Model`（支持 `transition_dim=28` 与 `value_head_residual_dim=128`），
-    不改动底座参数键名与前向行为。第 0 步无论门控开关均满足 `log_pi` 与 `v_pub_logit`
+    不改动底座参数键名与前向行为。第 0 步无论门控开关与消融模式均满足 `log_pi` 与 `v_pub_logit`
     逐位零漂移（`max_abs_diff == 0.0`），并支持训练期 Scheduled Sampling、推理期反事实
     读牌覆写（`override_opp_read`）与 AI Coach 结构化复盘导出。
 
     Args:
         base_model: 待包裹的现役 `V4Model`。
-        cot_config: V8.5 思维链超参数配置。
+        cot_config: V8.5 思维链超参数与消融模式配置。
     """
 
     def __init__(self, base_model: V4Model, cot_config: CoTConfig | None = None):
@@ -1128,23 +1727,54 @@ class BeliefPlanCoTWrapper(nn.Module):
         self.cot_config = cot_config or CoTConfig()
         cfg = base_model.config
         d = cfg.d_model
+        mode = self.cot_config.ablation_mode
 
         self.gate = CriticalFrameGate(self.cot_config.gate)
         self.window_residual = DiscreteWindowResidual(d)
         self.mode_emb = nn.Embedding(len(GateMode), d)
-        self.opp_read = OppReadHead(cfg, NUM_OPP_THREAT_DIMS)
-        self.stance_budget = StanceBudgetHead(d)
-        self.branch_plan = BranchPlanDecoder(cfg, num_layers=self.cot_config.plan_layers)
-        self.cot_summary = nn.Sequential(
-            _SafeRMSNorm(3 * d, eps=1e-6),
-            nn.Linear(3 * d, d, bias=False),
-            _SafeRMSNorm(d, eps=1e-6),
-        )
+        self.plain_residual: PlainPublicResidualBackbone | None = None
+        self.opp_read: OppReadHead | None = None
+        self.stance_budget: StanceBudgetHead | None = None
+        self.branch_plan: BranchPlanDecoder | None = None
+        self.cot_summary: nn.Sequential | None = None
+        self.branch_val_proj: nn.Linear | None = None
+        self.cand_branch_eval: CandidateBranchEvaluator | None = None
+
+        t_dim = cfg.transition_dim or 28
+        if mode == "plain_residual":
+            self.plain_residual = PlainPublicResidualBackbone(
+                cfg,
+                num_layers=self.cot_config.plan_layers,
+                rerank_hidden_dim=self.cot_config.rerank_hidden_dim,
+                transition_dim=t_dim,
+                dropout=self.cot_config.dropout,
+            )
+        else:
+            self.opp_read = OppReadHead(cfg, NUM_OPP_THREAT_DIMS, dropout=self.cot_config.dropout)
+            self.cot_summary = nn.Sequential(
+                _SafeRMSNorm(3 * d, eps=1e-6),
+                nn.Linear(3 * d, d, bias=False),
+                _SafeRMSNorm(d, eps=1e-6),
+            )
+            if mode in ("read_stance_rerank", "full_tree"):
+                self.stance_budget = StanceBudgetHead(d, dropout=self.cot_config.dropout)
+            if mode == "full_tree":
+                self.branch_plan = BranchPlanDecoder(cfg, num_layers=self.cot_config.plan_layers)
+                self.branch_val_proj = nn.Linear(4, d, bias=False)
+                nn.init.zeros_(self.branch_val_proj.weight)
+                self.cand_branch_eval = CandidateBranchEvaluator(
+                    d,
+                    transition_dim=t_dim,
+                    hidden_dim=self.cot_config.rerank_hidden_dim,
+                    dropout=self.cot_config.dropout,
+                )
+
         self.cot_rerank = CoTRerankAdapter(
             d,
-            transition_dim=cfg.transition_dim or 28,
+            transition_dim=t_dim,
             hidden_dim=self.cot_config.rerank_hidden_dim,
             cap=self.cot_config.rerank_cap,
+            dropout=self.cot_config.dropout,
         )
         self.cot_value = CoTValueAdapter(d, hidden_dim=self.cot_config.value_hidden_dim)
 
@@ -1170,6 +1800,7 @@ class BeliefPlanCoTWrapper(nn.Module):
         teacher_plan_ptrs: Tensor | None = None,
         teacher_forcing_prob: float = 0.0,
         detach_base_for_cot: bool = False,
+        extra_cand_eval_mask: Tensor | None = None,
     ) -> CoTForwardOutput:
         """执行完整 V8.5 前向：基础编码/解码 -> 门控 -> 读牌 -> 姿态留费 -> 条件浅树 -> 零初始化双路注入
 
@@ -1250,62 +1881,214 @@ class BeliefPlanCoTWrapper(nn.Module):
             )
 
         h_in = base_world.h.detach() if detach_base_for_cot else base_world.h
-        h_cot = self.window_residual(h_in, gate.global_rows)
-
-        opp_threat_logits, read_ctx = self.opp_read(h_cot, base_world.valid)
-        if override_opp_read is not None:
-            opp_probs = torch.as_tensor(override_opp_read, dtype=torch.float32, device=device)
-            if opp_probs.shape != (b, NUM_OPP_THREAT_DIMS):
-                raise ValueError(f"override_opp_read shape {tuple(opp_probs.shape)} != ({b}, {NUM_OPP_THREAT_DIMS})")
-            opp_probs = opp_probs.clamp(0.0, 1.0)
-        else:
-            opp_probs = opp_threat_logits.sigmoid()
-
-        opp_read_emb = self.opp_read.embed_probs(opp_probs)
-        mode_emb = self.mode_emb(gate.mode)
-        stance_logits, reserve_logits, stance_emb = self.stance_budget(
-            read_ctx,
-            opp_read_emb,
-            mode_emb,
-            teacher_stance=teacher_stance,
-            teacher_reserve=teacher_reserve,
-            teacher_forcing_prob=teacher_forcing_prob,
-        )
-        plan_cond = opp_read_emb + stance_emb + mode_emb
-        plan = self.branch_plan(
-            h_cot,
-            base_world.valid,
-            plan_cond,
-            teacher_verbs=teacher_plan_verbs,
-            teacher_ptrs=teacher_plan_ptrs,
-            teacher_forcing_prob=teacher_forcing_prob,
-        )
-
-        # 汇总读牌嵌入、姿态留费嵌入与条件浅树均值隐态。
-        plan_pool = plan.slot_hidden.mean(dim=1)
-        z_cot = self.cot_summary(
-            torch.cat(
-                (opp_read_emb.to(plan_pool.dtype), stance_emb.to(plan_pool.dtype), plan_pool),
-                dim=-1,
+        n_tokens = base_world.valid.size(1)
+        d = h_in.size(-1)
+        if not self.training and override_opp_read is None and not bool(gate.active.any().item()):
+            # 推理期全批门控均未激活：短路跳过全部思维链子模块，零额外开销逐位返回底座策略与公开价值。
+            zero_opp_logits = torch.zeros((b, NUM_OPP_THREAT_DIMS), dtype=torch.float32, device=device)
+            neutral_opp_probs = torch.full((b, NUM_OPP_THREAT_DIMS), 0.5, dtype=torch.float32, device=device)
+            zero_stance = torch.zeros((b, len(StanceKind)), dtype=torch.float32, device=device)
+            zero_reserve = torch.zeros((b, NUM_RESERVE_BUCKETS), dtype=torch.float32, device=device)
+            zero_b = torch.zeros((b,), dtype=torch.float32, device=device)
+            plan = BranchPlanOutput(
+                verb_logits=torch.zeros((b, PLAN_SLOTS, len(PlanVerb)), dtype=torch.float32, device=device),
+                ptr_logits=torch.zeros((b, PLAN_SLOTS, n_tokens + 1), dtype=torch.float32, device=device),
+                pred_verbs=torch.zeros((b, PLAN_SLOTS), dtype=torch.long, device=device),
+                pred_ptrs=torch.full((b, PLAN_SLOTS), n_tokens, dtype=torch.long, device=device),
+                slot_hidden=torch.zeros((b, PLAN_SLOTS, d), dtype=h_in.dtype, device=device),
+                branch_divergence=zero_b,
+                v_pass_logit=zero_b,
+                v_disrupt_logit=zero_b,
             )
-        )
+            v_cot_delta = torch.zeros((b,), dtype=torch.float32, device=device)
+            v_pub_logit_final = base_world.v_pub_logit + v_cot_delta
+            log_pi_final_fast: Tensor | None = None
+            delta_cot_fast: Tensor | None = None
+            if base_scores is not None:
+                delta_cot_fast = torch.zeros_like(base_scores.log_pi, dtype=torch.float32)
+                log_pi_final_fast = base_scores.log_pi + delta_cot_fast
+            return CoTForwardOutput(
+                gate=gate,
+                base_world=base_world,
+                base_scores=base_scores,
+                log_pi_final=log_pi_final_fast,
+                delta_cot=delta_cot_fast,
+                v_pub_logit_final=v_pub_logit_final,
+                v_cot_delta=v_cot_delta,
+                opp_threat_logits=zero_opp_logits,
+                opp_threat_probs=neutral_opp_probs,
+                stance_logits=zero_stance,
+                reserve_logits=zero_reserve,
+                plan=plan,
+                cand_branch=None,
+            )
 
-        v_cot_delta = self.cot_value(z_cot, opp_read_emb, stance_emb, gate.active)
+        h_cot = self.window_residual(h_in, gate.global_rows)
+        mode_emb = self.mode_emb(gate.mode)
+        ablation = self.cot_config.ablation_mode
+
+        if ablation == "plain_residual":
+            assert self.plain_residual is not None
+            z_cot = self.plain_residual(h_cot, base_world.valid, mode_emb)
+            opp_threat_logits = h_cot.new_zeros((b, NUM_OPP_THREAT_DIMS), dtype=torch.float32)
+            opp_probs = torch.full((b, NUM_OPP_THREAT_DIMS), 0.5, dtype=torch.float32, device=device)
+            opp_read_emb = h_cot.new_zeros((b, d))
+            stance_logits = h_cot.new_zeros((b, len(StanceKind)), dtype=torch.float32)
+            reserve_logits = h_cot.new_zeros((b, NUM_RESERVE_BUCKETS), dtype=torch.float32)
+            stance_emb = h_cot.new_zeros((b, d))
+            zero_plan_v = h_cot.new_zeros((b, PLAN_SLOTS, len(PlanVerb)), dtype=torch.float32)
+            zero_plan_p = h_cot.new_zeros((b, PLAN_SLOTS, n_tokens + 1), dtype=torch.float32)
+            zero_hid = h_cot.new_zeros((b, PLAN_SLOTS, d))
+            zero_b = h_cot.new_zeros((b,), dtype=torch.float32)
+            plan = BranchPlanOutput(
+                verb_logits=zero_plan_v,
+                ptr_logits=zero_plan_p,
+                pred_verbs=torch.zeros((b, PLAN_SLOTS), dtype=torch.long, device=device),
+                pred_ptrs=torch.full((b, PLAN_SLOTS), n_tokens, dtype=torch.long, device=device),
+                slot_hidden=zero_hid,
+                branch_divergence=zero_b,
+                v_pass_logit=zero_b,
+                v_disrupt_logit=zero_b,
+            )
+            branch_val_scalars = h_cot.new_zeros((b, 4), dtype=torch.float32)
+            root_hidden_for_rerank = h_cot.new_zeros((b, d))
+            root_ptr_probs = h_cot.new_zeros((b, n_tokens + 1), dtype=torch.float32)
+        else:
+            assert self.opp_read is not None and self.cot_summary is not None
+            opp_threat_logits, read_ctx = self.opp_read(h_cot, base_world.valid)
+            if override_opp_read is not None:
+                opp_probs = torch.as_tensor(override_opp_read, dtype=torch.float32, device=device)
+                if opp_probs.shape != (b, NUM_OPP_THREAT_DIMS):
+                    raise ValueError(
+                        f"override_opp_read shape {tuple(opp_probs.shape)} != ({b}, {NUM_OPP_THREAT_DIMS})"
+                    )
+                opp_probs = opp_probs.clamp(0.0, 1.0)
+            else:
+                opp_probs = opp_threat_logits.sigmoid()
+
+            opp_read_emb = self.opp_read.embed_probs(opp_probs)
+            if self.stance_budget is not None:
+                stance_logits, reserve_logits, stance_emb = self.stance_budget(
+                    read_ctx,
+                    opp_read_emb,
+                    mode_emb,
+                    teacher_stance=teacher_stance,
+                    teacher_reserve=teacher_reserve,
+                    teacher_forcing_prob=teacher_forcing_prob,
+                )
+                summary_slot2 = stance_emb
+            else:
+                stance_logits = h_cot.new_zeros((b, len(StanceKind)), dtype=torch.float32)
+                reserve_logits = h_cot.new_zeros((b, NUM_RESERVE_BUCKETS), dtype=torch.float32)
+                stance_emb = h_cot.new_zeros((b, d))
+                # Arm C (`read_rerank`) 无姿态头时将门控模式向量并入摘要槽，确保 Mode A/B 信息进入重排器。
+                summary_slot2 = mode_emb
+
+            if self.branch_plan is not None and self.branch_val_proj is not None:
+                plan_cond = opp_read_emb + stance_emb + mode_emb
+                plan = self.branch_plan(
+                    h_cot,
+                    base_world.valid,
+                    plan_cond,
+                    teacher_verbs=teacher_plan_verbs,
+                    teacher_ptrs=teacher_plan_ptrs,
+                    teacher_forcing_prob=teacher_forcing_prob,
+                )
+                plan_pool = plan.slot_hidden.mean(dim=1)
+                # 按 p_resp = OPP_WILL_RESPOND_WINDOW(6) 加权双分支价值期望，零初始化投影汇入 z_cot 与价值适配层。
+                p_resp = opp_probs[:, 6].float().clamp(0.0, 1.0)
+                v_pass_p = plan.v_pass_logit.float().sigmoid()
+                v_disr_p = plan.v_disrupt_logit.float().sigmoid()
+                v_exp_p = (1.0 - p_resp) * v_pass_p + p_resp * v_disr_p
+                branch_val_scalars = torch.stack((v_pass_p, v_disr_p, v_exp_p, p_resp), dim=-1)
+                root_hidden_for_rerank = plan.slot_hidden[:, int(PlanBranchSlot.ROOT_STEP)]
+                root_ptr_probs = F.softmax(plan.ptr_logits[:, int(PlanBranchSlot.ROOT_STEP)], dim=-1)
+                z_cot = self.cot_summary(
+                    torch.cat(
+                        (opp_read_emb.to(plan_pool.dtype), summary_slot2.to(plan_pool.dtype), plan_pool),
+                        dim=-1,
+                    )
+                ) + self.branch_val_proj(branch_val_scalars.to(self.branch_val_proj.weight.dtype)).to(plan_pool.dtype)
+            else:
+                zero_plan_v = h_cot.new_zeros((b, PLAN_SLOTS, len(PlanVerb)), dtype=torch.float32)
+                zero_plan_p = h_cot.new_zeros((b, PLAN_SLOTS, n_tokens + 1), dtype=torch.float32)
+                zero_hid = h_cot.new_zeros((b, PLAN_SLOTS, d))
+                zero_b = h_cot.new_zeros((b,), dtype=torch.float32)
+                plan = BranchPlanOutput(
+                    verb_logits=zero_plan_v,
+                    ptr_logits=zero_plan_p,
+                    pred_verbs=torch.zeros((b, PLAN_SLOTS), dtype=torch.long, device=device),
+                    pred_ptrs=torch.full((b, PLAN_SLOTS), n_tokens, dtype=torch.long, device=device),
+                    slot_hidden=zero_hid,
+                    branch_divergence=zero_b,
+                    v_pass_logit=zero_b,
+                    v_disrupt_logit=zero_b,
+                )
+                plan_pool = h_cot.new_zeros((b, d))
+                branch_val_scalars = h_cot.new_zeros((b, 4), dtype=torch.float32)
+                root_hidden_for_rerank = h_cot.new_zeros((b, d))
+                root_ptr_probs = h_cot.new_zeros((b, n_tokens + 1), dtype=torch.float32)
+                z_cot = self.cot_summary(
+                    torch.cat(
+                        (opp_read_emb.to(plan_pool.dtype), summary_slot2.to(plan_pool.dtype), plan_pool),
+                        dim=-1,
+                    )
+                )
+
+        v_cot_delta = self.cot_value(
+            z_cot,
+            opp_read_emb,
+            stance_emb,
+            gate.active,
+            branch_value_scalars=branch_val_scalars,
+        )
         v_pub_logit_final = base_world.v_pub_logit + v_cot_delta
 
         log_pi_final: Tensor | None = None
         delta_cot: Tensor | None = None
+        cand_branch: CandidateBranchOutput | None = None
         if base_scores is not None and action_batch is not None and frame_offsets is not None:
             assert base_scores.z_a is not None
-            root_ptr_probs = F.softmax(plan.ptr_logits[:, int(PlanBranchSlot.ROOT_STEP)], dim=-1)
+            if self.cand_branch_eval is not None and sequences is not None:
+                is_sd = gate.mode == int(GateMode.MODE_A_SHOWDOWN_CHAIN)
+                key_mask = select_key_candidates(
+                    base_scores.log_pi.detach(),
+                    sequences,
+                    frame_offsets,
+                    b,
+                    is_showdown_or_chain=is_sd,
+                    top_k=self.cot_config.cand_branch_top_k,
+                )
+                if extra_cand_eval_mask is not None:
+                    eval_mask = key_mask | torch.as_tensor(extra_cand_eval_mask, dtype=torch.bool, device=device)
+                else:
+                    eval_mask = key_mask
+                plan_pass_h = 0.5 * (
+                    plan.slot_hidden[:, int(PlanBranchSlot.IF_OPP_PASS_1)]
+                    + plan.slot_hidden[:, int(PlanBranchSlot.IF_OPP_PASS_2)]
+                )
+                plan_disrupt_h = plan.slot_hidden[:, int(PlanBranchSlot.IF_OPP_DISRUPTS)]
+                cand_branch = self.cand_branch_eval(
+                    base_scores.z_a,
+                    opp_read_emb,
+                    stance_emb,
+                    plan_pass_h,
+                    plan_disrupt_h,
+                    base_scores.frames,
+                    eval_mask,
+                    transition_feat=transition_feat,
+                    detach_base_z=detach_base_for_cot,
+                )
             delta_cot = self.cot_rerank(
                 base_scores.z_a,
                 z_cot,
-                plan.slot_hidden[:, int(PlanBranchSlot.ROOT_STEP)],
+                root_hidden_for_rerank,
                 root_ptr_probs,
                 action_batch,
                 gate.active,
                 transition_feat=transition_feat,
+                cand_branch=cand_branch,
+                use_branch_q=self.cot_config.use_branch_q_in_rerank,
                 detach_base_z=detach_base_for_cot,
             )
             log_pi_final = segment_log_softmax(
@@ -1329,6 +2112,7 @@ class BeliefPlanCoTWrapper(nn.Module):
             stance_logits=stance_logits,
             reserve_logits=reserve_logits,
             plan=plan,
+            cand_branch=cand_branch,
         )
 
     @torch.no_grad()
@@ -1356,6 +2140,8 @@ class BeliefPlanCoTWrapper(nn.Module):
         divs = output.plan.branch_divergence.float().cpu().tolist()
         v_base = output.base_world.v_pub_logit.float().sigmoid().cpu().tolist()
         v_cot = output.v_pub_logit_final.float().sigmoid().cpu().tolist()
+        v_pass = output.plan.v_pass_logit.float().sigmoid().cpu().tolist()
+        v_disrupt = output.plan.v_disrupt_logit.float().sigmoid().cpu().tolist()
 
         mode_names = {
             int(GateMode.SKIP): "skip",
@@ -1392,6 +2178,8 @@ class BeliefPlanCoTWrapper(nn.Module):
                     "cot_branch_divergence": float(divs[i]),
                     "v_pub_base_prob": float(v_base[i]),
                     "v_pub_cot_prob": float(v_cot[i]),
+                    "v_pass_prob": float(v_pass[i]),
+                    "v_disrupt_prob": float(v_disrupt[i]),
                 }
             )
         return traces
@@ -1401,27 +2189,50 @@ def compute_cot_losses(
     output: CoTForwardOutput,
     *,
     opp_threat_targets: Tensor | None = None,
+    opp_read_mask: Tensor | None = None,
     stance_targets: Tensor | None = None,
     reserve_targets: Tensor | None = None,
     plan_verb_targets: Tensor | None = None,
     plan_ptr_targets: Tensor | None = None,
     plan_step_mask: Tensor | None = None,
+    plan_ptr_mask: Tensor | None = None,
+    v_pass_targets: Tensor | None = None,
+    v_disrupt_targets: Tensor | None = None,
+    v_branch_mask: Tensor | None = None,
+    cand_p_disrupt_targets: Tensor | None = None,
+    cand_v_pass_targets: Tensor | None = None,
+    cand_v_disrupt_targets: Tensor | None = None,
+    cand_branch_masks: Tensor | None = None,
     act_teacher_probs: Tensor | None = None,
     value_targets: Tensor | None = None,
+    value_mask: Tensor | None = None,
     weights: Mapping[str, float] | None = None,
 ) -> tuple[Tensor, dict[str, float]]:
-    """计算 V8.5 四段式思维链多任务监督损失
+    """计算 V8.5 四段式思维链多任务监督损失（支持读牌逐维掩码、分离动词/指针掩码与双分支价值监督）
 
     Args:
         output: `BeliefPlanCoTWrapper.forward` 输出。
         opp_threat_targets: 10 维对手威胁二值真值 `[B, 10]`。
+        opp_read_mask: 可选 10 维读牌有效监督掩码 `[B, 10]`（缺失特权观测维度置 `0.0` 防假负例，
+            全 `0` 返回 `0.0` 无 NaN）。
         stance_targets: 6 类姿态真值 `[B]`。
         reserve_targets: 4 档留费桶真值 `[B]`。
         plan_verb_targets: 4 槽位动词真值 `[B, 4]`。
         plan_ptr_targets: 4 槽位实体指针真值 `[B, 4]`（`-1` 或 `N` 表示无指针）。
-        plan_step_mask: 4 槽位有效监督掩码 `[B, 4]`。
+        plan_step_mask: 4 槽位动词有效监督掩码 `[B, 4]`。
+        plan_ptr_mask: 可选 4 槽位指针独立监督掩码 `[B, 4]`；为 `0` 时完全屏蔽指针 CE 而不强推 `NONE_PTR`，
+            缺省回退至 `plan_step_mask`。
+        v_pass_targets: 可选对手不响应主线期望胜率目标 `[B]`（范围 `[0, 1]`）。
+        v_disrupt_targets: 可选对手反制应对线期望胜率目标 `[B]`（范围 `[0, 1]`）。
+        v_branch_mask: 可选双分支价值有效监督掩码 `[B, 2]`（列 0 对应 `v_pass`，列 1 对应 `v_disrupt`）。
+        cand_p_disrupt_targets: 可选候选条件化反制概率真值 `[K]`（范围 `[0, 1]`）。
+        cand_v_pass_targets: 可选候选不被反制时的期望胜率真值 `[K]`（范围 `[0, 1]`）。
+        cand_v_disrupt_targets: 可选候选被反制时的期望胜率真值 `[K]`（范围 `[0, 1]`）。
+        cand_branch_masks: 可选候选级分支掩码 `[K, 3]`（列 0/1/2 对应 `p_disrupt`/`v_pass`/`v_disrupt`）
+            或 `[K, 2]`（列 0/1 对应 `v_pass`/`v_disrupt`），对无合法反制世界的分支严格屏蔽损失。
         act_teacher_probs: 与候选路径对齐的归一教师概率 `[K]`。
         value_targets: 公开胜率监督目标 `[B]`，范围 `[0, 1]`。
+        value_mask: 可选公开胜率有效帧掩码 `[B]`（为 `0` 时跳过该帧价值损失，全 `0` 返回 `0.0` 无 NaN）。
         weights: 各项损失权重覆写字典。
 
     Returns:
@@ -1431,6 +2242,8 @@ def compute_cot_losses(
         "opp_read": 1.0,
         "stance": 0.5,
         "plan": 1.0,
+        "branch_value": 0.4,
+        "cand_branch": 0.5,
         "act": 1.0,
         "value": 0.5,
         "delta_l2": 1e-4,
@@ -1443,49 +2256,188 @@ def compute_cot_losses(
     loss_read = zero
     loss_stance = zero
     loss_plan = zero
+    loss_plan_verb = zero
+    loss_plan_ptr = zero
+    loss_branch_val = zero
+    loss_cand_branch = zero
+    loss_cand_p = zero
+    loss_cand_vp = zero
+    loss_cand_vd = zero
     loss_act = zero
     loss_val = zero
     loss_l2 = zero
 
-    if opp_threat_targets is not None:
+    if opp_threat_targets is not None and w["opp_read"] > 0.0:
         tgt = torch.as_tensor(opp_threat_targets, dtype=torch.float32, device=device)
-        loss_read = F.binary_cross_entropy_with_logits(output.opp_threat_logits.float(), tgt)
+        if opp_read_mask is not None:
+            rm = torch.as_tensor(opp_read_mask, dtype=torch.float32, device=device)
+            if rm.ndim == 1:
+                if rm.shape[0] == tgt.shape[0]:
+                    rm = rm.unsqueeze(-1).expand_as(tgt)
+                elif rm.shape[0] == tgt.shape[-1]:
+                    rm = rm.unsqueeze(0).expand_as(tgt)
+                else:
+                    raise ValueError(f"opp_read_mask shape {tuple(rm.shape)} incompatible with {tuple(tgt.shape)}")
+            elif rm.shape != tgt.shape:
+                raise ValueError(f"opp_read_mask shape {tuple(rm.shape)} != {tuple(tgt.shape)}")
+            if float(rm.sum().item()) > 0.0:
+                safe_t = torch.where(rm > 0.5, tgt.nan_to_num(0.0).clamp(0.0, 1.0), 0.0)
+                bce = F.binary_cross_entropy_with_logits(output.opp_threat_logits.float(), safe_t, reduction="none")
+                loss_read = (bce * rm).sum() / rm.sum().clamp_min(1.0)
+        else:
+            loss_read = F.binary_cross_entropy_with_logits(output.opp_threat_logits.float(), tgt)
 
-    if stance_targets is not None:
-        s_tgt = torch.as_tensor(stance_targets, dtype=torch.long, device=device)
-        loss_stance = loss_stance + F.cross_entropy(output.stance_logits.float(), s_tgt)
-    if reserve_targets is not None:
-        r_tgt = torch.as_tensor(reserve_targets, dtype=torch.long, device=device)
-        loss_stance = loss_stance + F.cross_entropy(output.reserve_logits.float(), r_tgt)
+    if w["stance"] > 0.0:
+        if stance_targets is not None:
+            s_tgt = torch.as_tensor(stance_targets, dtype=torch.long, device=device)
+            if bool((s_tgt != -100).any().item()):
+                loss_stance = loss_stance + F.cross_entropy(
+                    output.stance_logits.float(),
+                    s_tgt,
+                    ignore_index=-100,
+                )
+        if reserve_targets is not None:
+            r_tgt = torch.as_tensor(reserve_targets, dtype=torch.long, device=device)
+            if bool((r_tgt != -100).any().item()):
+                loss_stance = loss_stance + F.cross_entropy(
+                    output.reserve_logits.float(),
+                    r_tgt,
+                    ignore_index=-100,
+                )
 
-    if plan_verb_targets is not None and plan_ptr_targets is not None:
+    if plan_verb_targets is not None and plan_ptr_targets is not None and w["plan"] > 0.0:
         v_tgt = torch.as_tensor(plan_verb_targets, dtype=torch.long, device=device)
         p_raw = torch.as_tensor(plan_ptr_targets, dtype=torch.long, device=device)
         n_tokens = output.plan.ptr_logits.size(-1) - 1
         p_tgt = torch.where(p_raw < 0, n_tokens, p_raw.clamp(0, n_tokens))
         v_ce = F.cross_entropy(output.plan.verb_logits.float().transpose(1, 2), v_tgt, reduction="none")
         p_ce = F.cross_entropy(output.plan.ptr_logits.float().transpose(1, 2), p_tgt, reduction="none")
-        step_ce = v_ce + p_ce
         if plan_step_mask is not None:
-            mask = torch.as_tensor(plan_step_mask, dtype=torch.float32, device=device)
-            loss_plan = (step_ce * mask).sum() / mask.sum().clamp_min(1.0)
+            v_mask = torch.as_tensor(plan_step_mask, dtype=torch.float32, device=device)
+            v_denom = v_mask.sum()
+            loss_plan_verb = (v_ce * v_mask).sum() / v_denom.clamp_min(1.0) if float(v_denom.item()) > 0.0 else zero
         else:
-            loss_plan = step_ce.mean()
+            v_mask = None
+            loss_plan_verb = v_ce.mean()
+
+        if plan_ptr_mask is not None:
+            p_mask = torch.as_tensor(plan_ptr_mask, dtype=torch.float32, device=device)
+            if v_mask is not None:
+                p_mask = p_mask * v_mask
+            p_denom = p_mask.sum()
+            loss_plan_ptr = (p_ce * p_mask).sum() / p_denom.clamp_min(1.0) if float(p_denom.item()) > 0.0 else zero
+        elif v_mask is not None:
+            v_denom = v_mask.sum()
+            loss_plan_ptr = (p_ce * v_mask).sum() / v_denom.clamp_min(1.0) if float(v_denom.item()) > 0.0 else zero
+        else:
+            loss_plan_ptr = p_ce.mean()
+        loss_plan = loss_plan_verb + loss_plan_ptr
+
+    if (v_pass_targets is not None or v_disrupt_targets is not None) and w["branch_value"] > 0.0:
+        bm = torch.as_tensor(v_branch_mask, dtype=torch.float32, device=device) if v_branch_mask is not None else None
+        bv_terms: list[Tensor] = []
+        if v_pass_targets is not None:
+            vp_t = torch.as_tensor(v_pass_targets, dtype=torch.float32, device=device).clamp(0.0, 1.0)
+            vp_bce = F.binary_cross_entropy_with_logits(output.plan.v_pass_logit.float(), vp_t, reduction="none")
+            if bm is not None:
+                m0 = bm[:, 0]
+                if float(m0.sum().item()) > 0.0:
+                    bv_terms.append((vp_bce * m0).sum() / m0.sum().clamp_min(1.0))
+            else:
+                bv_terms.append(vp_bce.mean())
+        if v_disrupt_targets is not None:
+            vd_t = torch.as_tensor(v_disrupt_targets, dtype=torch.float32, device=device).clamp(0.0, 1.0)
+            vd_bce = F.binary_cross_entropy_with_logits(output.plan.v_disrupt_logit.float(), vd_t, reduction="none")
+            if bm is not None:
+                m1 = bm[:, 1]
+                if float(m1.sum().item()) > 0.0:
+                    bv_terms.append((vd_bce * m1).sum() / m1.sum().clamp_min(1.0))
+            else:
+                bv_terms.append(vd_bce.mean())
+        if bv_terms:
+            loss_branch_val = sum(bv_terms[1:], bv_terms[0]) / float(len(bv_terms))
+
+    if (
+        output.cand_branch is not None
+        and w["cand_branch"] > 0.0
+        and any(x is not None for x in (cand_p_disrupt_targets, cand_v_pass_targets, cand_v_disrupt_targets))
+    ):
+        cb = output.cand_branch
+        ev_f = cb.eval_mask.float()
+        if cand_branch_masks is not None:
+            cm = torch.as_tensor(cand_branch_masks, dtype=torch.float32, device=device)
+            if cm.ndim == 2 and cm.shape[1] == 3:
+                m_p, m_vp, m_vd = cm[:, 0] * ev_f, cm[:, 1] * ev_f, cm[:, 2] * ev_f
+            elif cm.ndim == 2 and cm.shape[1] == 2:
+                m_vp, m_vd = cm[:, 0] * ev_f, cm[:, 1] * ev_f
+                m_p = (m_vp + m_vd).clamp(0.0, 1.0)
+            else:
+                m_flat = cm.reshape(-1) * ev_f
+                m_p, m_vp, m_vd = m_flat, m_flat, m_flat
+        else:
+            m_p, m_vp, m_vd = ev_f, ev_f, ev_f
+
+        def _masked_bce(logits: Tensor, targets: Tensor, mask: Tensor) -> Tensor | None:
+            if float(mask.sum().item()) <= 0.0:
+                return None
+            # 对掩码屏蔽项做 NaN 防护，绝不让无合法反制世界的占位值污染梯度。
+            safe_t = torch.where(
+                mask > 0.5,
+                torch.as_tensor(targets, dtype=torch.float32, device=device).nan_to_num(0.0).clamp(0.0, 1.0),
+                0.0,
+            )
+            bce = F.binary_cross_entropy_with_logits(logits.float(), safe_t, reduction="none")
+            return (bce * mask).sum() / mask.sum().clamp_min(1.0)
+
+        cb_terms: list[Tensor] = []
+        if cand_p_disrupt_targets is not None:
+            term = _masked_bce(cb.p_disrupt_logit, cand_p_disrupt_targets, m_p)
+            if term is not None:
+                loss_cand_p = term
+                cb_terms.append(term)
+        if cand_v_pass_targets is not None:
+            term = _masked_bce(cb.v_pass_logit, cand_v_pass_targets, m_vp)
+            if term is not None:
+                loss_cand_vp = term
+                cb_terms.append(term)
+        if cand_v_disrupt_targets is not None:
+            term = _masked_bce(cb.v_disrupt_logit, cand_v_disrupt_targets, m_vd)
+            if term is not None:
+                loss_cand_vd = term
+                cb_terms.append(term)
+        if cb_terms:
+            loss_cand_branch = sum(cb_terms[1:], cb_terms[0]) / float(len(cb_terms))
 
     if act_teacher_probs is not None and output.log_pi_final is not None and output.base_scores is not None:
         probs = torch.as_tensor(act_teacher_probs, dtype=torch.float32, device=device)
-        loss_act = -(probs * output.log_pi_final.float()).sum() / max(1, output.base_scores.num_frames)
+        frame_prob_sum = probs.new_zeros(output.base_scores.num_frames).index_add(0, output.base_scores.frames, probs)
+        valid_act_frames = (frame_prob_sum > 1e-6).sum()
+        if int(valid_act_frames.item()) > 0:
+            loss_act = -(probs * output.log_pi_final.float()).sum() / valid_act_frames.float()
     if output.delta_cot is not None:
         loss_l2 = output.delta_cot.float().square().mean()
 
-    if value_targets is not None:
-        v_tgt = torch.as_tensor(value_targets, dtype=torch.float32, device=device)
-        loss_val = F.binary_cross_entropy_with_logits(output.v_pub_logit_final.float(), v_tgt)
+    if value_targets is not None and w["value"] > 0.0:
+        if value_mask is not None:
+            vm = torch.as_tensor(value_mask, dtype=torch.float32, device=device).reshape(-1)
+            if float(vm.sum().item()) > 0.0:
+                safe_v = torch.where(
+                    vm > 0.5,
+                    torch.as_tensor(value_targets, dtype=torch.float32, device=device).nan_to_num(0.0).clamp(0.0, 1.0),
+                    0.0,
+                )
+                v_bce = F.binary_cross_entropy_with_logits(output.v_pub_logit_final.float(), safe_v, reduction="none")
+                loss_val = (v_bce * vm).sum() / vm.sum().clamp_min(1.0)
+        else:
+            v_tgt = torch.as_tensor(value_targets, dtype=torch.float32, device=device)
+            loss_val = F.binary_cross_entropy_with_logits(output.v_pub_logit_final.float(), v_tgt)
 
     total = (
         w["opp_read"] * loss_read
         + w["stance"] * loss_stance
         + w["plan"] * loss_plan
+        + w["branch_value"] * loss_branch_val
+        + w["cand_branch"] * loss_cand_branch
         + w["act"] * loss_act
         + w["value"] * loss_val
         + w["delta_l2"] * loss_l2
@@ -1495,6 +2447,13 @@ def compute_cot_losses(
         "loss_opp_read": float(loss_read.detach().item()),
         "loss_stance": float(loss_stance.detach().item()),
         "loss_plan": float(loss_plan.detach().item()),
+        "loss_plan_verb": float(loss_plan_verb.detach().item()),
+        "loss_plan_ptr": float(loss_plan_ptr.detach().item()),
+        "loss_branch_value": float(loss_branch_val.detach().item()),
+        "loss_cand_branch": float(loss_cand_branch.detach().item()),
+        "loss_cand_p_disrupt": float(loss_cand_p.detach().item()),
+        "loss_cand_v_pass": float(loss_cand_vp.detach().item()),
+        "loss_cand_v_disrupt": float(loss_cand_vd.detach().item()),
         "loss_act": float(loss_act.detach().item()),
         "loss_value": float(loss_val.detach().item()),
         "cot_delta_l2": float(loss_l2.detach().item()),

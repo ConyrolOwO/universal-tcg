@@ -15,13 +15,15 @@
 from __future__ import annotations
 
 import argparse
+import gc
+import glob
 import hashlib
 import json
 import math
 import sys
 import time
 from collections.abc import Mapping, Sequence
-from dataclasses import asdict, replace
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import Any
 
@@ -29,14 +31,18 @@ import numpy as np
 import torch
 from torch import Tensor
 
+from tcg_ai.common.checkpoint.weights import (
+    build_v4_model_from_safetensors,
+    load_v4_inference_safetensors_compat,
+    read_v4_config_from_safetensors,
+)
 from tcg_ai.common.features.actions import PackedPaths
 from tcg_ai.common.features.batch import FEAT4_COLUMNS, adapt_batch
-from tcg_ai.common.features.card_table import load_aligned_card_features
+from tcg_ai.common.features.card_table import CardFeatureTable, load_aligned_card_features
 from tcg_ai.common.models.config import FEAT4_ABI_VERSION, V4ModelConfig
 from tcg_ai.common.models.cot_v8 import (
-    CORE_OPP_THREAT_INDICES,
+    ABLATION_MODES,
     NUM_OPP_THREAT_DIMS,
-    OPP_THREAT_NAMES,
     BeliefPlanCoTWrapper,
     CoTConfig,
     PlanVerb,
@@ -48,6 +54,8 @@ from tcg_ai.common.training.cot_trainer import (
     CoTBatch,
     CoTTrainConfig,
     CoTTrainer,
+    compute_honest_opp_read_auc,
+    evaluate_branch_value_diagnostics,
     save_cot_adapter,
 )
 from tcg_ai.games.riftbound.adapters.cot_coach import format_cot_coach_cards_from_output
@@ -55,11 +63,12 @@ from tcg_ai.games.riftbound.evaluation.cot_dataset import (
     CoTDatasetConfig,
     CoTEpisode,
     CoTEpisodeFrame,
+    build_cot_batches_from_episodes,
     build_train_val_cot_batches,
+    collate_feat4_observations,
     load_cot_dataset_snapshot,
     save_cot_dataset_snapshot,
 )
-from tcg_ai.games.riftbound.evaluation.v8_probe import compute_binary_auc
 
 _P_AVAIL_RES = FEAT4_COLUMNS["global_player"].index("available_resources")
 _P_HIDDEN_HAND = FEAT4_COLUMNS["global_player"].index("hidden_hand_count")
@@ -290,28 +299,36 @@ def _priv_cards_to_dicts(
     return hand_cards, concealed_cards
 
 
-def _compute_auc_slice(probs: np.ndarray, labels: np.ndarray, mask: np.ndarray) -> dict[str, Any]:
-    """在布尔子集掩码上核算 10 维与 4 维核心 ROC-AUC"""
+def _compute_auc_slice(
+    probs: np.ndarray,
+    labels: np.ndarray,
+    mask: np.ndarray,
+    opp_read_mask: np.ndarray | None = None,
+) -> dict[str, Any]:
+    """在布尔子集掩码与 `opp_read_mask` 有效监督掩码上核算诚实 10 维与 4 维核心 ROC-AUC"""
     n_sel = int(np.count_nonzero(mask))
     if n_sel == 0:
-        return {
-            "num_frames": 0,
-            "core_auc_mean": None,
-            "per_dim_auc": {name: None for name in OPP_THREAT_NAMES},
-        }
+        return compute_honest_opp_read_auc(
+            np.zeros((0, NUM_OPP_THREAT_DIMS), dtype=np.float64),
+            np.zeros((0, NUM_OPP_THREAT_DIMS), dtype=np.float64),
+        )
     p_sub = probs[mask]
     y_sub = labels[mask]
-    per_dim: dict[str, float | None] = {}
-    for col, name in enumerate(OPP_THREAT_NAMES):
-        per_dim[name] = compute_binary_auc(y_sub[:, col], p_sub[:, col])
-    core_vals = [
-        per_dim[OPP_THREAT_NAMES[i]] for i in CORE_OPP_THREAT_INDICES if per_dim[OPP_THREAT_NAMES[i]] is not None
-    ]
-    core_mean = float(np.mean(core_vals)) if core_vals else None
+    rm_sub = opp_read_mask[mask] if opp_read_mask is not None else None
+    raw = compute_honest_opp_read_auc(p_sub, y_sub, rm_sub)
     return {
-        "num_frames": n_sel,
-        "core_auc_mean": round(core_mean, 6) if core_mean is not None else None,
-        "per_dim_auc": {k: (round(v, 6) if v is not None else None) for k, v in per_dim.items()},
+        "num_frames": int(raw["num_frames"]),
+        "core_auc_mean": round(raw["core_auc_mean"], 6) if raw["core_auc_mean"] is not None else None,
+        "core_auc_complete_mean": (
+            round(raw["core_auc_complete_mean"], 6) if raw["core_auc_complete_mean"] is not None else None
+        ),
+        "core_auc_complete": bool(raw["core_auc_complete"]),
+        "core_defined_dims": int(raw["core_defined_dims"]),
+        "core_total_dims": int(raw["core_total_dims"]),
+        "missing_or_zero_pos_core_dims": list(raw["missing_or_zero_pos_core_dims"]),
+        "per_dim_auc": {k: (round(v, 6) if v is not None else None) for k, v in raw["per_dim_auc"].items()},
+        "per_dim_pos_counts": dict(raw["per_dim_pos_counts"]),
+        "per_dim_valid_frames": dict(raw["per_dim_valid_frames"]),
     }
 
 
@@ -327,7 +344,8 @@ def evaluate_holdout_read_metrics(
     """在留出验证批上评估全量及非平凡留费帧（`opp_avail_res >= 2 & opp_hidden_hand >= 1`）读牌 AUC
 
     同时按公开帧头 `frames[:, 2]`（`opp_decklist_visibility`: `0=开表, 1=闭表`）分拆
-    合并 / 纯闭表 / 纯开表三组指标，完整对齐 `#84` V8.0b 评测口径。
+    合并 / 纯闭表 / 纯开表三组指标，并严格按 `opp_read_mask` 过滤无效维度、显式报告
+    `per_dim_pos_counts`、`per_dim_valid_frames` 与 `missing_or_zero_pos_core_dims`。
 
     Args:
         wrapper: 待评测的 `BeliefPlanCoTWrapper`。
@@ -342,6 +360,7 @@ def evaluate_holdout_read_metrics(
     wrapper.eval()
     probs_parts: list[np.ndarray] = []
     labels_parts: list[np.ndarray] = []
+    read_mask_parts: list[np.ndarray] = []
     nontrivial_parts: list[np.ndarray] = []
     closed_parts: list[np.ndarray] = []
 
@@ -351,6 +370,10 @@ def evaluate_holdout_read_metrics(
         out = wrapper(batch.world_batch, force_gate=True)
         probs = out.opp_threat_logits.float().sigmoid().cpu().numpy()
         labels = torch.as_tensor(batch.opp_threat_targets, dtype=torch.float32).cpu().numpy()
+        if batch.opp_read_mask is not None:
+            rmask = torch.as_tensor(batch.opp_read_mask, dtype=torch.float32).cpu().numpy()
+        else:
+            rmask = np.ones_like(labels, dtype=np.float32)
         _, player_rows = extract_frame_headers(batch.world_batch)
         opp_res = player_rows[:, 1, _P_AVAIL_RES].detach().cpu().numpy()
         opp_hand = player_rows[:, 1, _P_HIDDEN_HAND].detach().cpu().numpy()
@@ -360,6 +383,7 @@ def evaluate_holdout_read_metrics(
 
         probs_parts.append(probs)
         labels_parts.append(labels)
+        read_mask_parts.append(rmask)
         nontrivial_parts.append(is_nontrivial)
         closed_parts.append(is_closed)
 
@@ -371,6 +395,7 @@ def evaluate_holdout_read_metrics(
 
     probs_all = np.concatenate(probs_parts, axis=0)
     labels_all = np.concatenate(labels_parts, axis=0)
+    read_mask_all = np.concatenate(read_mask_parts, axis=0)
     nt_mask = np.concatenate(nontrivial_parts, axis=0)
     closed_mask = np.concatenate(closed_parts, axis=0)
     open_mask = ~closed_mask
@@ -378,9 +403,9 @@ def evaluate_holdout_read_metrics(
 
     report: dict[str, Any] = {
         "all_frames": {
-            "merged": _compute_auc_slice(probs_all, labels_all, all_mask),
-            "closed_only": _compute_auc_slice(probs_all, labels_all, closed_mask),
-            "open_only": _compute_auc_slice(probs_all, labels_all, open_mask),
+            "merged": _compute_auc_slice(probs_all, labels_all, all_mask, read_mask_all),
+            "closed_only": _compute_auc_slice(probs_all, labels_all, closed_mask, read_mask_all),
+            "open_only": _compute_auc_slice(probs_all, labels_all, open_mask, read_mask_all),
         },
         "nontrivial_filter_enabled": nontrivial_filter,
         "nontrivial_criteria": {
@@ -391,9 +416,9 @@ def evaluate_holdout_read_metrics(
     }
     if nontrivial_filter:
         report["nontrivial_frames"] = {
-            "merged": _compute_auc_slice(probs_all, labels_all, nt_mask),
-            "closed_only": _compute_auc_slice(probs_all, labels_all, nt_mask & closed_mask),
-            "open_only": _compute_auc_slice(probs_all, labels_all, nt_mask & open_mask),
+            "merged": _compute_auc_slice(probs_all, labels_all, nt_mask, read_mask_all),
+            "closed_only": _compute_auc_slice(probs_all, labels_all, nt_mask & closed_mask, read_mask_all),
+            "open_only": _compute_auc_slice(probs_all, labels_all, nt_mask & open_mask, read_mask_all),
         }
     return report
 
@@ -686,6 +711,201 @@ def _build_smoke_episodes(num_series: int = 8, seed: int = 20261225) -> list[CoT
     return episodes
 
 
+def parse_opponent_weights_specs(raw_specs: Sequence[str] | None) -> list[tuple[Path, float]]:
+    """解析 `--opponent-weights` 参数（支持重复传参或逗号分隔的 `path=prob` 项）
+
+    Args:
+        raw_specs: 原始参数字符串列表（如 `["u13723.safetensors=0.30,M1_star.safetensors=0.20"]`）。
+
+    Returns:
+        `(opponent_weights_path, sample_prob)` 列表，保证每项概率 `>= 0` 且总和 `<= 1.0`。
+
+    Raises:
+        ValueError: 格式错误、概率越界或总概率超过 `1.0`。
+    """
+    if not raw_specs:
+        return []
+    parsed: list[tuple[Path, float]] = []
+    total_prob = 0.0
+    for entry in raw_specs:
+        for chunk in str(entry).split(","):
+            item = chunk.strip()
+            if not item:
+                continue
+            if "=" not in item:
+                raise ValueError(f"invalid --opponent-weights entry {item!r}: expected 'path=prob'")
+            raw_path, raw_prob = item.rsplit("=", 1)
+            path = Path(raw_path.strip())
+            try:
+                prob = float(raw_prob.strip())
+            except ValueError as exc:
+                raise ValueError(f"invalid probability in --opponent-weights {item!r}") from exc
+            if not math.isfinite(prob) or prob < 0.0 or prob > 1.0:
+                raise ValueError(f"opponent probability must lie in [0, 1], got {prob}")
+            total_prob += prob
+            if prob > 0.0:
+                parsed.append((path, prob))
+    if total_prob > 1.0 + 1e-6:
+        raise ValueError(f"sum of --opponent-weights probabilities ({total_prob:.4f}) exceeds 1.0")
+    return parsed
+
+
+@dataclass
+class _CustomPackAssets:
+    """支持显式 `--pack` / `--decks-dir` / `--embeddings` / `--allow-banned` / `--compat-load` 的轻资产容器"""
+
+    ext: Any
+    device: torch.device
+    use_bf16: bool
+    model: V4Model
+    card_table: CardFeatureTable
+    pack_path: Path
+    pack_sha256: str
+    weights_path: Path
+    weights_sha256: str
+    decks_dir: Path
+    deck_ids: list[str]
+    card_ids: list[str]
+    enable_transition: bool
+    use_deck_summary: bool
+    allow_banned: bool
+    compat_load_stats: dict[str, int] | None = None
+
+    def make_pool(
+        self,
+        num_envs: int,
+        *,
+        enable_privileged: bool = True,
+        known_to_viewer: bool = True,
+        enable_transition: bool | None = None,
+    ) -> Any:
+        """按当前显式卡包、卡组目录与 `pv2` 规则构造 `Feat4EnvPool`"""
+        use_trans = self.enable_transition if enable_transition is None else enable_transition
+        kwargs: dict[str, Any] = {
+            "known_to_viewer": known_to_viewer,
+            "enable_privileged": enable_privileged,
+            "use_deck_summary": self.use_deck_summary,
+            "payment_version": 2,
+            "suppress_basic_runes": True,
+            "fold_equivalent_runes": True,
+        }
+        if self.allow_banned:
+            kwargs["allow_banned"] = True
+        if use_trans:
+            kwargs["enable_transition"] = True
+        return self.ext.Feat4EnvPool(str(self.pack_path), str(self.decks_dir), num_envs, **kwargs)
+
+    def close(self) -> None:
+        """与 `LoadedEndgameAssets.close()` 对齐的无操作清理接口"""
+
+
+def _load_v4_model_for_table(
+    weights_path: Path,
+    table: CardFeatureTable,
+    card_ids: Sequence[str],
+    device: torch.device,
+    *,
+    compat_load: bool = False,
+) -> tuple[V4Model, dict[str, int] | None]:
+    """按目标卡表加载 `V4Model`（支持 `--compat-load` 跨包按卡牌 ID 对齐加载）"""
+    if compat_load:
+        cfg = read_v4_config_from_safetensors(weights_path)
+        with torch.random.fork_rng(devices=[]):
+            model = V4Model(cfg, table)
+        model, stats = load_v4_inference_safetensors_compat(weights_path, model, target_card_ids=card_ids)
+        return model.to(device).eval(), stats
+    model = build_v4_model_from_safetensors(weights_path, table, card_ids=card_ids, device=device)
+    return model.eval(), None
+
+
+def _score_subset_with_model(
+    model: V4Model,
+    batch_obs: Mapping[str, Any],
+    seqs: PackedPaths,
+    masks: PackedPaths,
+    frame_offs: np.ndarray,
+    trans_feat_all: np.ndarray | None,
+    trans_valid_all: np.ndarray | None,
+    frame_indices: Sequence[int],
+    *,
+    device: torch.device,
+    use_bf16: bool,
+) -> dict[int, np.ndarray]:
+    """对同一批次内属于指定模型的帧子集做一次批量前向，返回 `frame_idx -> log_pi[K_i]`"""
+    if not frame_indices:
+        return {}
+    if len(frame_indices) == int(len(frame_offs) - 1) and list(frame_indices) == list(range(len(frame_indices))):
+        wb = adapt_batch(batch_obs, device=device, config=model.config)
+        sub_seqs = seqs
+        sub_masks = masks
+        sub_fo = frame_offs
+        sub_tf = trans_feat_all
+        sub_tv = trans_valid_all
+    else:
+        obs_list: list[dict[str, Any]] = []
+        seq_syms_parts: list[np.ndarray] = []
+        seq_offs_list = [0]
+        mask_syms_parts: list[np.ndarray] = []
+        mask_offs_list = [0]
+        fo_list = [0]
+        tf_parts: list[np.ndarray] = []
+        tv_list: list[bool] = []
+        sym_acc = 0
+        mask_acc = 0
+        cand_acc = 0
+        for f_idx in frame_indices:
+            obs_list.append(slice_single_frame_obs(batch_obs, f_idx))
+            f_seq, f_mask, c_a, c_b = _slice_frame_paths_and_masks(seqs, masks, frame_offs, f_idx)
+            s_s = np.asarray(f_seq["symbols"], dtype=np.uint64)
+            s_o = np.asarray(f_seq["offsets"], dtype=np.int64)
+            m_s = np.asarray(f_mask["symbols"], dtype=np.uint64)
+            m_o = np.asarray(f_mask["offsets"], dtype=np.int64)
+            k = c_b - c_a
+            seq_syms_parts.append(s_s)
+            seq_offs_list.extend((s_o[1:] + sym_acc).tolist())
+            sym_acc += int(s_s.shape[0])
+            mask_syms_parts.append(m_s)
+            mask_offs_list.extend((m_o[1:] + mask_acc).tolist())
+            mask_acc += int(m_s.shape[0])
+            cand_acc += k
+            fo_list.append(cand_acc)
+            if trans_feat_all is not None:
+                tf_parts.append(np.asarray(trans_feat_all[c_a:c_b], dtype=np.float32))
+            if trans_valid_all is not None:
+                tv_list.append(bool(trans_valid_all[f_idx]))
+        wb = adapt_batch(collate_feat4_observations(obs_list), device=device, config=model.config)
+        sub_seqs = {
+            "symbols": np.concatenate(seq_syms_parts, axis=0) if seq_syms_parts else np.empty((0, 4), dtype=np.uint64),
+            "offsets": np.asarray(seq_offs_list, dtype=np.uint64),
+        }
+        sub_masks = {
+            "symbols": np.concatenate(mask_syms_parts, axis=0)
+            if mask_syms_parts
+            else np.empty((0, 4), dtype=np.uint64),
+            "offsets": np.asarray(mask_offs_list, dtype=np.uint64),
+        }
+        sub_fo = np.asarray(fo_list, dtype=np.int64)
+        sub_tf = np.concatenate(tf_parts, axis=0) if tf_parts else None
+        sub_tv = np.asarray(tv_list, dtype=np.bool_) if tv_list else None
+
+    rerank_kw: dict[str, Any] = {}
+    if model.decoder.reranker is not None and sub_tf is not None:
+        rerank_kw["transition_feat"] = sub_tf
+        if sub_tv is not None:
+            rerank_kw["trans_valid"] = sub_tv
+
+    with torch.amp.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16):
+        encoded = model.encode(wb)
+        scored = model.decoder.score_sequences(encoded, sub_seqs, sub_fo, sub_masks, **rerank_kw)
+        log_pi_all = scored.log_pi.float().cpu().numpy()
+
+    out: dict[int, np.ndarray] = {}
+    for local_i, f_idx in enumerate(frame_indices):
+        a, z = int(sub_fo[local_i]), int(sub_fo[local_i + 1])
+        out[f_idx] = log_pi_all[a:z]
+    return out
+
+
 @torch.inference_mode()
 def collect_real_cot_episodes(
     assets: Any,
@@ -697,14 +917,16 @@ def collect_real_cot_episodes(
     max_steps_per_game: int = 320,
     seed: int = 20261225,
     collection_stats: dict[str, int] | None = None,
+    opponents: Sequence[tuple[str, V4Model, float]] = (),
+    series_prefix: str = "",
 ) -> list[CoTEpisode]:
     """在真实 `Feat4EnvPool(enable_privileged=True, enable_transition=True, payment_version=2)` 采集 50/50 闭表/开表轨迹
 
-    采用 `pool.step_resilient(...)` 执行单槽容错步进：若单槽偶发引擎异常，自动丢弃该未完局缓冲、
-    递增错误计数并立即释放复用槽位，绝不中断整批采集。
+    支持在 26,994 套人类大池上均匀随机抽样对阵、多对手混打（底座自博弈 + 外挂对手均衡先后手）
+    以及 `pool.step_resilient(...)` 单槽容错步进。
 
     Args:
-        assets: 由 `endgame_common.load_endgame_assets` 加载完成的模型与规则包资产对象。
+        assets: 已校验的模型与规则包资产对象（兼容 `LoadedEndgameAssets` 与 `_CustomPackAssets`）。
         num_games: 目标采集整局数量（按 `closed_ratio` 分配闭表与开表场次）。
         num_envs: 并发环境池槽数。
         closed_ratio: 闭表对局占比（默认 `0.5`）。
@@ -712,6 +934,8 @@ def collect_real_cot_episodes(
         max_steps_per_game: 单局最大决策步数护栏。
         seed: 确定性发牌与采样种子。
         collection_stats: 可选字典，调用后原地回填采集与单槽容错统计计数。
+        opponents: 可选多对手列表 `[(label, model, prob), ...]`，剩余概率由底座自博弈补足。
+        series_prefix: 可选 `series_id` 前缀，确保多分片或并发进程间 `series_id` 全局唯一。
 
     Returns:
         可直接喂入 `build_train_val_cot_batches` 的 `CoTEpisode` 列表。
@@ -724,6 +948,12 @@ def collect_real_cot_episodes(
     model = assets.model
     device = assets.device
     use_bf16 = bool(assets.use_bf16 and device.type == "cuda")
+
+    opp_cum_probs: list[float] = []
+    acc_p = 0.0
+    for _lbl, _m, prob in opponents:
+        acc_p += float(prob)
+        opp_cum_probs.append(acc_p)
 
     all_episodes: list[CoTEpisode] = []
     stats_acc: dict[str, int] = {
@@ -744,33 +974,48 @@ def collect_real_cot_episodes(
             known_to_viewer=known_to_viewer,
             enable_transition=True,
         )
-        schedule: list[tuple[int, int, int, str, str]] = []
+        sched_rng = np.random.default_rng(base_seed)
+        # 每 2 局共享同一 pair_id（一先一后配对），均匀随机抽样全卡组池覆盖 26,994 套人类构筑。
+        pair_decks: dict[int, tuple[int, int, int]] = {}
+        schedule: list[tuple[int, int, int, str, str, int, int]] = []
+        prefix_part = f"{series_prefix}_" if series_prefix else ""
         for idx in range(count):
             pair_id = idx // 2
-            d0 = (pair_id * 5 + (0 if known_to_viewer else 7)) % n_decks
-            d1 = (pair_id * 11 + 3) % n_decks
-            if d1 == d0 and n_decks > 1:
-                d1 = (d1 + 1) % n_decks
-            if idx % 2 == 1:
+            if pair_id not in pair_decks:
+                d0 = int(sched_rng.integers(0, n_decks))
+                d1 = int(sched_rng.integers(0, n_decks))
+                if d1 == d0 and n_decks > 1:
+                    d1 = (d1 + int(sched_rng.integers(1, n_decks))) % n_decks
+                opp_idx = -1
+                if opp_cum_probs:
+                    u = float(sched_rng.random())
+                    for j, cp in enumerate(opp_cum_probs):
+                        if u < cp:
+                            opp_idx = j
+                            break
+                pair_decks[pair_id] = (d0, d1, opp_idx)
+            d0, d1, opp_idx = pair_decks[pair_id]
+            base_seat = idx % 2
+            if base_seat == 1:
                 d0, d1 = d1, d0
             g_seed = ((base_seed + pair_id * 1009 + idx * 17) * 6364136223846793005 + 1) & 0xFFFFFFFFFFFFFFFF
-            series_id = f"{tag}_s{pair_id:04d}"
-            ep_id = f"{series_id}_g{idx % 2}"
-            schedule.append((d0, d1, g_seed, series_id, ep_id))
+            series_id = f"{prefix_part}{tag}_s{pair_id:04d}"
+            ep_id = f"{series_id}_g{base_seat}"
+            schedule.append((d0, d1, g_seed, series_id, ep_id, opp_idx, base_seat))
 
         active_frames: dict[int, list[CoTEpisodeFrame]] = {}
-        active_meta: dict[int, tuple[str, str, int]] = {}
+        active_meta: dict[int, tuple[str, str, int, int, int]] = {}
         cursor = 0
 
         while active_frames or cursor < len(schedule):
             resets: list[tuple[int, int, int, int]] = []
             for s_id in range(pool_size):
                 if s_id not in active_frames and cursor < len(schedule):
-                    d0, d1, g_seed, s_name, e_name = schedule[cursor]
+                    d0, d1, g_seed, s_name, e_name, opp_idx, base_seat = schedule[cursor]
                     cursor += 1
                     resets.append((s_id, d0, d1, g_seed))
                     active_frames[s_id] = []
-                    active_meta[s_id] = (s_name, e_name, 0)
+                    active_meta[s_id] = (s_name, e_name, 0, opp_idx, base_seat)
             if resets:
                 pool.reset_slots(resets, first_seat=0)
 
@@ -782,7 +1027,8 @@ def collect_real_cot_episodes(
                 continue
 
             obs_kwargs: dict[str, Any] = {}
-            if not model.config.transition_dim:
+            need_trans = bool(model.config.transition_dim) or any(m.config.transition_dim for _, m, _ in opponents)
+            if not need_trans:
                 obs_kwargs["compute_transition"] = False
             if not model.config.num_syn_bits and bool(getattr(pool, "enable_synergy", False)):
                 obs_kwargs["compute_synergy"] = False
@@ -807,33 +1053,50 @@ def collect_real_cot_episodes(
                 priv_cards = np.asarray(priv_batch["cards"], dtype=np.int64)
                 priv_offs = np.asarray(priv_batch["offsets"], dtype=np.int64)
 
-                wb = adapt_batch(batch["observation"], device=device, config=model.config)
                 frame_offs = np.asarray(batch["frame_offsets"], dtype=np.int64)
                 seqs = batch["sequences"]
                 masks = batch["masks"]
                 trans_feat_all = batch.get("transition_feat")
                 trans_valid_all = batch.get("trans_valid")
-                rerank_kw: dict[str, Any] = {}
-                if model.decoder.reranker is not None and trans_feat_all is not None:
-                    rerank_kw["transition_feat"] = trans_feat_all
-                    if trans_valid_all is not None:
-                        rerank_kw["trans_valid"] = trans_valid_all
-
-                with torch.amp.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_bf16):
-                    encoded = model.encode(wb)
-                    scored = model.decoder.score_sequences(encoded, seqs, frame_offs, masks, **rerank_kw)
-                    log_pi_all = scored.log_pi.float().cpu().numpy()
-
                 exhaustive = batch["exhaustive"].tolist()
+
+                # 按行动模型分组前向，支持异构对手（如 u16000 vs u13723 / M1*）高效混打。
+                by_model: dict[int, list[int]] = {}
+                for f_idx, slot in enumerate(m_slots):
+                    if not exhaustive[f_idx] or int(frame_offs[f_idx + 1] - frame_offs[f_idx]) <= 0:
+                        continue
+                    _turn, actor, _is_main = turns_actors[f_idx]
+                    _sn, _en, _sc, opp_idx, base_seat = active_meta[slot]
+                    model_key = opp_idx if (opp_idx >= 0 and int(actor) != base_seat) else -1
+                    by_model.setdefault(model_key, []).append(f_idx)
+
+                log_pi_by_frame: dict[int, np.ndarray] = {}
+                for model_key, f_indices in by_model.items():
+                    act_model = model if model_key < 0 else opponents[model_key][1]
+                    log_pi_by_frame.update(
+                        _score_subset_with_model(
+                            act_model,
+                            batch["observation"],
+                            seqs,
+                            masks,
+                            frame_offs,
+                            trans_feat_all,
+                            trans_valid_all,
+                            f_indices,
+                            device=device,
+                            use_bf16=use_bf16,
+                        )
+                    )
+
                 for f_idx, slot in enumerate(m_slots):
                     turn, actor, _is_main = turns_actors[f_idx]
                     f_seq, f_mask, c_a, c_b = _slice_frame_paths_and_masks(seqs, masks, frame_offs, f_idx)
                     n_cands = c_b - c_a
-                    if n_cands <= 0 or not exhaustive[f_idx]:
+                    if n_cands <= 0 or not exhaustive[f_idx] or f_idx not in log_pi_by_frame:
                         active_frames.pop(slot, None)
                         active_meta.pop(slot, None)
                         continue
-                    seg_lp = log_pi_all[c_a:c_b]
+                    seg_lp = log_pi_by_frame[f_idx]
                     shifted = seg_lp - seg_lp.max()
                     probs_base = np.exp(shifted)
                     probs_base /= probs_base.sum()
@@ -879,6 +1142,7 @@ def collect_real_cot_episodes(
                             opp_hand_cards=hand_cards,
                             opp_concealed_cards=conc_cards,
                             teacher_act_probs=probs_base.astype(np.float32),
+                            has_privileged_opp_obs=True,
                         )
                     )
 
@@ -898,15 +1162,16 @@ def collect_real_cot_episodes(
                     stats_acc["step_errors"] += 1
                     stats_acc["error_games"] += 1
                     continue
-                s_name, e_name, step_cnt = active_meta[s_id]
+                s_name, e_name, step_cnt, opp_idx, base_seat = active_meta[s_id]
                 step_cnt += 1
-                active_meta[s_id] = (s_name, e_name, step_cnt)
+                active_meta[s_id] = (s_name, e_name, step_cnt, opp_idx, base_seat)
                 w = int(win_code) if win_code is not None else -1
                 if win_code is not None or step_cnt >= max_steps_per_game:
                     ep_frames = active_frames.pop(s_id)
                     active_meta.pop(s_id, None)
                     if ep_frames:
                         winner_opt = w if w in (0, 1) else None
+                        opp_label = opponents[opp_idx][0] if opp_idx >= 0 else "self"
                         # 胜方优势过滤动作监督：胜方行动帧融合 0.80*one_hot(实走)+0.20*pi_base，
                         # 败方帧锚定 pi_base，避免 `teacher == pi_base` 导致 CoTRerankAdapter 梯度为零。
                         refined_frames: list[CoTEpisodeFrame] = []
@@ -926,7 +1191,11 @@ def collect_real_cot_episodes(
                                 series_id=s_name,
                                 winner=winner_opt,
                                 frames=refined_frames,
-                                metadata={"closed_list": not known_to_viewer},
+                                metadata={
+                                    "closed_list": not known_to_viewer,
+                                    "opponent": opp_label,
+                                    "base_seat": base_seat,
+                                },
                             )
                         )
                         stats_acc["completed_games"] += 1
@@ -1030,6 +1299,29 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--temperature", type=float, default=0.35, help="实盘采集采样温度")
     parser.add_argument("--weights", type=Path, default=None, help="底座强模型 `.inference.safetensors` 路径")
     parser.add_argument("--lock-path", type=Path, default=None, help="资产锁 `evaluation_lock.json` 路径")
+    parser.add_argument(
+        "--pack", type=Path, default=None, help="显式规则包 `.tcgpak` 路径（如 `riftbound_wave6.tcgpak`）"
+    )
+    parser.add_argument("--decks-dir", type=Path, default=None, help="显式卡组目录路径（如 26,994 套人类大池）")
+    parser.add_argument("--embeddings", type=Path, default=None, help="显式卡牌向量 `.safetensors` 路径")
+    parser.add_argument(
+        "--allow-banned",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="允许加载含禁卡标记的完整人类大池构筑（默认关闭）",
+    )
+    parser.add_argument(
+        "--compat-load",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="启用跨卡包卡牌 ID 名称对齐兼容加载（支持在 wave6 加载 u13723/M1*，默认关闭）",
+    )
+    parser.add_argument(
+        "--opponent-weights",
+        action="append",
+        default=[],
+        help="多对手混打配置，支持逗号分隔或重复传参 `path=prob`（如 `u13723.safetensors=0.30,M1.safetensors=0.20`）",
+    )
     parser.add_argument("--deck-source", type=str, default="tournament", help="构筑源（tournament/ood/mixed）")
     parser.add_argument("--device", type=str, default="cpu", help="运行设备（cpu/cuda/auto，--smoke 强制 cpu）")
     parser.add_argument("--seed", type=int, default=20261225, help="全局确定性随机种子")
@@ -1042,6 +1334,65 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--stage-b-lr", type=float, default=4e-3, help="Stage B 学习率")
     parser.add_argument("--stage-c-lr", type=float, default=3e-3, help="Stage C 主学习率")
     parser.add_argument("--adapter-lr-mult", type=float, default=3.0, help="Stage C 零初始化适配层学习率倍率")
+    parser.add_argument("--weight-decay", type=float, default=1e-4, help="AdamW 权重衰减系数")
+    parser.add_argument("--dropout", type=float, default=0.0, help="CoT 无参数特征 Dropout 概率（默认 0.0）")
+    parser.add_argument(
+        "--ablation-mode",
+        type=str,
+        choices=ABLATION_MODES,
+        default="full_tree",
+        help="思维链消融架构模式（full_tree / read_rerank / read_stance_rerank / plain_residual，默认 full_tree）",
+    )
+    parser.add_argument(
+        "--use-branch-q-in-rerank",
+        dest="use_branch_q_in_rerank",
+        action="store_true",
+        default=True,
+        help="将候选条件化双分支期望估值显式注入 CoTRerankAdapter（默认开启）",
+    )
+    parser.add_argument(
+        "--no-branch-q-in-rerank",
+        dest="use_branch_q_in_rerank",
+        action="store_false",
+        help="关闭重排器中的显式分支期望估值，仅保留分支辅助监督损失（A/B 消融）",
+    )
+    parser.add_argument(
+        "--supervise-followup-ptrs",
+        dest="supervise_followup_ptrs",
+        action="store_true",
+        default=True,
+        help="监督条件浅树后续槽位重映射后的实体指针（默认开启）",
+    )
+    parser.add_argument(
+        "--no-followup-ptrs",
+        dest="supervise_followup_ptrs",
+        action="store_false",
+        help="关闭条件浅树后续槽位实体指针监督，仅监督 ROOT_STEP 指针与 4 槽动词",
+    )
+    parser.add_argument(
+        "--stage-c-read-lr-mult",
+        type=float,
+        default=1.0,
+        help="Stage C 读牌头学习率倍率（0.0 严格冻结 opp_read 防止过拟合回落）",
+    )
+    parser.add_argument(
+        "--align-train-eval-candidates",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="对齐训练与推理的候选双分支筛选集合（默认开启，不注入教师专属 extra_cand_eval_mask）",
+    )
+    parser.add_argument(
+        "--restore-best-stage-a",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="Stage A 结束自动恢复验证集 val_core_auc 最佳旁路权重再进 Stage B/C",
+    )
+    parser.add_argument(
+        "--bf16",
+        action=argparse.BooleanOptionalAction,
+        default=False,
+        help="在 CUDA 上启用 BF16 自动混合精度训练加速",
+    )
     parser.add_argument("--kl-to-base-weight", type=float, default=0.05, help="Stage C 相对冻结底座的 KL 锚定权重")
     parser.add_argument("--counterfactual-loss-weight", type=float, default=0.8, help="成对反事实分支损失权重")
     parser.add_argument("--adapter-filename", type=str, default="cot_v8_adapter.safetensors", help="落盘旁路权重文件名")
@@ -1061,6 +1412,18 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--min-opp-hidden-hand", type=int, default=1, help="非平凡留费帧最小对手暗手数")
     parser.add_argument("--save-dataset", type=Path, default=None, help="可选保存离线 `.pt` 数据集快照路径")
     parser.add_argument("--load-dataset", type=Path, default=None, help="可选直接加载已有 `.pt` 数据集快照跳过采集")
+    parser.add_argument("--collect-only", action="store_true", help="仅执行分片采集并落盘独立 `.pt` 分片后退出")
+    parser.add_argument("--shards-dir", type=Path, default=None, help="分片采集输出目录（供多进程双卡并发采集）")
+    parser.add_argument("--shard-size-games", type=int, default=200, help="每个独立 `.pt` 分片的采集对局数")
+    parser.add_argument("--shard-prefix", type=str, default="cot_shard", help="分片文件名前缀")
+    parser.add_argument("--shard-index-offset", type=int, default=0, help="多进程并发采集时的起始分片编号偏移")
+    parser.add_argument(
+        "--train-shards-glob", type=str, default=None, help="分片流式训练匹配通配符（如 `shards/*.pt`）"
+    )
+    parser.add_argument("--val-dataset", type=Path, default=None, help="同分布留出验证集 `.pt` 快照路径")
+    parser.add_argument(
+        "--ood-val-dataset", type=Path, default=None, help="Batch 11 未见传奇 OOD 验证集 `.pt` 快照路径"
+    )
     parser.add_argument("--num-sample-cards", type=int, default=3, help="导出的中文复盘卡片样例条数")
     return parser
 
@@ -1081,14 +1444,206 @@ def _build_endgame_gen_config(args: argparse.Namespace, device: torch.device) ->
     return gen_cfg
 
 
+def _load_eval_batches(path: Path, device: torch.device) -> tuple[list[CoTBatch], dict[str, Any]]:
+    """加载验证集 `.pt` 快照（同时兼容存放在 `val_batches` 或 `--collect-only` 产出的 `train_batches`）"""
+    tr_b, va_b, meta = load_cot_dataset_snapshot(path, device=device)
+    batches = va_b if va_b else tr_b
+    return batches, meta
+
+
+def _load_custom_pack_assets(args: argparse.Namespace, device: torch.device) -> _CustomPackAssets:
+    """加载显式 `--pack` / `--decks-dir` / `--embeddings` / `--allow-banned` / `--compat-load` 资产"""
+    from tcg_ai.common.training.runtime import bridge
+    from tcg_ai.games.riftbound.evaluation.endgame_common import TOURNAMENT_DECKS_DIR
+
+    if args.weights is None:
+        raise ValueError("explicit --pack / --decks-dir mode requires --weights")
+    pack_path = Path(args.pack).resolve()
+    weights_path = Path(args.weights).resolve()
+    decks_dir = Path(args.decks_dir).resolve() if args.decks_dir is not None else TOURNAMENT_DECKS_DIR
+    emb_path = Path(args.embeddings).resolve() if args.embeddings is not None else None
+    if not pack_path.is_file():
+        raise FileNotFoundError(f"pack file not found: {pack_path}")
+    if not weights_path.is_file():
+        raise FileNotFoundError(f"weights file not found: {weights_path}")
+    if not decks_dir.is_dir():
+        raise FileNotFoundError(f"decks_dir not found: {decks_dir}")
+
+    model_cfg = read_v4_config_from_safetensors(weights_path)
+    ext = bridge(training=True)
+    probe_kwargs: dict[str, Any] = {
+        "known_to_viewer": True,
+        "enable_privileged": True,
+        "use_deck_summary": bool(model_cfg.use_deck_summary),
+        "payment_version": 2,
+        "suppress_basic_runes": True,
+        "fold_equivalent_runes": True,
+    }
+    if args.allow_banned:
+        probe_kwargs["allow_banned"] = True
+    probe = ext.Feat4EnvPool(str(pack_path), str(decks_dir), 1, **probe_kwargs)
+    card_ids = list(probe.card_ids)
+    deck_ids = list(probe.deck_ids)
+    struct_features = probe.card_struct_features()
+    del probe
+
+    table = load_aligned_card_features(card_ids, emb_path, struct_features=struct_features)
+    model, compat_stats = _load_v4_model_for_table(
+        weights_path,
+        table,
+        card_ids,
+        device,
+        compat_load=bool(args.compat_load),
+    )
+    return _CustomPackAssets(
+        ext=ext,
+        device=device,
+        use_bf16=device.type == "cuda",
+        model=model,
+        card_table=table,
+        pack_path=pack_path,
+        pack_sha256=_file_sha256(pack_path),
+        weights_path=weights_path,
+        weights_sha256=_file_sha256(weights_path),
+        decks_dir=decks_dir,
+        deck_ids=deck_ids,
+        card_ids=card_ids,
+        enable_transition=bool(model_cfg.transition_dim > 0),
+        use_deck_summary=bool(model_cfg.use_deck_summary),
+        allow_banned=bool(args.allow_banned),
+        compat_load_stats=compat_stats,
+    )
+
+
+def _run_sharded_collection(
+    args: argparse.Namespace,
+    *,
+    assets: Any | None,
+    opponents: Sequence[tuple[str, V4Model, float]],
+    model_cfg: V4ModelConfig,
+    mode: str,
+    t0: float,
+) -> dict[str, Any]:
+    """执行 `--collect-only` 分片采集：每满 `shard_size_games` 立即落盘 `.pt` 并释放主机内存"""
+    shards_dir = Path(args.shards_dir) if args.shards_dir is not None else Path(args.out_dir) / "shards"
+    shards_dir.mkdir(parents=True, exist_ok=True)
+    shard_size = max(1, int(args.shard_size_games))
+    total_games = max(1, int(args.num_games))
+    prefix = str(args.shard_prefix)
+    offset = int(args.shard_index_offset)
+
+    shard_records: list[dict[str, Any]] = []
+    remaining = total_games
+    local_idx = 0
+    total_frames = 0
+    total_errors = 0
+
+    while remaining > 0:
+        chunk_games = min(shard_size, remaining)
+        shard_num = offset + local_idx
+        shard_seed = int(args.seed) + shard_num * 9973
+        series_pfx = f"{prefix}_{shard_num:04d}"
+        collect_stats: dict[str, int] = {}
+
+        if args.smoke:
+            n_ser = max(2, (chunk_games + 1) // 2)
+            raw_eps = _build_smoke_episodes(num_series=n_ser, seed=shard_seed)
+            episodes = [
+                replace(
+                    ep,
+                    episode_id=f"{series_pfx}_{ep.episode_id}",
+                    series_id=f"{series_pfx}_{ep.series_id}",
+                )
+                for ep in raw_eps[:chunk_games]
+            ]
+            collect_stats = {
+                "scheduled_games": len(episodes),
+                "completed_games": len(episodes),
+                "observe_errors": 0,
+                "step_errors": 0,
+                "error_games": 0,
+            }
+        else:
+            assert assets is not None
+            episodes = collect_real_cot_episodes(
+                assets,
+                num_games=chunk_games,
+                num_envs=args.num_envs,
+                closed_ratio=args.closed_ratio,
+                temperature=args.temperature,
+                seed=shard_seed,
+                collection_stats=collect_stats,
+                opponents=opponents,
+                series_prefix=series_pfx,
+            )
+
+        ds_cfg = CoTDatasetConfig(
+            batch_size=min(args.batch_size, 8) if args.smoke else args.batch_size,
+            val_ratio=args.val_ratio,
+            seed=shard_seed,
+            device="cpu",
+            shuffle=True,
+            model_config=model_cfg,
+            supervise_followup_ptrs=bool(args.supervise_followup_ptrs),
+        )
+        chunk_batches, chunk_stats = build_cot_batches_from_episodes(episodes, ds_cfg)
+        shard_path = shards_dir / f"{prefix}_{shard_num:04d}.pt"
+        save_cot_dataset_snapshot(
+            shard_path,
+            chunk_batches,
+            [],
+            metadata={
+                "mode": mode,
+                "shard_index": shard_num,
+                "seed": shard_seed,
+                "num_episodes": chunk_stats.num_episodes,
+                "num_frames": chunk_stats.num_frames,
+                "num_batches": chunk_stats.num_batches,
+            },
+        )
+        total_frames += chunk_stats.num_frames
+        total_errors += int(collect_stats.get("error_games", 0))
+        shard_records.append(
+            {
+                "shard_index": shard_num,
+                "path": str(shard_path),
+                "num_episodes": chunk_stats.num_episodes,
+                "num_frames": chunk_stats.num_frames,
+                "num_batches": chunk_stats.num_batches,
+                "collection_stats": collect_stats,
+            }
+        )
+        # 立即释放该分片缓冲，保证长时大规模采集零内存积压。
+        del episodes, chunk_batches
+        gc.collect()
+        remaining -= chunk_games
+        local_idx += 1
+
+    manifest = {
+        "mode": f"{mode}_collect_only",
+        "elapsed_sec": round(time.perf_counter() - t0, 3),
+        "shards_dir": str(shards_dir),
+        "shard_prefix": prefix,
+        "shard_index_offset": offset,
+        "num_shards": len(shard_records),
+        "total_games_requested": total_games,
+        "total_frames": total_frames,
+        "total_error_games": total_errors,
+        "shards": shard_records,
+    }
+    manifest_path = shards_dir / f"{prefix}_manifest.json"
+    manifest_path.write_text(json.dumps(manifest, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
+    return manifest
+
+
 def run_cot_v8_pipeline(args: argparse.Namespace) -> dict[str, Any]:
-    """执行 V8.5 采集/加载 -> 三阶段训练 -> 评测 -> 旁路落盘与复盘卡片导出全流程
+    """执行 V8.5 采集/分片/加载 -> 三阶段训练 -> 评测 -> 旁路落盘与复盘卡片导出全流程
 
     Args:
         args: `build_arg_parser().parse_args(...)` 解析得到的命令行参数。
 
     Returns:
-        可完整无 NaN JSON 序列化的训练战报字典。
+        可完整无 NaN JSON 序列化的训练或分片采集战报字典。
     """
     t0 = time.perf_counter()
     out_dir: Path = Path(args.out_dir)
@@ -1101,6 +1656,17 @@ def run_cot_v8_pipeline(args: argparse.Namespace) -> dict[str, Any]:
     parent_meta: dict[str, Any] = {"mode": "smoke" if args.smoke else "real"}
     entity_labels: dict[int, str] | None = None
     pack_card_ids: list[str] | None = None
+    train_batches: list[CoTBatch] = []
+    val_batches: list[CoTBatch] = []
+    ood_val_batches: list[CoTBatch] | None = None
+    shard_paths: list[Path] | None = None
+    dataset_audit: dict[str, Any] = {}
+
+    if args.train_shards_glob is not None:
+        matched = sorted(Path(p) for p in glob.glob(str(args.train_shards_glob)))
+        if not matched:
+            raise FileNotFoundError(f"--train-shards-glob matched no files: {args.train_shards_glob!r}")
+        shard_paths = matched
 
     if args.smoke:
         torch.manual_seed(args.seed)
@@ -1116,12 +1682,49 @@ def run_cot_v8_pipeline(args: argparse.Namespace) -> dict[str, Any]:
         )
         table = load_aligned_card_features([f"card_{i}" for i in range(16)], fallback_emb_dim=1024)
         base_model = V4Model(model_cfg, table).to(device).eval()
-        cot_cfg = CoTConfig(plan_layers=2, rerank_hidden_dim=64, value_hidden_dim=64)
+        cot_cfg = CoTConfig(
+            plan_layers=2,
+            rerank_hidden_dim=64,
+            value_hidden_dim=64,
+            dropout=float(args.dropout),
+            ablation_mode=str(args.ablation_mode),
+            use_branch_q_in_rerank=bool(args.use_branch_q_in_rerank),
+        )
         entity_labels = {4: "风暴斩", 5: "先锋卫士", 6: "隐秘伏兵"}
 
-        if args.load_dataset is not None:
+        if args.collect_only:
+            return _run_sharded_collection(
+                args,
+                assets=None,
+                opponents=(),
+                model_cfg=model_cfg,
+                mode="smoke",
+                t0=t0,
+            )
+
+        if shard_paths is not None:
+            if args.val_dataset is not None:
+                val_batches, val_meta = _load_eval_batches(args.val_dataset, device)
+            else:
+                val_batches, val_meta = [], {}
+            if args.ood_val_dataset is not None:
+                ood_val_batches, ood_meta = _load_eval_batches(args.ood_val_dataset, device)
+            else:
+                ood_meta = {}
+            dataset_audit = {
+                "sharded_streaming": True,
+                "num_train_shards": len(shard_paths),
+                "train_shards": [str(p) for p in shard_paths],
+                "val_dataset": str(args.val_dataset) if args.val_dataset is not None else None,
+                "val_meta": val_meta,
+                "ood_val_dataset": str(args.ood_val_dataset) if args.ood_val_dataset is not None else None,
+                "ood_meta": ood_meta,
+            }
+        elif args.load_dataset is not None:
             train_batches, val_batches, ds_meta = load_cot_dataset_snapshot(args.load_dataset, device=device)
-            dataset_audit: dict[str, Any] = {"loaded_from": str(args.load_dataset), **ds_meta}
+            if args.ood_val_dataset is not None:
+                ood_val_batches, _ = _load_eval_batches(args.ood_val_dataset, device)
+            dataset_audit = {"loaded_from": str(args.load_dataset), **ds_meta}
         else:
             episodes = _build_smoke_episodes(num_series=8, seed=args.seed)
             ds_cfg = CoTDatasetConfig(
@@ -1131,8 +1734,11 @@ def run_cot_v8_pipeline(args: argparse.Namespace) -> dict[str, Any]:
                 device=str(device),
                 shuffle=True,
                 model_config=model_cfg,
+                supervise_followup_ptrs=bool(args.supervise_followup_ptrs),
             )
             train_batches, val_batches, raw_audit = build_train_val_cot_batches(episodes, ds_cfg)
+            if args.ood_val_dataset is not None:
+                ood_val_batches, _ = _load_eval_batches(args.ood_val_dataset, device)
             dataset_audit = {
                 "zero_series_leakage": bool(raw_audit["zero_series_leakage"]),
                 "train_series": int(raw_audit["train_series"]),
@@ -1141,25 +1747,94 @@ def run_cot_v8_pipeline(args: argparse.Namespace) -> dict[str, Any]:
                 "val_stats": asdict(raw_audit["val_stats"]),
             }
     else:
-        from tcg_ai.games.riftbound.evaluation.endgame_common import load_endgame_assets
+        use_custom_assets = args.pack is not None or args.decks_dir is not None or bool(args.compat_load)
+        if use_custom_assets and args.pack is not None:
+            assets: Any = _load_custom_pack_assets(args, device)
+        else:
+            from tcg_ai.games.riftbound.evaluation.endgame_common import load_endgame_assets
 
-        gen_cfg = _build_endgame_gen_config(args, device)
-        assets = load_endgame_assets(gen_cfg)
+            gen_cfg = _build_endgame_gen_config(args, device)
+            assets = load_endgame_assets(gen_cfg)
+            if args.decks_dir is not None:
+                assets.decks_dir = Path(args.decks_dir).resolve()
         try:
             base_model = assets.model.to(device).eval()
-            cot_cfg = CoTConfig(plan_layers=2, rerank_hidden_dim=128, value_hidden_dim=128)
-            info_pool = assets.make_pool(1, enable_privileged=False, known_to_viewer=True, enable_transition=False)
-            pack_card_ids = list(info_pool.card_ids)
-            del info_pool
+            cot_cfg = CoTConfig(
+                plan_layers=2,
+                rerank_hidden_dim=128,
+                value_hidden_dim=128,
+                dropout=float(args.dropout),
+                ablation_mode=str(args.ablation_mode),
+                use_branch_q_in_rerank=bool(args.use_branch_q_in_rerank),
+            )
+            if hasattr(assets, "card_ids"):
+                pack_card_ids = list(assets.card_ids)
+            else:
+                info_pool = assets.make_pool(1, enable_privileged=False, known_to_viewer=True, enable_transition=False)
+                pack_card_ids = list(info_pool.card_ids)
+                del info_pool
+
             parent_meta.update(
                 {
                     "weights_path": str(assets.weights_path),
                     "weights_sha256": assets.weights_sha256,
                     "pack_sha256": assets.pack_sha256,
+                    "allow_banned": bool(args.allow_banned),
+                    "compat_load": bool(args.compat_load),
                 }
             )
-            if args.load_dataset is not None:
+            if getattr(assets, "compat_load_stats", None) is not None:
+                parent_meta["compat_load_stats"] = assets.compat_load_stats
+
+            # 按需加载多对手混打权重。
+            opp_specs = parse_opponent_weights_specs(args.opponent_weights)
+            opponents: list[tuple[str, V4Model, float]] = []
+            if opp_specs and shard_paths is None and args.load_dataset is None:
+                for opp_path, opp_prob in opp_specs:
+                    opp_model, _opp_compat = _load_v4_model_for_table(
+                        opp_path.resolve(),
+                        assets.card_table,
+                        pack_card_ids,
+                        device,
+                        compat_load=bool(args.compat_load),
+                    )
+                    opponents.append((opp_path.stem, opp_model, opp_prob))
+                parent_meta["opponents"] = [{"name": lbl, "prob": prob} for lbl, _, prob in opponents]
+
+            if args.collect_only:
+                return _run_sharded_collection(
+                    args,
+                    assets=assets,
+                    opponents=opponents,
+                    model_cfg=base_model.config,
+                    mode="real",
+                    t0=t0,
+                )
+
+            if shard_paths is not None:
+                if args.val_dataset is not None:
+                    val_batches, val_meta = _load_eval_batches(args.val_dataset, device)
+                else:
+                    val_batches, val_meta = [], {}
+                if args.ood_val_dataset is not None:
+                    ood_val_batches, ood_meta = _load_eval_batches(args.ood_val_dataset, device)
+                else:
+                    ood_meta = {}
+                dataset_audit = {
+                    "sharded_streaming": True,
+                    "num_train_shards": len(shard_paths),
+                    "train_shards": [str(p) for p in shard_paths],
+                    "val_dataset": str(args.val_dataset) if args.val_dataset is not None else None,
+                    "val_meta": val_meta,
+                    "ood_val_dataset": str(args.ood_val_dataset) if args.ood_val_dataset is not None else None,
+                    "ood_meta": ood_meta,
+                }
+            elif args.load_dataset is not None:
                 train_batches, val_batches, ds_meta = load_cot_dataset_snapshot(args.load_dataset, device=device)
+                if args.val_dataset is not None:
+                    val_batches, _ = _load_eval_batches(args.val_dataset, device)
+                if args.ood_val_dataset is not None:
+                    ood_val_batches, _ = _load_eval_batches(args.ood_val_dataset, device)
                 dataset_audit = {"loaded_from": str(args.load_dataset), **ds_meta}
             else:
                 collect_stats: dict[str, int] = {}
@@ -1171,6 +1846,7 @@ def run_cot_v8_pipeline(args: argparse.Namespace) -> dict[str, Any]:
                     temperature=args.temperature,
                     seed=args.seed,
                     collection_stats=collect_stats,
+                    opponents=opponents,
                 )
                 ds_cfg = CoTDatasetConfig(
                     batch_size=args.batch_size,
@@ -1179,8 +1855,11 @@ def run_cot_v8_pipeline(args: argparse.Namespace) -> dict[str, Any]:
                     device=str(device),
                     shuffle=True,
                     model_config=base_model.config,
+                    supervise_followup_ptrs=bool(args.supervise_followup_ptrs),
                 )
                 train_batches, val_batches, raw_audit = build_train_val_cot_batches(episodes, ds_cfg)
+                if args.ood_val_dataset is not None:
+                    ood_val_batches, _ = _load_eval_batches(args.ood_val_dataset, device)
                 dataset_audit = {
                     "zero_series_leakage": bool(raw_audit["zero_series_leakage"]),
                     "train_series": int(raw_audit["train_series"]),
@@ -1192,7 +1871,7 @@ def run_cot_v8_pipeline(args: argparse.Namespace) -> dict[str, Any]:
         finally:
             assets.close()
 
-    if args.save_dataset is not None:
+    if args.save_dataset is not None and shard_paths is None:
         save_cot_dataset_snapshot(
             args.save_dataset,
             train_batches,
@@ -1218,12 +1897,20 @@ def run_cot_v8_pipeline(args: argparse.Namespace) -> dict[str, Any]:
         stage_b_lr=args.stage_b_lr,
         stage_c_lr=args.stage_c_lr,
         adapter_lr_mult=args.adapter_lr_mult,
+        weight_decay=args.weight_decay,
         kl_to_base_weight=args.kl_to_base_weight,
         counterfactual_loss_weight=args.counterfactual_loss_weight,
+        stage_c_read_lr_mult=args.stage_c_read_lr_mult,
+        restore_best_stage_a=bool(args.restore_best_stage_a),
+        use_bf16=bool(args.bf16),
+        align_train_eval_candidate_selection=bool(args.align_train_eval_candidates),
         seed=args.seed,
     )
     trainer = CoTTrainer(wrapper, train_cfg)
-    history = trainer.fit(train_batches, val_batches)
+    if shard_paths is not None:
+        history = trainer.fit_sharded(shard_paths, val_batches, ood_val_batches=ood_val_batches)
+    else:
+        history = trainer.fit(train_batches, val_batches, ood_val_batches=ood_val_batches)
 
     base_after_hash = hashlib.sha256()
     for key in sorted(wrapper.base_model.state_dict().keys()):
@@ -1238,22 +1925,44 @@ def run_cot_v8_pipeline(args: argparse.Namespace) -> dict[str, Any]:
         min_opp_avail_res=int(args.min_opp_avail_res),
         min_opp_hidden_hand=int(args.min_opp_hidden_hand),
     )
+    ood_holdout_read = (
+        evaluate_holdout_read_metrics(
+            wrapper,
+            ood_val_batches,
+            nontrivial_filter=bool(args.nontrivial_eval_filter),
+            min_opp_avail_res=int(args.min_opp_avail_res),
+            min_opp_hidden_hand=int(args.min_opp_hidden_hand),
+        )
+        if ood_val_batches
+        else None
+    )
+    branch_val_diag = evaluate_branch_value_diagnostics(wrapper, val_batches) if val_batches else None
+    ood_branch_val_diag = evaluate_branch_value_diagnostics(wrapper, ood_val_batches) if ood_val_batches else None
 
     adapter_path = out_dir / str(args.adapter_filename)
+    trainable_params = int(sum(p.numel() for p in wrapper.cot_parameters()))
     save_cot_adapter(
         adapter_path,
         wrapper,
         extra_metadata={
             **parent_meta,
+            "ablation_mode": str(args.ablation_mode),
+            "use_branch_q_in_rerank": bool(args.use_branch_q_in_rerank),
+            "supervise_followup_ptrs": bool(args.supervise_followup_ptrs),
+            "trainable_params": trainable_params,
             "disable_window_residual": bool(args.disable_window_residual),
             "nontrivial_eval_filter": bool(args.nontrivial_eval_filter),
+            "dropout": float(args.dropout),
+            "stage_c_read_lr_mult": float(args.stage_c_read_lr_mult),
+            "restore_best_stage_a": bool(args.restore_best_stage_a),
             "seed": int(args.seed),
         },
     )
 
+    card_source = val_batches if val_batches else (ood_val_batches or [])
     sample_cards = _sample_coach_cards(
         wrapper,
-        val_batches,
+        card_source,
         num_cards=max(1, int(args.num_sample_cards)),
         entity_labels=entity_labels,
         pack_card_ids=pack_card_ids,
@@ -1262,12 +1971,22 @@ def run_cot_v8_pipeline(args: argparse.Namespace) -> dict[str, Any]:
     cards_path.write_text(json.dumps(sample_cards, ensure_ascii=False, indent=2, allow_nan=False), encoding="utf-8")
 
     stage_c_cf = history.stage_c[-1].counterfactual if history.stage_c else None
+    stage_c_dq = history.stage_c[-1].decision_quality if history.stage_c else None
     report: dict[str, Any] = {
         "mode": parent_meta["mode"],
         "device": str(device),
         "elapsed_sec": round(time.perf_counter() - t0, 3),
+        "ablation_mode": str(args.ablation_mode),
+        "use_branch_q_in_rerank": bool(args.use_branch_q_in_rerank),
+        "supervise_followup_ptrs": bool(args.supervise_followup_ptrs),
+        "trainable_params": trainable_params,
         "disable_window_residual": bool(args.disable_window_residual),
         "nontrivial_eval_filter": bool(args.nontrivial_eval_filter),
+        "dropout": float(args.dropout),
+        "weight_decay": float(args.weight_decay),
+        "stage_c_read_lr_mult": float(args.stage_c_read_lr_mult),
+        "restore_best_stage_a": bool(args.restore_best_stage_a),
+        "bf16": bool(args.bf16),
         "parent_meta": parent_meta,
         "dataset_audit": dataset_audit,
         "step0_zero_drift_ok": bool(history.step0_zero_drift_ok),
@@ -1276,7 +1995,11 @@ def run_cot_v8_pipeline(args: argparse.Namespace) -> dict[str, Any]:
         "stage_b": [asdict(m) for m in history.stage_b],
         "stage_c": [asdict(m) for m in history.stage_c],
         "holdout_read_metrics": holdout_read,
+        "ood_holdout_read_metrics": ood_holdout_read,
+        "branch_value_diagnostics": branch_val_diag,
+        "ood_branch_value_diagnostics": ood_branch_val_diag,
         "final_counterfactual": asdict(stage_c_cf) if stage_c_cf is not None else None,
+        "decision_quality": asdict(stage_c_dq) if stage_c_dq is not None else None,
         "adapter_path": str(adapter_path),
         "adapter_sha256": _file_sha256(adapter_path),
         "sample_cards_path": str(cards_path),
@@ -1305,20 +2028,44 @@ def main(argv: Sequence[str] | None = None) -> int:
     args = parser.parse_args(argv)
     report = run_cot_v8_pipeline(args)
 
+    if args.collect_only:
+        print(json.dumps(report, ensure_ascii=False, indent=2, allow_nan=False))
+        return 0
+
     nt = report["holdout_read_metrics"].get("nontrivial_frames")
     nt_auc = nt["merged"]["core_auc_mean"] if isinstance(nt, dict) else None
-    all_auc = report["holdout_read_metrics"]["all_frames"]["merged"]["core_auc_mean"]
+    all_merged = report["holdout_read_metrics"]["all_frames"]["merged"]
+    all_auc = all_merged["core_auc_mean"]
+    ood_hm = report.get("ood_holdout_read_metrics")
+    ood_nt_auc = (
+        ood_hm["nontrivial_frames"]["merged"]["core_auc_mean"]
+        if isinstance(ood_hm, dict) and isinstance(ood_hm.get("nontrivial_frames"), dict)
+        else None
+    )
     cf = report.get("final_counterfactual") or {}
+    dq = report.get("decision_quality") or {}
     summary = {
         "mode": report["mode"],
+        "ablation_mode": report["ablation_mode"],
+        "use_branch_q_in_rerank": report["use_branch_q_in_rerank"],
+        "supervise_followup_ptrs": report["supervise_followup_ptrs"],
+        "trainable_params": report["trainable_params"],
         "elapsed_sec": report["elapsed_sec"],
         "step0_zero_drift_ok": report["step0_zero_drift_ok"],
         "disable_window_residual": report["disable_window_residual"],
         "val_all_core_auc": all_auc,
+        "val_all_core_defined_dims": all_merged.get("core_defined_dims"),
+        "val_all_core_total_dims": all_merged.get("core_total_dims"),
+        "val_all_missing_core_dims": all_merged.get("missing_or_zero_pos_core_dims"),
         "val_nontrivial_core_auc": nt_auc,
+        "ood_val_nontrivial_core_auc": ood_nt_auc,
         "cf_stance_or_plan_change": cf.get("stance_or_plan_change_rate"),
         "cf_act_flip_rate": cf.get("act_flip_rate"),
         "cf_kl_to_base": cf.get("kl_to_base"),
+        "dq_correct_flip_rate": dq.get("correct_flip_rate"),
+        "dq_harmful_flip_rate": dq.get("harmful_flip_rate"),
+        "dq_net_flip_gain": dq.get("net_flip_gain"),
+        "dq_plan_root_legal_rate": dq.get("plan_root_legal_rate"),
         "adapter_path": report["adapter_path"],
         "num_sample_cards": len(report["sample_coach_cards"]),
     }

@@ -13,6 +13,7 @@ from tcg_ai.common.features.batch import FEAT4_COLUMNS, adapt_batch
 from tcg_ai.common.features.card_table import load_aligned_card_features
 from tcg_ai.common.models.config import V4ModelConfig
 from tcg_ai.common.models.cot_v8 import (
+    ABLATION_MODES,
     NUM_OPP_THREAT_DIMS,
     OPP_THREAT_NAMES,
     PLAN_SLOTS,
@@ -23,6 +24,7 @@ from tcg_ai.common.models.cot_v8 import (
     PlanVerb,
     StanceKind,
     compute_cot_losses,
+    select_key_candidates,
 )
 from tcg_ai.common.models.policy import V4Model
 from tcg_ai.games.riftbound.evaluation.v8_probe import (
@@ -515,7 +517,341 @@ def test_real_bridge_e5_hidden_permutation_zero_leakage(ext):
             (out.reserve_logits, ref_out.reserve_logits),
             (out.plan.verb_logits, ref_out.plan.verb_logits),
             (out.plan.ptr_logits, ref_out.plan.ptr_logits),
+            (out.plan.v_pass_logit, ref_out.plan.v_pass_logit),
+            (out.plan.v_disrupt_logit, ref_out.plan.v_disrupt_logit),
             (out.v_pub_logit_final, ref_out.v_pub_logit_final),
             (out.log_pi_final, ref_out.log_pi_final),
         ):
             assert float((cur - ref).abs().max().item()) == 0.0
+        assert out.cand_branch is not None and ref_out.cand_branch is not None
+        for cur, ref in (
+            (out.cand_branch.p_disrupt_logit, ref_out.cand_branch.p_disrupt_logit),
+            (out.cand_branch.v_pass_logit, ref_out.cand_branch.v_pass_logit),
+            (out.cand_branch.v_disrupt_logit, ref_out.cand_branch.v_disrupt_logit),
+            (out.cand_branch.q_branch, ref_out.cand_branch.q_branch),
+        ):
+            assert float((cur - ref).abs().max().item()) == 0.0
+
+
+def test_tree_branch_plan_zero_crosstalk_parallel_and_incremental():
+    """硬证共享根树形双分支解码器在并行与增量解码下均严格满足 `PASS1/PASS2 -> DISRUPT` 零串扰"""
+    torch.manual_seed(314)
+    cfg = V4ModelConfig.tiny(
+        d_model=48,
+        nhead=4,
+        d_ff=96,
+        encoder_layers=1,
+        decoder_layers=1,
+        card_id_dropout=0.0,
+        transition_dim=28,
+        value_head_residual_dim=16,
+    )
+    table = load_aligned_card_features([f"card_{i}" for i in range(16)], fallback_emb_dim=1024)
+    wrapper = BeliefPlanCoTWrapper(V4Model(cfg, table).eval(), CoTConfig(plan_layers=2, rerank_hidden_dim=48)).eval()
+    assert wrapper.branch_plan is not None and wrapper.cand_branch_eval is not None
+
+    b, n, d = 4, 10, cfg.d_model
+    h = torch.randn(b, n, d)
+    valid = torch.ones(b, n, dtype=torch.bool)
+    cond = torch.randn(b, d)
+
+    # 固定 ROOT_STEP，剧烈篡改 IF_OPP_PASS_1 与 IF_OPP_PASS_2 的教师动词和指针。
+    tv_a = torch.tensor([[1, 1, 2, 7]] * b, dtype=torch.long)
+    tp_a = torch.tensor([[4, 5, 6, -1]] * b, dtype=torch.long)
+    tv_b = torch.tensor([[1, 5, 6, 7]] * b, dtype=torch.long)
+    tp_b = torch.tensor([[4, 8, 9, -1]] * b, dtype=torch.long)
+
+    with torch.no_grad():
+        # 1) 并行 4x4 树掩码教师强制路径。
+        par_a = wrapper.branch_plan(h, valid, cond, teacher_verbs=tv_a, teacher_ptrs=tp_a, teacher_forcing_prob=1.0)
+        par_b = wrapper.branch_plan(h, valid, cond, teacher_verbs=tv_b, teacher_ptrs=tp_b, teacher_forcing_prob=1.0)
+        # PASS2 必须真实随 PASS1 篡改而变化，而 DISRUPT 槽位与 v_disrupt_logit 必须逐位零串扰。
+        assert float((par_a.verb_logits[:, 2] - par_b.verb_logits[:, 2]).abs().max().item()) > 1e-3
+        assert float((par_a.v_pass_logit - par_b.v_pass_logit).abs().max().item()) > 1e-4
+        assert float((par_a.verb_logits[:, 3] - par_b.verb_logits[:, 3]).abs().max().item()) == 0.0
+        assert float((par_a.ptr_logits[:, 3] - par_b.ptr_logits[:, 3]).abs().max().item()) == 0.0
+        assert float((par_a.slot_hidden[:, 3] - par_b.slot_hidden[:, 3]).abs().max().item()) == 0.0
+        assert float((par_a.v_disrupt_logit - par_b.v_disrupt_logit).abs().max().item()) == 0.0
+
+        # 2) 增量 KV-cache 拷贝路径（p_tf=0.999999 强制走增量路径且全选教师 token）。
+        torch.manual_seed(0)
+        inc_a = wrapper.branch_plan(
+            h, valid, cond, teacher_verbs=tv_a, teacher_ptrs=tp_a, teacher_forcing_prob=0.999999
+        )
+        torch.manual_seed(0)
+        inc_b = wrapper.branch_plan(
+            h, valid, cond, teacher_verbs=tv_b, teacher_ptrs=tp_b, teacher_forcing_prob=0.999999
+        )
+        assert float((inc_a.verb_logits[:, 2] - inc_b.verb_logits[:, 2]).abs().max().item()) > 1e-3
+        assert float((inc_a.verb_logits[:, 3] - inc_b.verb_logits[:, 3]).abs().max().item()) == 0.0
+        assert float((inc_a.ptr_logits[:, 3] - inc_b.ptr_logits[:, 3]).abs().max().item()) == 0.0
+        assert float((inc_a.slot_hidden[:, 3] - inc_b.slot_hidden[:, 3]).abs().max().item()) == 0.0
+        assert float((inc_a.v_disrupt_logit - inc_b.v_disrupt_logit).abs().max().item()) == 0.0
+
+        # 3) 验证并行树掩码路径与增量 KV-cache 拷贝路径数学等价。
+        assert float((par_a.verb_logits - inc_a.verb_logits).abs().max().item()) < 1e-5
+        assert float((par_a.ptr_logits - inc_a.ptr_logits).abs().max().item()) < 1e-5
+        assert float((par_a.v_pass_logit - inc_a.v_pass_logit).abs().max().item()) < 1e-5
+        assert float((par_a.v_disrupt_logit - inc_a.v_disrupt_logit).abs().max().item()) < 1e-5
+
+        # 4) 验证 CandidateBranchEvaluator 中 `cand_v_disrupt` 同样不受 `plan_pass_h` 篡改串扰。
+        k_cands = 12
+        z_a = torch.randn(k_cands, d)
+        frames = torch.arange(k_cands) % b
+        eval_mask = torch.ones(k_cands, dtype=torch.bool)
+        pass_h_a = 0.5 * (par_a.slot_hidden[:, 1] + par_a.slot_hidden[:, 2])
+        pass_h_b = 0.5 * (par_b.slot_hidden[:, 1] + par_b.slot_hidden[:, 2])
+        disr_h = par_a.slot_hidden[:, 3]
+        cb_a = wrapper.cand_branch_eval(z_a, cond, cond, pass_h_a, disr_h, frames, eval_mask)
+        cb_b = wrapper.cand_branch_eval(z_a, cond, cond, pass_h_b, disr_h, frames, eval_mask)
+        assert float((cb_a.v_pass_logit - cb_b.v_pass_logit).abs().max().item()) > 1e-4
+        assert float((cb_a.p_disrupt_logit - cb_b.p_disrupt_logit).abs().max().item()) == 0.0
+        assert float((cb_a.v_disrupt_logit - cb_b.v_disrupt_logit).abs().max().item()) == 0.0
+
+
+def test_plan_ptr_mask_and_dual_branch_value_losses():
+    """验证 `plan_ptr_mask` 独立屏蔽指针梯度、帧级双分支价值与候选级无合法反制世界 NaN 安全屏蔽"""
+    torch.manual_seed(2026)
+    cfg = V4ModelConfig.tiny(
+        d_model=32,
+        nhead=4,
+        d_ff=64,
+        encoder_layers=1,
+        decoder_layers=1,
+        card_id_dropout=0.0,
+        transition_dim=28,
+        value_head_residual_dim=16,
+    )
+    table = load_aligned_card_features([f"card_{i}" for i in range(16)], fallback_emb_dim=1024)
+    wrapper = BeliefPlanCoTWrapper(V4Model(cfg, table), CoTConfig(rerank_hidden_dim=32, value_hidden_dim=32))
+    obs, seqs, f_offs, masks, trans_feat, trans_valid = _make_multi_mode_batch()
+    batch = adapt_batch(obs, device=torch.device("cpu"), config=cfg)
+
+    out = wrapper(
+        batch,
+        sequences=seqs,
+        frame_offsets=f_offs,
+        masks=masks,
+        transition_feat=trans_feat,
+        trans_valid=trans_valid,
+        force_gate=True,
+        detach_base_for_cot=True,
+    )
+    assert out.cand_branch is not None
+    out.plan.verb_logits.retain_grad()
+    out.plan.ptr_logits.retain_grad()
+    out.plan.v_pass_logit.retain_grad()
+    out.plan.v_disrupt_logit.retain_grad()
+    out.cand_branch.p_disrupt_logit.retain_grad()
+    out.cand_branch.v_pass_logit.retain_grad()
+    out.cand_branch.v_disrupt_logit.retain_grad()
+
+    b = 4
+    k = int(f_offs[-1])
+    step_mask = torch.ones((b, PLAN_SLOTS), dtype=torch.float32)
+    # 仅槽 0（ROOT_STEP）监督指针，未来槽 1..3 置 0.0，绝不得把 NONE_PTR 梯度强推给未来槽。
+    ptr_mask = torch.tensor([[1.0, 0.0, 0.0, 0.0]] * b, dtype=torch.float32)
+    v_branch_mask = torch.tensor([[1.0, 1.0], [1.0, 0.0], [0.0, 1.0], [1.0, 0.0]], dtype=torch.float32)
+
+    cand_p = torch.full((k,), 0.4, dtype=torch.float32)
+    cand_vp = torch.full((k,), 0.7, dtype=torch.float32)
+    cand_vd = torch.full((k,), 0.3, dtype=torch.float32)
+    cand_masks = torch.ones((k, 3), dtype=torch.float32)
+    # 模拟偶数位候选无合法反制世界（mask=0 且占位值为 NaN），验证零梯度且无 NaN 传播。
+    cand_masks[::2, 2] = 0.0
+    cand_vd[::2] = float("nan")
+
+    loss, metrics = compute_cot_losses(
+        out,
+        plan_verb_targets=torch.full((b, PLAN_SLOTS), int(PlanVerb.PLAY), dtype=torch.long),
+        plan_ptr_targets=torch.tensor([[4, -1, -1, -1]] * b, dtype=torch.long),
+        plan_step_mask=step_mask,
+        plan_ptr_mask=ptr_mask,
+        v_pass_targets=torch.tensor([0.8, 0.6, 0.5, 0.4]),
+        v_disrupt_targets=torch.tensor([0.2, 0.5, 0.3, 0.5]),
+        v_branch_mask=v_branch_mask,
+        cand_p_disrupt_targets=cand_p,
+        cand_v_pass_targets=cand_vp,
+        cand_v_disrupt_targets=cand_vd,
+        cand_branch_masks=cand_masks,
+        weights={"opp_read": 0.0, "stance": 0.0, "plan": 1.0, "branch_value": 1.0, "cand_branch": 1.0, "act": 0.0},
+    )
+    assert torch.isfinite(loss)
+    assert metrics["loss_plan_verb"] > 0.0 and metrics["loss_plan_ptr"] > 0.0
+    assert metrics["loss_branch_value"] > 0.0 and metrics["loss_cand_branch"] > 0.0
+    loss.backward()
+
+    assert out.plan.ptr_logits.grad is not None and out.plan.verb_logits.grad is not None
+    assert float(out.plan.ptr_logits.grad[:, 1:].abs().max().item()) == 0.0
+    assert float(out.plan.ptr_logits.grad[:, 0].abs().max().item()) > 0.0
+    assert float(out.plan.verb_logits.grad[:, 1:].abs().max().item()) > 0.0
+
+    assert out.plan.v_pass_logit.grad is not None and out.plan.v_disrupt_logit.grad is not None
+    assert float(out.plan.v_pass_logit.grad[2].abs().item()) == 0.0
+    assert float(out.plan.v_disrupt_logit.grad[[1, 3]].abs().max().item()) == 0.0
+    assert float(out.plan.v_disrupt_logit.grad[[0, 2]].abs().max().item()) > 0.0
+
+    assert out.cand_branch.v_disrupt_logit.grad is not None
+    assert torch.isfinite(out.cand_branch.v_disrupt_logit.grad).all()
+    assert float(out.cand_branch.v_disrupt_logit.grad[::2].abs().max().item()) == 0.0
+    assert float(out.cand_branch.v_disrupt_logit.grad[1::2].abs().max().item()) > 0.0
+
+
+def test_key_candidate_selection_and_branch_q_rerank_ablation():
+    """验证关键候选筛选强制保留 Pass/EndTurn/RevealOrFlip/Reaction，以及 `use_branch_q_in_rerank` A/B 开关"""
+    # 构造 1 帧 9 个候选：Top-4 为普通 Move，索引 4..8 放低先验的 Pass、EndTurn、RevealOrFlip、
+    # Showdown Reaction Play 与非响应 Move。
+    paths = [
+        [[0, 10, 0, 0], [1, 4, 0, 1], [0, 0, 0, 0]],  # 0: Move (Top-1)
+        [[0, 10, 0, 0], [1, 5, 0, 1], [0, 0, 0, 0]],  # 1: Move (Top-2)
+        [[0, 10, 0, 0], [1, 6, 0, 1], [0, 0, 0, 0]],  # 2: Move (Top-3)
+        [[0, 10, 0, 0], [1, 7, 0, 1], [0, 0, 0, 0]],  # 3: Move (Top-4)
+        [[0, 1, 0, 0], [0, 0, 0, 0]],  # 4: Pass（极低先验，必须强制保留）
+        [[0, 2, 0, 0], [0, 0, 0, 0]],  # 5: EndTurn（极低先验，必须强制保留）
+        [[0, 9, 0, 0], [1, 8, 0, 1], [0, 0, 0, 0]],  # 6: RevealOrFlip（极低先验，必须强制保留）
+        [[0, 5, 0, 0], [1, 9, 0, 1], [0, 0, 0, 0]],  # 7: Showdown Reaction Play（极低先验，交锋窗必须强制保留）
+        [[0, 10, 0, 0], [1, 9, 0, 1], [0, 0, 0, 0]],  # 8: 低先验普通 Move（应被筛掉）
+    ]
+    syms = [row for p in paths for row in p]
+    offs = [0]
+    for p in paths:
+        offs.append(offs[-1] + len(p))
+    seqs = {"symbols": np.asarray(syms, dtype=np.uint64), "offsets": np.asarray(offs, dtype=np.uint64)}
+    f_offs = np.asarray([0, len(paths)], dtype=np.int64)
+    base_lp = torch.tensor([-0.5, -0.8, -1.1, -1.4, -6.0, -6.5, -7.0, -7.5, -8.0], dtype=torch.float32)
+
+    sel_sd = select_key_candidates(base_lp, seqs, f_offs, 1, is_showdown_or_chain=torch.tensor([True]), top_k=4)
+    assert sel_sd.tolist() == [True, True, True, True, True, True, True, True, False]
+
+    sel_main = select_key_candidates(base_lp, seqs, f_offs, 1, is_showdown_or_chain=torch.tensor([False]), top_k=4)
+    assert sel_main.tolist() == [True, True, True, True, True, True, True, False, False]
+
+    # 验证 `use_branch_q_in_rerank` A/B 开关：两者第 0 步均逐位零漂移，唤醒 `alpha_q` 后仅开启组产生 Q_branch 残差。
+    torch.manual_seed(88)
+    cfg = V4ModelConfig.tiny(
+        d_model=48,
+        nhead=4,
+        d_ff=96,
+        encoder_layers=1,
+        decoder_layers=1,
+        card_id_dropout=0.0,
+        transition_dim=28,
+        value_head_residual_dim=16,
+    )
+    table = load_aligned_card_features([f"card_{i}" for i in range(16)], fallback_emb_dim=1024)
+    base = V4Model(cfg, table).eval()
+    obs, seqs_m, f_offs_m, masks_m, trans_m, tv_m = _make_multi_mode_batch()
+    wb = adapt_batch(obs, device=torch.device("cpu"), config=cfg)
+
+    w_on = BeliefPlanCoTWrapper(base, CoTConfig(rerank_hidden_dim=48, use_branch_q_in_rerank=True)).eval()
+    w_off = BeliefPlanCoTWrapper(base, CoTConfig(rerank_hidden_dim=48, use_branch_q_in_rerank=False)).eval()
+    w_off.load_state_dict(w_on.state_dict())
+
+    with torch.no_grad():
+        ref_scores = base.score_actions(wb, seqs_m, f_offs_m, masks_m, transition_feat=trans_m, trans_valid=tv_m)
+        for w in (w_on, w_off):
+            out0 = w(
+                wb,
+                sequences=seqs_m,
+                frame_offsets=f_offs_m,
+                masks=masks_m,
+                transition_feat=trans_m,
+                trans_valid=tv_m,
+                force_gate=True,
+            )
+            assert out0.log_pi_final is not None
+            assert float((out0.log_pi_final - ref_scores.log_pi).abs().max().item()) == 0.0
+
+        # 仅唤醒 alpha_q（保持 MLP 输出层为 0），检验显式 Q_branch 残差是否按开关生效。
+        w_on.cot_rerank.alpha_q.fill_(1.5)
+        w_off.cot_rerank.alpha_q.fill_(1.5)
+        out_on = w_on(
+            wb,
+            sequences=seqs_m,
+            frame_offsets=f_offs_m,
+            masks=masks_m,
+            transition_feat=trans_m,
+            trans_valid=tv_m,
+            force_gate=True,
+        )
+        out_off = w_off(
+            wb,
+            sequences=seqs_m,
+            frame_offsets=f_offs_m,
+            masks=masks_m,
+            transition_feat=trans_m,
+            trans_valid=tv_m,
+            force_gate=True,
+        )
+        assert out_on.delta_cot is not None and out_off.delta_cot is not None
+        assert out_on.cand_branch is not None and out_off.cand_branch is not None
+        assert float(out_on.delta_cot.abs().max().item()) > 1e-4
+        assert float(out_off.delta_cot.abs().max().item()) == 0.0
+
+
+def test_all_ablation_modes_step0_zero_drift_and_arm_g_param_parity():
+    """验证 4 种消融构型全部满足第 0 步逐位零漂移，且 Arm B/G 与 Arm E/F 参数量误差严格 `<= 3%`"""
+    torch.manual_seed(71)
+    table = load_aligned_card_features([f"card_{i}" for i in range(16)], fallback_emb_dim=1024)
+    obs, seqs, f_offs, masks, trans_feat, trans_valid = _make_multi_mode_batch()
+
+    cfg_small = V4ModelConfig.tiny(
+        d_model=64,
+        nhead=4,
+        d_ff=128,
+        encoder_layers=1,
+        decoder_layers=1,
+        card_id_dropout=0.0,
+        transition_dim=28,
+        value_head_residual_dim=32,
+    )
+    base_small = V4Model(cfg_small, table).eval()
+    wb = adapt_batch(obs, device=torch.device("cpu"), config=cfg_small)
+    with torch.no_grad():
+        ref_world = base_small.encode(wb)
+        ref_scores = base_small.score_actions(
+            wb, seqs, f_offs, masks, transition_feat=trans_feat, trans_valid=trans_valid
+        )
+        for mode in ABLATION_MODES:
+            w = BeliefPlanCoTWrapper(
+                base_small,
+                CoTConfig(plan_layers=2, rerank_hidden_dim=64, value_hidden_dim=64, ablation_mode=mode),
+            ).eval()
+            for fg in (False, True):
+                out = w(
+                    wb,
+                    sequences=seqs,
+                    frame_offsets=f_offs,
+                    masks=masks,
+                    transition_feat=trans_feat,
+                    trans_valid=trans_valid,
+                    force_gate=fg,
+                )
+                assert out.log_pi_final is not None
+                assert float((out.log_pi_final - ref_scores.log_pi).abs().max().item()) == 0.0
+                assert float((out.v_pub_logit_final - ref_world.v_pub_logit).abs().max().item()) == 0.0
+
+    # 硬断言 Arm B/G (`plain_residual`) 与 Arm E/F (`full_tree`) 在小规模与真实 u13723 宽度下参数量误差均 <= 3%。
+    for d, h, layers in ((64, 64, 2), (256, 128, 2)):
+        cfg = V4ModelConfig.tiny(
+            d_model=d,
+            nhead=4,
+            d_ff=2 * d,
+            encoder_layers=1,
+            decoder_layers=1,
+            transition_dim=28,
+            value_head_residual_dim=32,
+        )
+        base = V4Model(cfg, table)
+        w_full = BeliefPlanCoTWrapper(
+            base,
+            CoTConfig(plan_layers=layers, rerank_hidden_dim=h, value_hidden_dim=h, ablation_mode="full_tree"),
+        )
+        w_plain = BeliefPlanCoTWrapper(
+            base,
+            CoTConfig(plan_layers=layers, rerank_hidden_dim=h, value_hidden_dim=h, ablation_mode="plain_residual"),
+        )
+        n_full = sum(p.numel() for p in w_full.cot_parameters())
+        n_plain = sum(p.numel() for p in w_plain.cot_parameters())
+        rel_err = abs(n_plain - n_full) / float(n_full)
+        assert rel_err <= 0.03, f"d={d}, h={h}: plain={n_plain} vs full={n_full} ({rel_err:.4%})"

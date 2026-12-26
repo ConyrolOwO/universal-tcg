@@ -2,21 +2,25 @@
 
 本模块负责打通 `Feat4EnvPool(enable_privileged=True, enable_transition=True)` 采集帧
 及 ArenaBar 人类重放帧到 `CoTTrainer.fit(train_batches, val_batches)` 的最后一公里：
-1. 从特权暗区特征（对齐 Rust `privileged.rs` 20 列 ABI 或卡牌字典回退）与同局后续轨迹
-   自动推导 10 维 `[OPP_READ]` 威胁真值（6 维即时手牌/盖伏 + 4 维未来回溯响应/反转/抢分）；
+1. 从特权暗区特征（对齐 Rust `privileged.rs` 20 列 ABI 或卡牌字典回退）与同局优先权/交锋窗口
+   回溯自动推导 10 维 `[OPP_READ]` 威胁真值（严格分离「拥有」「当前合法可用」「交锋可翻盘」，
+   并通过 `InZone` 关系图与内核 `history_event` 精确区分单位被击杀与撤退/回手）；
 2. 按公开赛点距、进攻意图与回合末剩余可用资源自动生成 6 类 `[STANCE]` 与 4 档 `[RESERVE]` 弱标签；
-3. 从同局真实后续步抽取 4 槽 2 层 `[BRANCH_PLAN]` 目标（`ROOT_STEP`、`IF_OPP_PASS_1/2`、
-   `IF_OPP_DISRUPTS`），对未观测到的反事实分支严格置位 `plan_step_mask=0.0` 防噪声污染，
-   并完整透传 `abstained` 弃权掩码；
+3. 从同局真实后续步抽取 4 槽树形 `[BRANCH_PLAN]` 目标（`ROOT_STEP`、`IF_OPP_PASS_1/2`、
+   `IF_OPP_DISRUPTS`），基于帧内公开实体稳定身份将未来帧实体指针精确重映射回当前帧（硬断言
+   跨帧 `definition` 错位为 0），不可映射或同名多副本无法消歧时严格置位 `plan_ptr_mask=0.0`
+   同时保留 `plan_step_mask=1.0` 继续监督动词，未观测分支严格屏蔽，完整透传 `abstained`；
 4. 提供 `series` / 整局级 80/20 零泄漏切分与纯张量安全（`weights_only=True` 兼容）的 `.pt` 快照读写。
 """
 
 from __future__ import annotations
 
+import json
 import os
 import tempfile
 from collections import Counter
 from collections.abc import Mapping, Sequence
+from collections.abc import Set as AbstractSet
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -41,27 +45,75 @@ from tcg_ai.common.models.cot_v8 import (
     PlanBranchSlot,
     PlanVerb,
     StanceKind,
+    count_false_pass_plan_labels,
+    map_wire_verb_to_plan_verb,
 )
 from tcg_ai.common.training.cot_trainer import CoTBatch
+from tcg_ai.games.riftbound.evaluation.human_calibration import canonical_mainboard_signature
 
-COT_DATASET_SNAPSHOT_VERSION = "cot_v8_dataset_snapshot.v1"
+COT_DATASET_SNAPSHOT_VERSION = "cot_v8_dataset_snapshot.v2"
+COT_DATASET_LEGACY_V1_VERSION = "cot_v8_dataset_snapshot.v1"
 
-# 稳定 `feat4` 全局与玩家头列索引（严格对齐 `common.features.batch.FEAT4_COLUMNS`）。
+# 稳定 `feat4` 全局、玩家、Token 头与历史列索引（严格对齐 `common.features.batch.FEAT4_COLUMNS`）。
 _G_TURN = FEAT4_COLUMNS["global"].index("turn")
 _G_IS_MY_TURN = FEAT4_COLUMNS["global"].index("is_my_turn")
 _G_WINDOW_TYPE = FEAT4_COLUMNS["global"].index("window_type")
 _G_CHAIN_LEN = FEAT4_COLUMNS["global"].index("chain_len")
+_G_STEPS_IN_TURN = FEAT4_COLUMNS["global"].index("steps_in_turn")
 _G_SHOWDOWN_SITE = FEAT4_COLUMNS["global"].index("showdown_site")
 _G_IS_CHAIN_WINDOW = FEAT4_COLUMNS["global"].index("is_chain_window")
 
 _P_SCORE = FEAT4_COLUMNS["global_player"].index("score")
 _P_DIST_TO_WIN = FEAT4_COLUMNS["global_player"].index("distance_to_win")
 _P_AVAIL_RES = FEAT4_COLUMNS["global_player"].index("available_resources")
+_P_GRAVEYARD_COUNT = FEAT4_COLUMNS["global_player"].index("graveyard_count")
 _P_CONCEALED = FEAT4_COLUMNS["global_player"].index("concealed_count")
 
+_TH_KIND = FEAT4_COLUMNS["token_header"].index("kind")
+_TH_ROLE = FEAT4_COLUMNS["token_header"].index("role")
+_TH_LOCAL_POS = FEAT4_COLUMNS["token_header"].index("local_position")
+_TH_DEFINITION = FEAT4_COLUMNS["token_header"].index("definition")
+
+_E_CURR_ATK = FEAT4_COLUMNS["entity_dyn"].index("curr_atk")
+_E_DAMAGE_TAKEN = FEAT4_COLUMNS["entity_dyn"].index("damage_taken")
 _E_IS_OWN = FEAT4_COLUMNS["entity_dyn"].index("is_own")
 _E_IS_RESOURCE = FEAT4_COLUMNS["entity_dyn"].index("is_resource_card")
+_E_IS_EXHAUSTED = FEAT4_COLUMNS["entity_dyn"].index("is_exhausted")
+_E_IS_FACE_DOWN_HIDDEN = FEAT4_COLUMNS["entity_dyn"].index("is_face_down_hidden")
+_E_CONTROLLER_IS_OWN = FEAT4_COLUMNS["entity_dyn"].index("controller_is_own")
+_E_CONCEALED_SLOTS_OPP = FEAT4_COLUMNS["entity_dyn"].index("concealed_slots_opp")
 _E_ZONE_KIND = FEAT4_COLUMNS["entity_dyn"].index("zone_kind")
+
+_H_VERB = FEAT4_COLUMNS["history_event"].index("verb")
+_H_ACTOR_IS_OWN = FEAT4_COLUMNS["history_event"].index("actor_is_own")
+_H_TURNS_AGO = FEAT4_COLUMNS["history_event"].index("turns_ago")
+_H_STEPS_AGO = FEAT4_COLUMNS["history_event"].index("steps_ago")
+_H_SCORE_DELTA = FEAT4_COLUMNS["history_event"].index("score_delta")
+_H_UNITS_DESTROYED = FEAT4_COLUMNS["history_event"].index("units_destroyed")
+
+# Rust `common/features/mod.rs` 稳定 `TokenKind` / `EntityRole` / `Relation` 枚举编码。
+_TK_GAME_STATE = 0
+_TK_PLAYER = 1
+_TK_LEGEND_CHAMPION = 2
+_TK_BASE = 3
+_TK_BATTLEFIELD = 4
+_TK_HAND = 5
+_TK_CHAIN = 6
+_TK_TEMPORARY = 7
+_TK_GRAVEYARD = 8
+_TK_HISTORY = 9
+_TK_CARD = 10
+_TK_CHAIN_ITEM = 11
+_TK_EVENT = 12
+_TK_CHOICE_OPTION = 13
+
+_ROLE_UNIT = 0
+_REL_IN_ZONE_FWD = 1  # `1 << (Relation::InZone as u8)`
+
+_BOARD_CONTAINER_KINDS = frozenset({_TK_BASE, _TK_BATTLEFIELD})
+_OWNER_SCOPED_CONTAINER_KINDS = frozenset({_TK_PLAYER, _TK_LEGEND_CHAMPION, _TK_BASE, _TK_HAND, _TK_GRAVEYARD})
+_GLOBAL_SINGLETON_KINDS = frozenset({_TK_GAME_STATE, _TK_CHAIN, _TK_HISTORY})
+_EPHEMERAL_TOKEN_KINDS = frozenset({_TK_EVENT, _TK_CHOICE_OPTION})
 
 # Rust `privileged.rs` 20 维 `priv_feat` 列索引契约。
 _PRIV_KIND_OPP_HAND = 0
@@ -69,35 +121,34 @@ _PRIV_KIND_OPP_CONCEALED = 2
 _PRIV_ENERGY_NORM = 8
 _PRIV_MIGHT_NORM = 10
 _PRIV_CAN_AFFORD = 11
+_PRIV_BF_SLOT_START = 12
+_PRIV_BF_SLOT_END = 15
 _PRIV_IS_UNIT = 15
 _PRIV_IS_SPELL = 16
 _PRIV_IS_REACTION = 18
 _PRIV_IS_HIDDEN = 19
 
-# 对齐 `feat4` 稳定动词编号（与 `error_miner.py` 保持一致）。
+# 对齐 `feat4` 稳定动词编号（底层动词 → `PlanVerb` 统一委托 `cot_v8.map_wire_verb_to_plan_verb`）。
 _VERB_STOP = 0
 _VERB_PASS = 1
 _VERB_END_TURN = 2
-_VERB_PLAY = 5
-_VERB_PLAY_ALT1 = 6
-_VERB_PLAY_ALT2 = 7
 _VERB_HIDE_OR_SET = 8
 _VERB_REVEAL_OR_FLIP = 9
-_VERB_MOVE = 10
-_VERB_ATTACK = 11
-_VERB_BLOCK = 12
-_VERB_EQUIP_OR_ATTACH = 13
-_VERB_ACTIVATE1 = 15
-_VERB_ACTIVATE2 = 16
-_VERB_ACTIVATE3 = 17
 _VERB_RESOURCE_RECYCLE = 19
 
 _PASSIVE_WIRE_VERBS = frozenset({_VERB_STOP, _VERB_PASS, _VERB_END_TURN})
-_PLAY_WIRE_VERBS = frozenset({_VERB_PLAY, _VERB_PLAY_ALT1, _VERB_PLAY_ALT2})
-_MOVE_WIRE_VERBS = frozenset({_VERB_MOVE, _VERB_ATTACK, _VERB_BLOCK})
-_ACTIVATE_WIRE_VERBS = frozenset({_VERB_EQUIP_OR_ATTACH, _VERB_ACTIVATE1, _VERB_ACTIVATE2, _VERB_ACTIVATE3})
+_COMMIT_PLAN_VERBS = frozenset({PlanVerb.PLAY, PlanVerb.MOVE, PlanVerb.ACTIVATE})
 
+_WINDOW_MAIN = 0
+_SHOWDOWN_ONLY_WINDOWS = frozenset({1, 2})
 _SHOWDOWN_WINDOWS = frozenset({1, 2, 3})
+
+_UNMAPPABLE_REASON_KEYS: tuple[str, ...] = (
+    "missing_or_newly_drawn",
+    "ambiguous_duplicate",
+    "ephemeral_or_hidden",
+    "implausible_zone_transition",
+)
 
 # `feat4` 19 张核心表按偏移类型分组，用于单帧观察安全拼接。
 _TOKEN_INDEXED_TABLES = (
@@ -140,6 +191,19 @@ class CoTEpisodeFrame:
         explicit_opp_threats: 可选预计算 10 维威胁标签 `[10]`（覆盖自动推导）。
         explicit_counterfactual: 可选成对反事实分支监督字典（含 `opp_read`、`stance`、
             `reserve`、`plan_verbs`、`plan_ptrs`、`act_probs`、`value_target`）。
+        v_pass_target: 可选 V8.6 搜索教师对手不响应主线期望胜率目标 `[0, 1]`。
+        v_disrupt_target: 可选 V8.6 搜索教师对手反制分支期望胜率目标 `[0, 1]`。
+        explicit_plan_ptr_mask: 可选显式 4 槽指针监督掩码 `[4]`。
+        cand_p_disrupt_targets: 可选候选条件化对手反制概率目标 `[K]`。
+        cand_v_pass_targets: 可选候选条件化不被反制期望胜率目标 `[K]`。
+        cand_v_disrupt_targets: 可选候选条件化被反制期望胜率目标 `[K]`。
+        cand_branch_masks: 可选候选条件化分支有效掩码 `[K, ...]`。
+        action_supervision_mask: 可选帧级动作与公开胜率监督开关（缺省回退 `not abstained`）。
+        unique_root_plan_mask: 可选帧级唯一根规划/姿态/留费监督开关（缺省回退 `not abstained`）。
+        branch_supervision_mask: 可选帧级分支价值监督开关（缺省回退 `not abstained`）。
+        has_privileged_opp_obs: 可选显式标记当前帧是否具备真实对手特权暗区观测；设为 `False` 或缺省且
+            无特权输入时，前 6 维即时读牌掩码自动置 `0.0` 防假负例污染。
+        opp_read_mask: 可选显式 10 维读牌有效监督掩码 `[10]`（覆盖自动推导）。
     """
 
     obs: Mapping[str, Any]
@@ -160,6 +224,18 @@ class CoTEpisodeFrame:
     end_of_turn_open_resources: int | None = None
     explicit_opp_threats: np.ndarray | None = None
     explicit_counterfactual: Mapping[str, Any] | None = None
+    v_pass_target: float | None = None
+    v_disrupt_target: float | None = None
+    explicit_plan_ptr_mask: np.ndarray | None = None
+    cand_p_disrupt_targets: np.ndarray | None = None
+    cand_v_pass_targets: np.ndarray | None = None
+    cand_v_disrupt_targets: np.ndarray | None = None
+    cand_branch_masks: np.ndarray | None = None
+    action_supervision_mask: bool | None = None
+    unique_root_plan_mask: bool | None = None
+    branch_supervision_mask: bool | None = None
+    has_privileged_opp_obs: bool | None = None
+    opp_read_mask: np.ndarray | None = None
 
 
 @dataclass(frozen=True)
@@ -202,6 +278,10 @@ class CoTDatasetConfig:
         shuffle: 是否在构建训练集批次前打乱帧序。
         drop_last: 是否丢弃末尾不足 `batch_size` 的余批。
         model_config: 可选 `V4ModelConfig`，用于 `adapt_batch` 按桶分页对齐。
+        supervise_followup_ptrs: 是否对后续规划槽（`IF_OPP_PASS_1/2` 与 `IF_OPP_DISRUPTS`）
+            启用跨帧实体指针监督；设为 `False` 时仅监督根指针与 4 槽动作动词。
+        exclude_ood_deck_signatures: 可选 OOD 留出构筑规范主牌 SHA-256 签名黑名单；
+            非空时自动按牌表内容签名过滤命中任意 OOD 构筑的对局。
     """
 
     batch_size: int = 32
@@ -213,6 +293,8 @@ class CoTDatasetConfig:
     shuffle: bool = True
     drop_last: bool = False
     model_config: V4ModelConfig | None = None
+    supervise_followup_ptrs: bool = True
+    exclude_ood_deck_signatures: frozenset[str] | None = None
 
     def __post_init__(self) -> None:
         if self.batch_size < 1:
@@ -226,6 +308,49 @@ class CoTDatasetConfig:
 
 
 @dataclass(frozen=True)
+class FrameEntityIdentity:
+    """单帧公开 `feat4` Token 的稳定公开身份描述，用于跨帧实体指针精确重映射
+
+    Attributes:
+        token_idx: 该实体在当前帧内的 Token 索引。
+        kind: `TokenKind` 枚举编号（`0..13`）。
+        role: `EntityRole` 枚举编号（`0..7`）。
+        local_position: 槽内局部位置编号。
+        definition: 公开卡牌定义编号（隐藏或无卡面时为 `-1`）。
+        is_own: 是否归属当前视角行动方（`0` 或 `1`）。
+        controller_is_own: 控制器是否归属当前视角行动方（`-1`/`0`/`1`）。
+        in_zone_kind: 经 `rel_bitmask_u16` `InZone` 位解析得到的父容器 `TokenKind`（无父容器为 `-1`）。
+        in_zone_def: 父容器定义编号（如具体战场卡定义，缺省 `-1`）。
+        in_zone_ordinal: 父容器在同类型容器中的序位（如第 `0`/`1`/`2` 个战场，缺省 `-1`）。
+        in_zone_is_own: 父容器归属标记（`-1`/`0`/`1`）。
+        kind_ordinal: 当前 Token 在同 `TokenKind` 中的 0-based 序位。
+        is_face_down_hidden: 是否为盖伏面朝下状态（`0` 或 `1`）。
+        curr_atk: 当前可见战力值。
+        damage_taken: 当前已受伤害值。
+        is_exhausted: 是否处于横置耗尽状态（`0` 或 `1`）。
+        zone_kind_attr: 仅对声明式临时容器有意义的 `entity_dyn.zone_kind` 原始值。
+    """
+
+    token_idx: int
+    kind: int
+    role: int
+    local_position: int
+    definition: int
+    is_own: int
+    controller_is_own: int
+    in_zone_kind: int
+    in_zone_def: int
+    in_zone_ordinal: int
+    in_zone_is_own: int
+    kind_ordinal: int
+    is_face_down_hidden: int
+    curr_atk: int
+    damage_taken: int
+    is_exhausted: int
+    zone_kind_attr: int
+
+
+@dataclass(frozen=True)
 class DerivedFrameLabels:
     """从单局轨迹推导出的单帧全套 V8.5 监督目标
 
@@ -234,11 +359,23 @@ class DerivedFrameLabels:
         stance: 6 类战略姿态标签（`0..5`）。
         reserve: 4 档计划留费桶标签（`0..3`）。
         plan_verbs: 4 槽条件浅树动词标签 `[4]`。
-        plan_ptrs: 4 槽条件浅树指针标签 `[4]`（`-1` 表示无指针）。
-        plan_step_mask: 4 槽有效监督掩码 `[4]`（未观测分支严格为 `0.0`）。
+        plan_ptrs: 4 槽条件浅树主实体指针标签 `[4]`（均已重映射至当前帧坐标，`-1` 表示无指针或已屏蔽）。
+        plan_step_mask: 4 槽动作动词有效监督掩码 `[4]`（未观测分支严格为 `0.0`）。
         act_teacher_probs: 帧内归一动作目标分布 `[K]`。
         value_target: 公开胜率监督目标标量 `[0, 1]`。
         abstained: 不确定度弃权布尔标记。
+        plan_ptr_mask: 4 槽实体指针有效监督掩码 `[4]`（不可映射或关闭后续指针监督时置 `0.0` 屏蔽指针 CE）。
+        plan_secondary_ptrs: 4 槽双指针动作（如 `Move(unit, battlefield)`）目标指针重映射结果 `[4]`。
+        plan_secondary_ptr_mask: 4 槽目标指针有效监督掩码 `[4]`。
+        v_pass_target: 可选对手不响应主线期望价值目标 `[0, 1]`。
+        v_disrupt_target: 可选对手反制分支期望价值目标 `[0, 1]`。
+        v_branch_mask: 双分支价值有效掩码 `[2]`（`[has_v_pass, has_v_disrupt]`）。
+        plan_wire_verbs: 4 槽底层 `feat4` 动词编号 `[4]`（用于零误标 `PASS_BAIT` 硬审计）。
+        action_supervision_mask: 可选帧级动作监督布尔标记。
+        unique_root_plan_mask: 可选帧级唯一根规划监督布尔标记。
+        branch_supervision_mask: 可选帧级分支价值监督布尔标记。
+        opp_read_mask: 10 维读牌有效监督掩码 `[10]`（无特权暗区观测时前 6 维为 `0.0`，后 4 维为 `1.0`）。
+        ptr_audit: 本帧跨帧指针重映射与双指针审计计数快照。
     """
 
     opp_threats: np.ndarray
@@ -250,6 +387,18 @@ class DerivedFrameLabels:
     act_teacher_probs: np.ndarray
     value_target: float
     abstained: bool
+    plan_ptr_mask: np.ndarray = field(default_factory=lambda: np.zeros(PLAN_SLOTS, dtype=np.float32))
+    plan_secondary_ptrs: np.ndarray = field(default_factory=lambda: np.full(PLAN_SLOTS, -1, dtype=np.int64))
+    plan_secondary_ptr_mask: np.ndarray = field(default_factory=lambda: np.zeros(PLAN_SLOTS, dtype=np.float32))
+    v_pass_target: float | None = None
+    v_disrupt_target: float | None = None
+    v_branch_mask: np.ndarray = field(default_factory=lambda: np.zeros(2, dtype=np.float32))
+    plan_wire_verbs: np.ndarray = field(default_factory=lambda: np.full(PLAN_SLOTS, -1, dtype=np.int64))
+    action_supervision_mask: bool | None = None
+    unique_root_plan_mask: bool | None = None
+    branch_supervision_mask: bool | None = None
+    opp_read_mask: np.ndarray = field(default_factory=lambda: np.ones(NUM_OPP_THREAT_DIMS, dtype=np.float32))
+    ptr_audit: Mapping[str, Any] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -266,7 +415,15 @@ class CoTDatasetStats:
         threat_pos_rates: 10 维对手威胁正例占比映射。
         stance_counts: 6 类战略姿态样本计数映射。
         reserve_counts: 4 档留费桶样本计数映射。
-        plan_slot_coverage: 4 个条件浅树槽位的有效监督掩码覆盖率。
+        plan_slot_coverage: 4 个条件浅树槽位的有效动词监督掩码覆盖率。
+        ptr_remap_audit: 跨帧实体指针与双指针重映射全量审计报告（硬断言 `definition_mismatch_count == 0`）。
+        branch_coverage: 规范四分支覆盖率摘要（`root` / `pass1` / `pass2` / `disrupt`）。
+        ptr_valid_rate: 后续实体指针成功重映射有效率。
+        ptr_masked_rate: 后续实体指针因不可映射或关闭监督被屏蔽比例。
+        legal_disruption_rate: 当前优先权/交锋窗内对手实际合法反制率。
+        abstained_rate: 教师不确定度弃权帧占比。
+        rejection_reasons: 帧级与指针级拒收/过滤原因计数统计。
+        false_pass_label_count: 已激活规划槽中误标为 `PASS_BAIT` 但底层动词非 `Pass(1)` 的总数（硬断言 `== 0`）。
     """
 
     num_episodes: int
@@ -279,14 +436,52 @@ class CoTDatasetStats:
     stance_counts: dict[str, int]
     reserve_counts: dict[str, int]
     plan_slot_coverage: dict[str, float]
+    ptr_remap_audit: dict[str, Any] = field(default_factory=dict)
+    branch_coverage: dict[str, float] = field(default_factory=dict)
+    ptr_valid_rate: float = 1.0
+    ptr_masked_rate: float = 0.0
+    legal_disruption_rate: float = 0.0
+    abstained_rate: float = 0.0
+    rejection_reasons: dict[str, int] = field(default_factory=dict)
+    false_pass_label_count: int = 0
+
+    def to_audit_dict(self) -> dict[str, Any]:
+        """导出可严格零 NaN JSON 序列化的完整可审计统计字典"""
+        return {
+            "snapshot_version": COT_DATASET_SNAPSHOT_VERSION,
+            "num_episodes": self.num_episodes,
+            "num_series": self.num_series,
+            "num_frames": self.num_frames,
+            "num_batches": self.num_batches,
+            "abstained_frames": self.abstained_frames,
+            "abstained_rate": self.abstained_rate,
+            "counterfactual_frames": self.counterfactual_frames,
+            "branch_coverage": dict(self.branch_coverage),
+            "plan_slot_coverage": dict(self.plan_slot_coverage),
+            "ptr_valid_rate": self.ptr_valid_rate,
+            "ptr_masked_rate": self.ptr_masked_rate,
+            "legal_disruption_rate": self.legal_disruption_rate,
+            "false_pass_label_count": self.false_pass_label_count,
+            "rejection_reasons": dict(self.rejection_reasons),
+            "ptr_remap_audit": dict(self.ptr_remap_audit),
+            "threat_pos_rates": dict(self.threat_pos_rates),
+            "stance_counts": dict(self.stance_counts),
+            "reserve_counts": dict(self.reserve_counts),
+        }
 
 
 @dataclass(frozen=True)
 class _FramePublicSummary:
-    """内部使用的单帧公开盘面与动作摘要"""
+    """内部使用的单帧公开盘面、历史与动作摘要"""
 
     actor: int
     turn: int
+    window_type: int
+    chain_len: int
+    steps_in_turn: int
+    showdown_site: int
+    showdown_bf_slot: int
+    showdown_site_has_opp_concealed: bool | None
     is_my_turn: bool
     is_showdown: bool
     is_chain_window: bool
@@ -296,11 +491,20 @@ class _FramePublicSummary:
     opp_dist_to_win: int
     own_avail_res: int
     opp_avail_res: int
+    own_grave_count: int
+    opp_grave_count: int
     opp_concealed: int
     own_board_units: int
+    opp_board_units: int
+    own_grave_units: int
+    opp_grave_units: int
+    bf_controllers: tuple[int, ...]
+    has_history_events: bool
+    history_rows: tuple[tuple[int, int, int, int, int, int], ...]
     num_cands: int
     chosen_wire_verb: int
     chosen_ptr: int
+    chosen_secondary_ptr: int
     is_passive: bool
 
 
@@ -323,17 +527,37 @@ def _candidate_path(sequences: PackedPaths, cand_idx: int) -> np.ndarray:
     return syms[a:z]
 
 
-def _extract_wire_verb_and_ptr(path: np.ndarray) -> tuple[int, int]:
-    """从规范路径 `[L, 4]` 提取主动作动词与首个实体指针（无指针返回 `-1`）"""
+def _extract_wire_verb_and_ptrs(path: np.ndarray) -> tuple[int, int, int]:
+    """从规范路径 `[L, 4]` 提取主动作动词、主体实体指针与目标实体指针（缺失为 `-1`）"""
     verb = _VERB_STOP
-    ptr = -1
+    primary_ptr = -1
+    secondary_ptr = -1
     for row in path:
         kind, value = int(row[0]), int(row[1])
         if kind == 0 and verb == _VERB_STOP:
             verb = value
-        elif kind == 1 and ptr < 0:
-            ptr = value
-    return verb, ptr
+        elif kind == 1:
+            if primary_ptr < 0:
+                primary_ptr = value
+            elif secondary_ptr < 0:
+                secondary_ptr = value
+    return verb, primary_ptr, secondary_ptr
+
+
+def _extract_wire_verb_and_ptr(path: np.ndarray) -> tuple[int, int]:
+    """从规范路径 `[L, 4]` 提取主动作动词与首个实体指针（无指针返回 `-1`）"""
+    verb, primary_ptr, _ = _extract_wire_verb_and_ptrs(path)
+    return verb, primary_ptr
+
+
+def _wire_verb_to_plan_verb(verb: int, *, reserve_bucket: int = 0) -> int | None:
+    """将 `feat4` 底层动作动词统一经 `cot_v8.map_wire_verb_to_plan_verb` 映射（未映射动词返回 `None`）"""
+    mapped = map_wire_verb_to_plan_verb(verb)
+    if mapped is None:
+        return None
+    if mapped == PlanVerb.HOLD_DEFEND:
+        return int(PlanVerb.HOLD_DEFEND) if reserve_bucket >= 1 else int(PlanVerb.END_PLAN)
+    return int(mapped)
 
 
 def wire_path_to_plan_step(
@@ -348,31 +572,342 @@ def wire_path_to_plan_step(
         reserve_bucket: 当前或回合末留费桶（`0..3`），用于区分主动结束与留费转守。
 
     Returns:
-        `(plan_verb_id, entity_ptr)`，无指针时 `entity_ptr == -1`。
+        `(plan_verb_id, entity_ptr)`；未映射动词回退占位 `PlanVerb.END_PLAN`（绝不写 `PASS_BAIT`）且指针为 `-1`。
     """
     arr = np.asarray(path, dtype=np.int64)
     if arr.ndim != 2 or arr.shape[1] != 4:
         return int(PlanVerb.END_PLAN), -1
-    verb, ptr = _extract_wire_verb_and_ptr(arr)
-    if verb in _PLAY_WIRE_VERBS:
-        return int(PlanVerb.PLAY), ptr
-    if verb in _MOVE_WIRE_VERBS:
-        return int(PlanVerb.MOVE), ptr
-    if verb in _ACTIVATE_WIRE_VERBS:
-        return int(PlanVerb.ACTIVATE), ptr
-    if verb == _VERB_REVEAL_OR_FLIP:
-        return int(PlanVerb.REVEAL_FLIP), ptr
-    if verb == _VERB_HIDE_OR_SET:
-        return int(PlanVerb.HIDE_SET), ptr
-    if verb == _VERB_PASS:
-        return int(PlanVerb.PASS_BAIT), -1
-    if verb == _VERB_END_TURN:
-        return (int(PlanVerb.HOLD_DEFEND) if reserve_bucket >= 1 else int(PlanVerb.END_PLAN)), -1
-    return int(PlanVerb.END_PLAN), -1
+    verb, ptr, _ = _extract_wire_verb_and_ptrs(arr)
+    plan_verb = _wire_verb_to_plan_verb(verb, reserve_bucket=reserve_bucket)
+    if plan_verb is None or plan_verb in {int(PlanVerb.PASS_BAIT), int(PlanVerb.HOLD_DEFEND), int(PlanVerb.END_PLAN)}:
+        return (int(PlanVerb.END_PLAN) if plan_verb is None else plan_verb), -1
+    return plan_verb, ptr
+
+
+def _wire_path_to_plan_step_dual(
+    path: np.ndarray | Sequence[Sequence[int]],
+    *,
+    reserve_bucket: int = 0,
+) -> tuple[int, int | None, int, int]:
+    """将 `feat4` 规范动作路径映射为 `(raw_wire_verb, plan_verb_or_none, primary_ptr, secondary_ptr)` 四元组"""
+    arr = np.asarray(path, dtype=np.int64)
+    if arr.ndim != 2 or arr.shape[1] != 4:
+        return -1, None, -1, -1
+    verb, p1, p2 = _extract_wire_verb_and_ptrs(arr)
+    plan_verb = _wire_verb_to_plan_verb(verb, reserve_bucket=reserve_bucket)
+    if plan_verb is None or plan_verb in {int(PlanVerb.PASS_BAIT), int(PlanVerb.HOLD_DEFEND), int(PlanVerb.END_PLAN)}:
+        return verb, plan_verb, -1, -1
+    return verb, plan_verb, p1, p2
+
+
+def extract_frame_entity_identities(obs: Mapping[str, Any]) -> list[FrameEntityIdentity]:
+    """从单帧公开 `feat4` 观察提取全部 Token 的稳定公开身份（含 `InZone` 容器归属）
+
+    Args:
+        obs: 单帧公开 `feat4` 观察字典。
+
+    Returns:
+        与 `token_header` 行序一一对应的 `FrameEntityIdentity` 列表。
+    """
+    inner = _unwrap_obs(obs)
+    headers = np.asarray(inner["token_header"], dtype=np.int64)
+    entities = np.asarray(inner["entity_dyn"], dtype=np.int64)
+    n_tok = int(headers.shape[0])
+    if n_tok == 0:
+        return []
+    rel_flat = np.asarray(inner["rel_bitmask_u16"], dtype=np.uint16)
+    rel_mat = rel_flat.reshape(n_tok, n_tok) if rel_flat.size == n_tok * n_tok else np.zeros((n_tok, n_tok), np.uint16)
+
+    kind_ordinals = np.zeros(n_tok, dtype=np.int64)
+    kind_counter: Counter[int] = Counter()
+    for t in range(n_tok):
+        k = int(headers[t, _TH_KIND])
+        kind_ordinals[t] = kind_counter[k]
+        kind_counter[k] += 1
+
+    # 对每个 Token 按 `Relation::InZone` 位 (`rel_mat[tok, zone] & 1`) 查其所属容器。
+    in_zone_mask = (rel_mat & _REL_IN_ZONE_FWD) != 0
+    identities: list[FrameEntityIdentity] = []
+    for t in range(n_tok):
+        parents = np.flatnonzero(in_zone_mask[t])
+        if parents.size > 0:
+            z = int(parents[0])
+            iz_kind = int(headers[z, _TH_KIND])
+            iz_def = int(headers[z, _TH_DEFINITION])
+            iz_ord = int(kind_ordinals[z])
+            iz_own = int(entities[z, _E_IS_OWN])
+        else:
+            iz_kind = -1
+            iz_def = -1
+            iz_ord = -1
+            iz_own = -1
+
+        identities.append(
+            FrameEntityIdentity(
+                token_idx=t,
+                kind=int(headers[t, _TH_KIND]),
+                role=int(headers[t, _TH_ROLE]),
+                local_position=int(headers[t, _TH_LOCAL_POS]),
+                definition=int(headers[t, _TH_DEFINITION]),
+                is_own=int(entities[t, _E_IS_OWN]),
+                controller_is_own=int(entities[t, _E_CONTROLLER_IS_OWN]),
+                in_zone_kind=iz_kind,
+                in_zone_def=iz_def,
+                in_zone_ordinal=iz_ord,
+                in_zone_is_own=iz_own,
+                kind_ordinal=int(kind_ordinals[t]),
+                is_face_down_hidden=int(entities[t, _E_IS_FACE_DOWN_HIDDEN]),
+                curr_atk=int(entities[t, _E_CURR_ATK]),
+                damage_taken=int(entities[t, _E_DAMAGE_TAKEN]),
+                is_exhausted=int(entities[t, _E_IS_EXHAUSTED]),
+                zone_kind_attr=int(entities[t, _E_ZONE_KIND]),
+            )
+        )
+    return identities
+
+
+def _is_plausible_card_zone_lineage(cur_zone: int, fut_zone: int) -> bool:
+    """判断同一实体卡牌从当前帧区域到同回合未来帧区域的物理迁移是否合理"""
+    if cur_zone < 0 or fut_zone < 0 or cur_zone == fut_zone:
+        return True
+    if fut_zone == _TK_HAND:
+        # 未来帧仍在手牌中的牌，若当前帧不在手牌则极可能是新抽到的另一张同名副本。
+        return False
+    if fut_zone == _TK_LEGEND_CHAMPION:
+        return False
+    if cur_zone in {_TK_GRAVEYARD, _TK_TEMPORARY}:
+        return False
+    if cur_zone == _TK_HAND:
+        return fut_zone in {_TK_BASE, _TK_BATTLEFIELD, _TK_GRAVEYARD, _TK_TEMPORARY}
+    if cur_zone == _TK_LEGEND_CHAMPION:
+        return fut_zone in {_TK_BASE, _TK_BATTLEFIELD, _TK_GRAVEYARD}
+    if cur_zone in _BOARD_CONTAINER_KINDS:
+        return fut_zone in {_TK_BASE, _TK_BATTLEFIELD, _TK_GRAVEYARD}
+    return False
+
+
+def remap_entity_ptr(
+    cur_identities: Sequence[FrameEntityIdentity],
+    fut_identities: Sequence[FrameEntityIdentity],
+    fut_ptr: int,
+    *,
+    same_viewer: bool = True,
+) -> tuple[int, str]:
+    """将未来帧的实体指针 `fut_ptr` 精确唯一重映射回当前帧 Token 索引
+
+    仅当目标在当前帧唯一命中且通过 `TokenKind` 与 `definition` 硬一致性检验时返回
+    `(cur_idx, "ok")`；新抽卡牌、衍生物、临时选项或无法消歧的同名多副本一律返回
+    `(-1, reason)`，绝不输出错位索引。
+
+    Args:
+        cur_identities: 当前帧公开实体身份列表。
+        fut_identities: 未来帧公开实体身份列表。
+        fut_ptr: 未来帧动作路径中的实体 Token 索引。
+        same_viewer: 两帧是否处于同一观察席位视角（默认 `True`）。
+
+    Returns:
+        `(mapped_cur_ptr, status)`，映射成功时 `status == "ok"` 且 `mapped_cur_ptr >= 0`。
+    """
+    if fut_ptr < 0 or fut_ptr >= len(fut_identities):
+        return -1, "missing_or_newly_drawn"
+    f = fut_identities[fut_ptr]
+    f_own = f.is_own if same_viewer else (1 - f.is_own)
+
+    def _finalize(cand: FrameEntityIdentity) -> tuple[int, str]:
+        if cand.kind != f.kind:
+            raise AssertionError(f"remapped TokenKind mismatch: cur={cand.kind} vs fut={f.kind}")
+        if f.definition >= 0 and cand.definition != f.definition:
+            raise AssertionError(f"remapped definition mismatch: cur={cand.definition} vs fut={f.definition}")
+        return cand.token_idx, "ok"
+
+    # 1) 帧内临时提示选项与历史事件绝不跨帧映射。
+    if f.kind in _EPHEMERAL_TOKEN_KINDS:
+        return -1, "ephemeral_or_hidden"
+
+    # 2) 连锁项仅在当前帧已存在且定义/位置/归属唯一一致时允许重映射。
+    if f.kind == _TK_CHAIN_ITEM:
+        if f.definition < 0:
+            return -1, "ephemeral_or_hidden"
+        matches = [
+            c
+            for c in cur_identities
+            if c.kind == _TK_CHAIN_ITEM
+            and c.definition == f.definition
+            and c.is_own == f_own
+            and c.local_position == f.local_position
+        ]
+        return _finalize(matches[0]) if len(matches) == 1 else (-1, "ephemeral_or_hidden")
+
+    # 3) 战场容器：`is_own`/`controller_is_own` 可随易主变化，按 `(definition, local_position, kind_ordinal)` 精确匹配。
+    if f.kind == _TK_BATTLEFIELD:
+        exact = [
+            c
+            for c in cur_identities
+            if c.kind == _TK_BATTLEFIELD
+            and c.definition == f.definition
+            and c.local_position == f.local_position
+            and c.kind_ordinal == f.kind_ordinal
+        ]
+        if len(exact) == 1:
+            return _finalize(exact[0])
+        if f.definition >= 0:
+            by_def = [
+                c
+                for c in cur_identities
+                if c.kind == _TK_BATTLEFIELD and c.definition == f.definition and c.local_position == f.local_position
+            ]
+            if len(by_def) == 1:
+                return _finalize(by_def[0])
+            if len(by_def) > 1:
+                return -1, "ambiguous_duplicate"
+        return -1, "missing_or_newly_drawn"
+
+    # 4) 归属作用域固定容器（Player / LegendChampion / Base / Hand / Graveyard）。
+    if f.kind in _OWNER_SCOPED_CONTAINER_KINDS:
+        matches = [
+            c
+            for c in cur_identities
+            if c.kind == f.kind
+            and c.is_own == f_own
+            and c.local_position == f.local_position
+            and c.definition == f.definition
+        ]
+        if len(matches) == 1:
+            return _finalize(matches[0])
+        return -1, ("ambiguous_duplicate" if len(matches) > 1 else "missing_or_newly_drawn")
+
+    # 5) 全局唯一容器（GameState / Chain / History）。
+    if f.kind in _GLOBAL_SINGLETON_KINDS:
+        matches = [c for c in cur_identities if c.kind == f.kind and c.local_position == f.local_position]
+        if len(matches) == 1:
+            return _finalize(matches[0])
+        return -1, ("ambiguous_duplicate" if len(matches) > 1 else "missing_or_newly_drawn")
+
+    # 6) 临时声明区容器。
+    if f.kind == _TK_TEMPORARY:
+        matches = [
+            c
+            for c in cur_identities
+            if c.kind == _TK_TEMPORARY
+            and c.is_own == f_own
+            and c.local_position == f.local_position
+            and c.zone_kind_attr == f.zone_kind_attr
+        ]
+        if len(matches) == 1:
+            return _finalize(matches[0])
+        return -1, ("ambiguous_duplicate" if len(matches) > 1 else "missing_or_newly_drawn")
+
+    # 7) 卡牌实体（`TokenKind::Card == 10`）：先按 `(kind, definition, is_own)` 召回，再校验区域迁移并分级消歧。
+    if f.kind == _TK_CARD:
+        if f.definition < 0:
+            return -1, "ephemeral_or_hidden"
+        same_def = [
+            c for c in cur_identities if c.kind == _TK_CARD and c.definition == f.definition and c.is_own == f_own
+        ]
+        if not same_def:
+            return -1, "missing_or_newly_drawn"
+        plausible = [c for c in same_def if _is_plausible_card_zone_lineage(c.in_zone_kind, f.in_zone_kind)]
+        if not plausible:
+            return -1, "implausible_zone_transition"
+        if len(plausible) == 1:
+            return _finalize(plausible[0])
+
+        # 多副本分级消歧：任一消歧级精确收敛至 1 个候选才接受，绝不猜测。
+        disambiguation_tiers = (
+            lambda c: (
+                c.in_zone_kind == f.in_zone_kind
+                and c.in_zone_ordinal == f.in_zone_ordinal
+                and c.local_position == f.local_position
+                and c.is_face_down_hidden == f.is_face_down_hidden
+            ),
+            lambda c: (
+                c.in_zone_kind == f.in_zone_kind
+                and c.in_zone_ordinal == f.in_zone_ordinal
+                and c.is_face_down_hidden == f.is_face_down_hidden
+            ),
+            lambda c: c.in_zone_kind == f.in_zone_kind and c.local_position == f.local_position,
+            lambda c: c.in_zone_kind == f.in_zone_kind,
+            lambda c: (
+                c.in_zone_kind == f.in_zone_kind
+                and c.in_zone_ordinal == f.in_zone_ordinal
+                and c.curr_atk == f.curr_atk
+                and c.damage_taken == f.damage_taken
+                and c.is_exhausted == f.is_exhausted
+            ),
+        )
+        for pred in disambiguation_tiers:
+            narrowed = [c for c in plausible if pred(c)]
+            if len(narrowed) == 1:
+                return _finalize(narrowed[0])
+        return -1, "ambiguous_duplicate"
+
+    return -1, "missing_or_newly_drawn"
+
+
+def count_board_and_graveyard_units(obs: Mapping[str, Any]) -> tuple[int, int, int, int]:
+    """按 Rust `Relation::InZone` 位精确统计双方场上（Base/Battlefield）与墓地单位数
+
+    彻底废弃错误的 `entity_dyn.zone_kind >= 0` 逻辑，严格解析 `rel_bitmask_u16` 的
+    `Relation::InZone` 正向位（`bits[tok * L + zone] & 1`），仅统计位于
+    `TokenKind::Base (3)`、`TokenKind::Battlefield (4)` 或 `TokenKind::Graveyard (8)` 内
+    的明面非资源单位牌（`TokenKind::Card (10)` 且 `EntityRole::Unit (0)`），
+    并按 `controller_is_own`（缺省 `-1` 时回退 `is_own`）精确区分己方与对手。
+
+    Args:
+        obs: 单帧公开 `feat4` 观察字典。
+
+    Returns:
+        `(own_board_units, opp_board_units, own_grave_units, opp_grave_units)` 四元组。
+    """
+    inner = _unwrap_obs(obs)
+    headers = np.asarray(inner["token_header"], dtype=np.int64)
+    entities = np.asarray(inner["entity_dyn"], dtype=np.int64)
+    n_tok = int(headers.shape[0])
+    if n_tok == 0 or entities.size == 0:
+        return 0, 0, 0, 0
+
+    rel_flat = np.asarray(inner["rel_bitmask_u16"], dtype=np.uint16)
+    if rel_flat.size != n_tok * n_tok:
+        return 0, 0, 0, 0
+    rel_mat = rel_flat.reshape(n_tok, n_tok)
+
+    kinds = headers[:, _TH_KIND]
+    roles = headers[:, _TH_ROLE]
+    is_unit_card = (
+        (kinds == _TK_CARD)
+        & (roles == _ROLE_UNIT)
+        & (entities[:, _E_IS_RESOURCE] == 0)
+        & (entities[:, _E_IS_FACE_DOWN_HIDDEN] == 0)
+    )
+    if not bool(is_unit_card.any()):
+        return 0, 0, 0, 0
+
+    ctrl_col = entities[:, _E_CONTROLLER_IS_OWN]
+    is_own = np.where(ctrl_col >= 0, ctrl_col == 1, entities[:, _E_IS_OWN] == 1)
+
+    board_zones = (kinds == _TK_BASE) | (kinds == _TK_BATTLEFIELD)
+    if bool(board_zones.any()):
+        in_board = ((rel_mat[:, board_zones] & _REL_IN_ZONE_FWD) != 0).any(axis=1)
+        own_board = int(np.count_nonzero(is_unit_card & in_board & is_own))
+        opp_board = int(np.count_nonzero(is_unit_card & in_board & (~is_own)))
+    else:
+        own_board = 0
+        opp_board = 0
+
+    grave_zones = kinds == _TK_GRAVEYARD
+    if bool(grave_zones.any()):
+        in_grave = ((rel_mat[:, grave_zones] & _REL_IN_ZONE_FWD) != 0).any(axis=1)
+        own_grave = int(np.count_nonzero(is_unit_card & in_grave & is_own))
+        opp_grave = int(np.count_nonzero(is_unit_card & in_grave & (~is_own)))
+    else:
+        own_grave = 0
+        opp_grave = 0
+
+    return own_board, opp_board, own_grave, opp_grave
 
 
 def _summarize_public_frame(frame: CoTEpisodeFrame) -> _FramePublicSummary:
-    """从单帧 `feat4` 缓冲与执行动作提取公开盘面摘要"""
+    """从单帧 `feat4` 缓冲、关系图、历史事件与执行动作提取公开盘面摘要"""
     obs = _unwrap_obs(frame.obs)
     glob = np.asarray(obs["global"], dtype=np.int64)
     players = np.asarray(obs["global_player"], dtype=np.int64)
@@ -383,28 +918,60 @@ def _summarize_public_frame(frame: CoTEpisodeFrame) -> _FramePublicSummary:
     p_opp = players[1]
 
     window_type = int(g[_G_WINDOW_TYPE])
-    is_chain = bool(int(g[_G_IS_CHAIN_WINDOW]) != 0 or int(g[_G_CHAIN_LEN]) > 0)
-    is_showdown = bool(window_type in _SHOWDOWN_WINDOWS or int(g[_G_SHOWDOWN_SITE]) >= 0)
+    chain_len = int(g[_G_CHAIN_LEN])
+    steps_in_turn = int(g[_G_STEPS_IN_TURN])
+    showdown_site = int(g[_G_SHOWDOWN_SITE])
+    is_chain = bool(int(g[_G_IS_CHAIN_WINDOW]) != 0 or chain_len > 0 or window_type == 3)
+    is_showdown = bool(window_type in _SHOWDOWN_ONLY_WINDOWS or showdown_site >= 0)
 
+    headers = np.asarray(obs["token_header"], dtype=np.int64)
     entities = np.asarray(obs["entity_dyn"], dtype=np.int64)
-    # 统计己方场上非资源单位数量（用于识别交锋/连锁后是否发生单位击杀）。
-    if entities.size > 0:
-        is_own_ent = entities[:, _E_IS_OWN] == 1
-        is_non_res = entities[:, _E_IS_RESOURCE] == 0
-        # 场上/战场/基地实体均满足 `zone_kind >= 0` 且在公开实体中活跃。
-        zone_active = entities[:, _E_ZONE_KIND] >= 0
-        own_units = int(np.count_nonzero(is_own_ent & is_non_res & zone_active))
-    else:
-        own_units = 0
+    bf_indices = np.flatnonzero(headers[:, _TH_KIND] == _TK_BATTLEFIELD) if headers.size > 0 else np.empty(0, np.int64)
+    bf_controllers = tuple(int(entities[int(b), _E_CONTROLLER_IS_OWN]) for b in bf_indices)
+
+    showdown_bf_slot = -1
+    showdown_site_has_opp_concealed: bool | None = None
+    if showdown_site >= 0 and bf_indices.size > 0:
+        matches = np.flatnonzero(bf_indices == showdown_site)
+        if matches.size > 0:
+            showdown_bf_slot = int(matches[0])
+        if showdown_site < entities.shape[0]:
+            # 仅当任一战场记录了公开盖伏槽计数时才将其作为精确站点线索（兼容极简合成测试 obs）。
+            total_bf_opp_conc = int(entities[bf_indices, _E_CONCEALED_SLOTS_OPP].sum())
+            if total_bf_opp_conc > 0:
+                showdown_site_has_opp_concealed = int(entities[showdown_site, _E_CONCEALED_SLOTS_OPP]) > 0
+
+    own_board, opp_board, own_grave, opp_grave = count_board_and_graveyard_units(obs)
+
+    hist_arr = np.asarray(obs["history_event"], dtype=np.int64)
+    history_rows: list[tuple[int, int, int, int, int, int]] = []
+    if hist_arr.size > 0:
+        for row in hist_arr:
+            history_rows.append(
+                (
+                    int(row[_H_VERB]),
+                    int(row[_H_ACTOR_IS_OWN]),
+                    int(row[_H_TURNS_AGO]),
+                    int(row[_H_STEPS_AGO]),
+                    int(row[_H_SCORE_DELTA]),
+                    int(row[_H_UNITS_DESTROYED]),
+                )
+            )
 
     offsets = np.asarray(frame.sequences["offsets"], dtype=np.int64)
     num_cands = len(offsets) - 1
     chosen_path = _candidate_path(frame.sequences, frame.chosen_cand_idx)
-    chosen_verb, chosen_ptr = _extract_wire_verb_and_ptr(chosen_path)
+    chosen_verb, chosen_ptr, chosen_secondary_ptr = _extract_wire_verb_and_ptrs(chosen_path)
 
     return _FramePublicSummary(
         actor=int(frame.actor),
         turn=int(frame.turn if frame.turn >= 0 else g[_G_TURN]),
+        window_type=window_type,
+        chain_len=chain_len,
+        steps_in_turn=steps_in_turn,
+        showdown_site=showdown_site,
+        showdown_bf_slot=showdown_bf_slot,
+        showdown_site_has_opp_concealed=showdown_site_has_opp_concealed,
         is_my_turn=bool(int(g[_G_IS_MY_TURN]) != 0),
         is_showdown=is_showdown,
         is_chain_window=is_chain,
@@ -414,11 +981,20 @@ def _summarize_public_frame(frame: CoTEpisodeFrame) -> _FramePublicSummary:
         opp_dist_to_win=int(p_opp[_P_DIST_TO_WIN]),
         own_avail_res=int(p_own[_P_AVAIL_RES]),
         opp_avail_res=int(p_opp[_P_AVAIL_RES]),
+        own_grave_count=int(p_own[_P_GRAVEYARD_COUNT]),
+        opp_grave_count=int(p_opp[_P_GRAVEYARD_COUNT]),
         opp_concealed=int(p_opp[_P_CONCEALED]),
-        own_board_units=own_units,
+        own_board_units=own_board,
+        opp_board_units=opp_board,
+        own_grave_units=own_grave,
+        opp_grave_units=opp_grave,
+        bf_controllers=bf_controllers,
+        has_history_events=len(history_rows) > 0,
+        history_rows=tuple(history_rows),
         num_cands=num_cands,
         chosen_wire_verb=chosen_verb,
         chosen_ptr=chosen_ptr,
+        chosen_secondary_ptr=chosen_secondary_ptr,
         is_passive=chosen_verb in _PASSIVE_WIRE_VERBS,
     )
 
@@ -428,13 +1004,22 @@ def derive_immediate_opp_threats(
     *,
     opp_avail_res: int,
     is_showdown: bool,
+    is_chain_window: bool = False,
+    showdown_bf_slot: int = -1,
+    showdown_site_has_opp_concealed: bool | None = None,
 ) -> np.ndarray:
-    """从特权暗区张量或重放暗手元数据推导 6 维即时对手威胁二值标签（索引 `0..5`）
+    """从特权暗区张量或重放暗手元数据推导 6 维非退化即时对手威胁二值标签（索引 `0..5`）
+
+    严格分离「拥有」「当前窗口合法可用且付得起」「能否实质影响交锋结果」，彻底移除退化为公开
+    `opp_concealed > 0` 的 `| is_hidden | (opp_avail_res >= 1)` 捷径与普通 4 攻手牌单位误标。
 
     Args:
         frame: 含 `priv_feat`/`priv_mask` 或 `opp_hand_cards`/`opp_concealed_cards` 的决策帧。
         opp_avail_res: 当前对手公开可用资源数。
-        is_showdown: 当前是否处于交锋/连锁窗口。
+        is_showdown: 当前是否处于交锋窗口。
+        is_chain_window: 当前是否处于连锁响应窗口。
+        showdown_bf_slot: 当前交锋所在战场槽位序位（`0`/`1`/`2`，非交锋时 `-1`）。
+        showdown_site_has_opp_concealed: 公开战场属性是否显示当前交锋点存在对手盖伏牌（未知时 `None`）。
 
     Returns:
         长度为 6 的 `float32` 二值数组，严格对应 `OPP_THREAT_NAMES[:6]`。
@@ -466,61 +1051,89 @@ def derive_immediate_opp_threats(
             energy = active[:, _PRIV_ENERGY_NORM] * 12.0
             might = active[:, _PRIV_MIGHT_NORM] * 12.0
             can_afford = active[:, _PRIV_CAN_AFFORD] > 0.5
-            is_unit = active[:, _PRIV_IS_UNIT] > 0.5
             is_spell = active[:, _PRIV_IS_SPELL] > 0.5
             is_reaction = active[:, _PRIV_IS_REACTION] > 0.5
-            is_hidden = active[:, _PRIV_IS_HIDDEN] > 0.5
 
+            # 0) 真正合法可用且付得起的反应牌（不把普通慢速法术混入反应牌）。
             playable_react = is_opp_hand & is_reaction & can_afford
-            playable_spell = is_opp_hand & is_spell & can_afford
-            playable_action = playable_react | (playable_spell & (is_showdown | (energy <= 4.0)))
-            conc_ready = is_opp_conc & (can_afford | is_hidden | is_reaction | (opp_avail_res >= 1))
-            combat_swing = (
-                playable_react
-                | playable_spell
-                | (is_opp_conc & can_afford)
-                | (is_opp_hand & is_unit & can_afford & (might >= 4.0))
-            )
+            # 1) 交锋窗口可用动作（反应牌，或交锋窗内可支付法术）。
+            playable_action = playable_react | (is_opp_hand & is_spell & can_afford & bool(is_showdown))
+
+            # 2) 盖伏牌严格要求 `can_afford` 且处于/可作用于当前交锋或合法连锁翻盖窗。
+            bf_onehot = active[:, _PRIV_BF_SLOT_START:_PRIV_BF_SLOT_END] > 0.5
+            has_bf_tag = bf_onehot.any(axis=1)
+            if is_showdown:
+                if 0 <= showdown_bf_slot < (_PRIV_BF_SLOT_END - _PRIV_BF_SLOT_START):
+                    site_ok = np.where(has_bf_tag, bf_onehot[:, showdown_bf_slot], True)
+                else:
+                    site_ok = np.ones(active.shape[0], dtype=np.bool_)
+                if showdown_site_has_opp_concealed is False:
+                    site_ok = site_ok & has_bf_tag & False
+                conc_ready = is_opp_conc & can_afford & site_ok
+            elif is_chain_window:
+                conc_ready = is_opp_conc & can_afford & (is_reaction | is_spell)
+            else:
+                conc_ready = np.zeros(active.shape[0], dtype=np.bool_)
+
+            # 3) 当前窗口可打断/反制威胁。
+            can_disrupt = playable_react | conc_ready | (playable_action & bool(is_showdown or is_chain_window))
+            # 4) 能实质影响交锋结果的合法响应/翻盖/战技（严禁把普通 4 攻慢速手牌单位标为交锋翻盘！）。
+            combat_swing = playable_react | conc_ready | (playable_action & bool(is_showdown))
+            # 5) 暗手高费终结威胁。
             finisher = is_opp_hand & ((energy >= 5.0 - 1e-4) | (might >= 6.0 - 1e-4))
 
             has_playable_reaction = bool(playable_react.any())
             has_playable_action = bool(playable_action.any())
             has_concealed_ready = bool(conc_ready.any())
-            has_can_disrupt = bool((playable_react | playable_spell | conc_ready).any())
+            has_can_disrupt = bool(can_disrupt.any())
             has_combat_swing = bool(combat_swing.any())
             has_high_cost_finisher = bool(finisher.any())
     else:
         for card in frame.opp_hand_cards or ():
             energy = float(card.get("energy", 0.0))
             might = float(card.get("might", 0.0))
-            is_unit = bool(card.get("is_unit", False))
             is_spell = bool(card.get("is_spell", False))
             is_reaction = bool(card.get("is_reaction", False))
+            has_action_key = "is_action" in card
             is_action = bool(card.get("is_action", False))
-            afford = bool(card.get("can_afford", energy <= float(opp_avail_res)))
+            afford = bool(card.get("can_afford", energy <= float(opp_avail_res) + 1e-4))
             if is_reaction and afford:
                 has_playable_reaction = True
                 has_playable_action = True
                 has_can_disrupt = True
                 has_combat_swing = True
-            if (is_action or is_spell) and afford:
-                if is_showdown or is_action or energy <= 4.0:
-                    has_playable_action = True
-                has_can_disrupt = True
-                has_combat_swing = True
-            if is_unit and afford and might >= 4.0:
-                has_combat_swing = True
-            if energy >= 5.0 or might >= 6.0:
+            if afford and (is_action or (not has_action_key and is_spell and is_showdown)):
+                has_playable_action = True
+                if is_showdown or is_chain_window:
+                    has_can_disrupt = True
+                if is_showdown:
+                    has_combat_swing = True
+            if energy >= 5.0 - 1e-4 or might >= 6.0 - 1e-4:
                 has_high_cost_finisher = True
 
         for card in frame.opp_concealed_cards or ():
             energy = float(card.get("energy", 0.0))
-            afford = bool(card.get("can_afford", energy <= float(opp_avail_res)))
-            is_ready = bool(card.get("ready", afford or card.get("is_hidden", False) or opp_avail_res >= 1))
-            if is_ready:
+            is_spell = bool(card.get("is_spell", False))
+            is_reaction = bool(card.get("is_reaction", False))
+            afford = bool(card.get("can_afford", energy <= float(opp_avail_res) + 1e-4))
+            if not afford:
+                continue
+            bf_slot_raw = card.get("battlefield_slot")
+            if is_showdown:
+                if bf_slot_raw is not None and showdown_bf_slot >= 0:
+                    site_match = int(bf_slot_raw) == showdown_bf_slot
+                elif showdown_site_has_opp_concealed is False:
+                    site_match = False
+                else:
+                    site_match = True
+                card_ready = site_match
+            elif is_chain_window:
+                card_ready = is_reaction or is_spell
+            else:
+                card_ready = False
+            if card_ready:
                 has_concealed_ready = True
                 has_can_disrupt = True
-            if afford:
                 has_combat_swing = True
 
     out[0] = float(has_playable_reaction)
@@ -537,12 +1150,23 @@ def _derive_future_opp_threats(
     summaries: Sequence[_FramePublicSummary],
     winner: int | None,
 ) -> np.ndarray:
-    """从同局 `idx` 之后的真实轨迹回溯推导 4 维未来对手威胁标签（索引 `6..9`）"""
+    """从同局 `idx` 之后的真实轨迹回溯推导 4 维未来对手威胁标签（索引 `6..9`）
+
+    - `OPP_WILL_RESPOND_WINDOW`（6）与 `OPP_WILL_FLIP_CONCEALED`（7）严格限定在紧随 `idx`
+      的当前优先权链/交锋窗口内，一旦优先权回到 `Main` 窗口或交锋/连锁结算清栈即停止扫描；
+    - `OPP_WILL_FLIP_SITE_OR_KILL`（8）优先直读内核 `history_event` 的 `units_destroyed > 0`、
+      `score_delta`、战场易主与 `Graveyard` 进墓地增量，严格区分真实击杀阵亡与撤退/回手/自祭。
+    """
     cur = summaries[idx]
     will_respond_window = False
     will_flip_concealed = False
     will_flip_site_or_kill = False
     next_turn_score_threat = False
+
+    in_immediate_window = True
+    entered_response_window = cur.is_showdown or cur.is_chain_window
+    active_showdown_site = cur.showdown_site
+    saw_opp_or_combat = cur.is_showdown or cur.is_chain_window
 
     n = len(summaries)
     for j in range(idx + 1, n):
@@ -551,30 +1175,90 @@ def _derive_future_opp_threats(
         if turn_gap > 1:
             break
 
-        # 1) 同回合对手是否实际做出非让过响应，以及是否翻开盖伏牌。
-        if turn_gap == 0 and nxt.actor != cur.actor:
-            if not nxt.is_passive and nxt.chosen_wire_verb != _VERB_RESOURCE_RECYCLE:
-                will_respond_window = True
-            if nxt.chosen_wire_verb == _VERB_REVEAL_OR_FLIP:
-                will_flip_concealed = True
-        elif turn_gap == 1 and nxt.actor != cur.actor and nxt.chosen_wire_verb == _VERB_REVEAL_OR_FLIP:
-            will_flip_concealed = True
+        # ======================================================================
+        # 1) 当前优先权链/交锋窗口扫描（dims 6 & 7）：回到 Main 或清栈/切换交锋点即刻停止！
+        # ======================================================================
+        if in_immediate_window:
+            if turn_gap > 0:
+                in_immediate_window = False
+            elif nxt.window_type == _WINDOW_MAIN and not nxt.is_showdown and not nxt.is_chain_window:
+                in_immediate_window = False
+            elif active_showdown_site >= 0 and nxt.showdown_site >= 0 and nxt.showdown_site != active_showdown_site:
+                in_immediate_window = False
+            elif entered_response_window and not nxt.is_showdown and not nxt.is_chain_window and nxt.chain_len == 0:
+                in_immediate_window = False
 
-        # 2) 按当前帧行动者视角读取同回合/下回合得分、单位伤亡与盖伏变化。
-        if nxt.actor == cur.actor:
-            if turn_gap == 0:
-                if nxt.opp_concealed < cur.opp_concealed:
-                    will_flip_concealed = True
-                if nxt.opp_score > cur.opp_score or nxt.own_board_units < cur.own_board_units:
-                    will_flip_site_or_kill = True
-            if nxt.opp_score > cur.opp_score or nxt.opp_dist_to_win < cur.opp_dist_to_win:
-                next_turn_score_threat = True
+        # 计算从 `cur` 到 `nxt` 之间经历的同回合公开步数，用于精确定位新增 `history_event`。
+        if turn_gap == 0 and cur.steps_in_turn >= 0 and nxt.steps_in_turn > cur.steps_in_turn:
+            elapsed_steps = nxt.steps_in_turn - cur.steps_in_turn
         else:
-            # 对手视角下 `own_score` 即我方视角下的 `opp_score`。
-            if turn_gap == 0 and nxt.own_score > cur.opp_score:
+            elapsed_steps = j - idx
+
+        if in_immediate_window:
+            if nxt.is_showdown or nxt.is_chain_window:
+                entered_response_window = True
+                if active_showdown_site < 0 and nxt.showdown_site >= 0:
+                    active_showdown_site = nxt.showdown_site
+            if nxt.actor != cur.actor:
+                if not nxt.is_passive and nxt.chosen_wire_verb != _VERB_RESOURCE_RECYCLE:
+                    will_respond_window = True
+                if nxt.chosen_wire_verb == _VERB_REVEAL_OR_FLIP:
+                    will_flip_concealed = True
+            elif nxt.opp_concealed < cur.opp_concealed:
+                will_flip_concealed = True
+
+            # 同步检视当前窗口内新增 `history_event`，防强制快进吞掉对手翻盖记录。
+            for ev_verb, ev_actor_own, ev_turns_ago, ev_steps_ago, _ev_sd, _ev_dest in nxt.history_rows:
+                if ev_turns_ago != 0 or ev_steps_ago >= elapsed_steps:
+                    continue
+                ev_is_opp = (ev_actor_own == 0) if nxt.actor == cur.actor else (ev_actor_own == 1)
+                if ev_is_opp and ev_verb == _VERB_REVEAL_OR_FLIP:
+                    will_flip_concealed = True
+                    will_respond_window = True
+
+        # ======================================================================
+        # 2) 同回合战场易主 / 对手得分 / 真实单位击杀判定（dim 8）与两回合内抢分威胁（dim 9）
+        # ======================================================================
+        same_seat = nxt.actor == cur.actor
+        opp_score_now = nxt.opp_score if same_seat else nxt.own_score
+        opp_dist_now = nxt.opp_dist_to_win if same_seat else nxt.own_dist_to_win
+        own_units_now = nxt.own_board_units if same_seat else nxt.opp_board_units
+        own_grave_units_now = nxt.own_grave_units if same_seat else nxt.opp_grave_units
+        own_grave_count_now = nxt.own_grave_count if same_seat else nxt.opp_grave_count
+
+        if turn_gap == 0:
+            if nxt.is_showdown or nxt.is_chain_window or (not same_seat and not nxt.is_passive):
+                saw_opp_or_combat = True
+
+            if opp_score_now > cur.opp_score:
                 will_flip_site_or_kill = True
-            if nxt.own_score > cur.opp_score or nxt.own_dist_to_win < cur.opp_dist_to_win:
-                next_turn_score_threat = True
+
+            # 检查是否有战场控制权翻转为对手控制（`cur` 视角下由非 `0` 变为 `0`）。
+            if cur.bf_controllers and len(cur.bf_controllers) == len(nxt.bf_controllers):
+                for c_ctrl, n_ctrl_raw in zip(cur.bf_controllers, nxt.bf_controllers, strict=True):
+                    n_ctrl = n_ctrl_raw if same_seat else (-1 if n_ctrl_raw < 0 else (1 - n_ctrl_raw))
+                    if c_ctrl != 0 and n_ctrl == 0:
+                        will_flip_site_or_kill = True
+                        break
+
+            own_entered_grave = (own_grave_units_now > cur.own_grave_units) or (
+                own_units_now < cur.own_board_units and own_grave_count_now > cur.own_grave_count
+            )
+            if nxt.has_history_events:
+                for _ev_verb, ev_actor_own, ev_turns_ago, ev_steps_ago, ev_sd, ev_dest in nxt.history_rows:
+                    if ev_turns_ago != 0 or ev_steps_ago >= elapsed_steps:
+                        continue
+                    ev_is_opp = (ev_actor_own == 0) if same_seat else (ev_actor_own == 1)
+                    if ev_is_opp and ev_sd > 0:
+                        will_flip_site_or_kill = True
+                    if ev_dest > 0 and (ev_is_opp or saw_opp_or_combat):
+                        if own_entered_grave or own_units_now < cur.own_board_units:
+                            will_flip_site_or_kill = True
+            elif saw_opp_or_combat and own_units_now < cur.own_board_units and own_entered_grave:
+                will_flip_site_or_kill = True
+
+        if opp_score_now > cur.opp_score or opp_dist_now < cur.opp_dist_to_win:
+            next_turn_score_threat = True
 
     # 若对手在两回合内直接获胜，亦计入下回合抢分/致胜威胁。
     if winner is not None and winner != cur.actor:
@@ -633,7 +1317,7 @@ def _derive_stance_label(
         if nxt.actor == cur.actor:
             if nxt.own_score > cur.own_score:
                 gained_score_this_turn = True
-            if nxt.chosen_wire_verb in (_PLAY_WIRE_VERBS | _MOVE_WIRE_VERBS | _ACTIVATE_WIRE_VERBS):
+            if map_wire_verb_to_plan_verb(nxt.chosen_wire_verb) in _COMMIT_PLAN_VERBS:
                 later_commit_this_turn = True
 
     won_soon = winner is not None and winner == cur.actor and (summaries[-1].turn - cur.turn <= 1)
@@ -656,32 +1340,78 @@ def _derive_branch_plan(
     idx: int,
     frames: Sequence[CoTEpisodeFrame],
     summaries: Sequence[_FramePublicSummary],
+    identities: Sequence[Sequence[FrameEntityIdentity]],
     *,
     reserve_bucket: int,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """从同局后续步推导 4 槽条件浅树目标，严格屏蔽未观测分支避免噪声污染
+    supervise_followup_ptrs: bool = True,
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray, dict[str, Any]]:
+    """从同局后续步推导 4 槽条件浅树目标，跨帧精确重映射实体指针并强制零 `PASS_BAIT` 误标
 
     Returns:
-        `(plan_verbs [4], plan_ptrs [4], plan_step_mask [4])`。
+        `(plan_verbs [4], plan_ptrs [4], plan_step_mask [4], plan_ptr_mask [4],
+        plan_secondary_ptrs [4], plan_secondary_ptr_mask [4], plan_wire_verbs [4], ptr_audit)`。
     """
     verbs = np.full(PLAN_SLOTS, int(PlanVerb.END_PLAN), dtype=np.int64)
     ptrs = np.full(PLAN_SLOTS, -1, dtype=np.int64)
-    mask = np.zeros(PLAN_SLOTS, dtype=np.float32)
+    step_mask = np.zeros(PLAN_SLOTS, dtype=np.float32)
+    ptr_mask = np.zeros(PLAN_SLOTS, dtype=np.float32)
+    sec_ptrs = np.full(PLAN_SLOTS, -1, dtype=np.int64)
+    sec_ptr_mask = np.zeros(PLAN_SLOTS, dtype=np.float32)
+    wire_verbs = np.full(PLAN_SLOTS, -1, dtype=np.int64)
+
+    audit: dict[str, Any] = {
+        "total_followup_ptr_attempts": 0,
+        "remapped_ok": 0,
+        "masked_unmappable": 0,
+        "masked_disabled": 0,
+        "no_ptr_steps": 0,
+        "definition_mismatch_count": 0,
+        "unmapped_wire_verb_masked": 0,
+        "false_pass_label_count": 0,
+        "unmappable_reasons": {k: 0 for k in _UNMAPPABLE_REASON_KEYS},
+        "secondary_ptr_attempts": 0,
+        "secondary_remapped_ok": 0,
+        "secondary_masked_unmappable": 0,
+        "secondary_masked_disabled": 0,
+        "secondary_definition_mismatch_count": 0,
+    }
 
     cur = summaries[idx]
     cur_frame = frames[idx]
-    root_v, root_p = wire_path_to_plan_step(
+    cur_ids = identities[idx]
+    root_wire_v, root_v, root_p1, root_p2 = _wire_path_to_plan_step_dual(
         _candidate_path(cur_frame.sequences, cur_frame.chosen_cand_idx),
         reserve_bucket=reserve_bucket,
     )
-    verbs[int(PlanBranchSlot.ROOT_STEP)] = root_v
-    ptrs[int(PlanBranchSlot.ROOT_STEP)] = root_p
-    mask[int(PlanBranchSlot.ROOT_STEP)] = 0.0 if cur_frame.abstained else 1.0
+    if root_p1 >= len(cur_ids):
+        root_p1 = -1
+    if root_p2 >= len(cur_ids):
+        root_p2 = -1
+    s0 = int(PlanBranchSlot.ROOT_STEP)
+    wire_verbs[s0] = root_wire_v
+    if root_v is None:
+        # 未映射底层动词（如 ResourceTap=18 / AcceptOrPay=3）：占位 END_PLAN 绝不写 PASS_BAIT，并屏蔽规划与指针！
+        verbs[s0] = int(PlanVerb.END_PLAN)
+        ptrs[s0] = -1
+        sec_ptrs[s0] = -1
+        step_mask[s0] = 0.0
+        ptr_mask[s0] = 0.0
+        if not cur_frame.abstained:
+            audit["unmapped_wire_verb_masked"] += 1
+    else:
+        verbs[s0] = root_v
+        ptrs[s0] = root_p1
+        sec_ptrs[s0] = root_p2
+        if not cur_frame.abstained:
+            step_mask[s0] = 1.0
+            ptr_mask[s0] = 1.0
+            if root_p2 >= 0:
+                sec_ptr_mask[s0] = 1.0
 
-    # 扫描同回合后续步，区分“对手未打断的主线后续步”与“对手响应反制后的应对步”。
+    # 扫描同回合后续步，区分“对手未打断的主线后续步”与“对手立即响应反制后的应对步”。
     opp_disrupted = False
-    pass_followups: list[tuple[int, int]] = []
-    disrupt_followup: tuple[int, int] | None = None
+    pass_followups: list[tuple[int, int, int | None, int, int]] = []
+    disrupt_followup: tuple[int, int, int | None, int, int] | None = None
     saw_turn_end = False
 
     for j in range(idx + 1, len(summaries)):
@@ -693,58 +1423,169 @@ def _derive_branch_plan(
             continue
         if nxt.actor != cur.actor:
             if not nxt.is_passive:
-                opp_disrupted = True
+                if not pass_followups:
+                    opp_disrupted = True
+                else:
+                    # 对手是在我方已顺利执行后续主线步之后才打断，不属于当前帧 `idx` 的反制分支。
+                    break
             continue
-        step_v, step_p = wire_path_to_plan_step(
+        fut_wire_v, step_v, fut_p1, fut_p2 = _wire_path_to_plan_step_dual(
             _candidate_path(frames[j].sequences, frames[j].chosen_cand_idx),
             reserve_bucket=reserve_bucket,
         )
         if opp_disrupted:
             if disrupt_followup is None:
-                disrupt_followup = (step_v, step_p)
+                disrupt_followup = (j, fut_wire_v, step_v, fut_p1, fut_p2)
                 break
         elif len(pass_followups) < 2:
-            pass_followups.append((step_v, step_p))
+            pass_followups.append((j, fut_wire_v, step_v, fut_p1, fut_p2))
+
+    def _assign_followup(
+        slot: PlanBranchSlot,
+        fut_idx: int,
+        fut_wire_v: int,
+        step_v: int | None,
+        fut_p1: int,
+        fut_p2: int,
+    ) -> None:
+        s_i = int(slot)
+        wire_verbs[s_i] = fut_wire_v
+        if step_v is None:
+            verbs[s_i] = int(PlanVerb.END_PLAN)
+            ptrs[s_i] = -1
+            step_mask[s_i] = 0.0
+            ptr_mask[s_i] = 0.0
+            audit["unmapped_wire_verb_masked"] += 1
+            return
+
+        verbs[s_i] = step_v
+        step_mask[s_i] = 1.0
+        fut_ids = identities[fut_idx]
+
+        # 主实体指针（如 `Play(card)` / `Move(unit, ...)` 中的主体实体）。
+        if fut_p1 < 0:
+            ptrs[s_i] = -1
+            ptr_mask[s_i] = 1.0 if supervise_followup_ptrs else 0.0
+            audit["no_ptr_steps"] += 1
+        elif not supervise_followup_ptrs:
+            ptrs[s_i] = -1
+            ptr_mask[s_i] = 0.0
+            audit["total_followup_ptr_attempts"] += 1
+            audit["masked_disabled"] += 1
+        else:
+            audit["total_followup_ptr_attempts"] += 1
+            mapped_p1, status = remap_entity_ptr(cur_ids, fut_ids, fut_p1, same_viewer=True)
+            if status == "ok":
+                fut_def = fut_ids[fut_p1].definition
+                cur_def = cur_ids[mapped_p1].definition
+                if fut_def >= 0 and cur_def != fut_def:
+                    audit["definition_mismatch_count"] += 1
+                    raise AssertionError(f"followup primary ptr definition mismatch: cur={cur_def} vs fut={fut_def}")
+                ptrs[s_i] = mapped_p1
+                ptr_mask[s_i] = 1.0
+                audit["remapped_ok"] += 1
+            else:
+                ptrs[s_i] = -1
+                ptr_mask[s_i] = 0.0
+                audit["masked_unmappable"] += 1
+                audit["unmappable_reasons"][status] = audit["unmappable_reasons"].get(status, 0) + 1
+
+        # 目标/目的地次指针审计（如 `Move(unit, battlefield)` / `Play(spell, target)`）。
+        if fut_p2 >= 0:
+            audit["secondary_ptr_attempts"] += 1
+            if not supervise_followup_ptrs:
+                sec_ptrs[s_i] = -1
+                sec_ptr_mask[s_i] = 0.0
+                audit["secondary_masked_disabled"] += 1
+            else:
+                mapped_p2, sec_status = remap_entity_ptr(cur_ids, fut_ids, fut_p2, same_viewer=True)
+                if sec_status == "ok":
+                    fut_def2 = fut_ids[fut_p2].definition
+                    cur_def2 = cur_ids[mapped_p2].definition
+                    if fut_def2 >= 0 and cur_def2 != fut_def2:
+                        audit["secondary_definition_mismatch_count"] += 1
+                        raise AssertionError(
+                            f"followup secondary ptr definition mismatch: cur={cur_def2} vs fut={fut_def2}"
+                        )
+                    sec_ptrs[s_i] = mapped_p2
+                    sec_ptr_mask[s_i] = 1.0
+                    audit["secondary_remapped_ok"] += 1
+                else:
+                    sec_ptrs[s_i] = -1
+                    sec_ptr_mask[s_i] = 0.0
+                    audit["secondary_masked_unmappable"] += 1
 
     if not cur_frame.abstained:
         if opp_disrupted:
             # 仅观测到“对手反制”分支：监督 `IF_OPP_DISRUPTS`，严格屏蔽未观测的 `IF_OPP_PASS_1/2`。
             if disrupt_followup is not None:
-                verbs[int(PlanBranchSlot.IF_OPP_DISRUPTS)] = disrupt_followup[0]
-                ptrs[int(PlanBranchSlot.IF_OPP_DISRUPTS)] = disrupt_followup[1]
-                mask[int(PlanBranchSlot.IF_OPP_DISRUPTS)] = 1.0
+                _assign_followup(PlanBranchSlot.IF_OPP_DISRUPTS, *disrupt_followup)
         else:
             # 仅观测到“对手不响应”分支：监督 `IF_OPP_PASS_1/2`，严格屏蔽未观测的 `IF_OPP_DISRUPTS`。
             if len(pass_followups) >= 1:
-                verbs[int(PlanBranchSlot.IF_OPP_PASS_1)] = pass_followups[0][0]
-                ptrs[int(PlanBranchSlot.IF_OPP_PASS_1)] = pass_followups[0][1]
-                mask[int(PlanBranchSlot.IF_OPP_PASS_1)] = 1.0
+                _assign_followup(PlanBranchSlot.IF_OPP_PASS_1, *pass_followups[0])
                 if len(pass_followups) >= 2:
-                    verbs[int(PlanBranchSlot.IF_OPP_PASS_2)] = pass_followups[1][0]
-                    ptrs[int(PlanBranchSlot.IF_OPP_PASS_2)] = pass_followups[1][1]
-                    mask[int(PlanBranchSlot.IF_OPP_PASS_2)] = 1.0
+                    _assign_followup(PlanBranchSlot.IF_OPP_PASS_2, *pass_followups[1])
                 elif saw_turn_end:
-                    verbs[int(PlanBranchSlot.IF_OPP_PASS_2)] = int(PlanVerb.END_PLAN)
-                    ptrs[int(PlanBranchSlot.IF_OPP_PASS_2)] = -1
-                    mask[int(PlanBranchSlot.IF_OPP_PASS_2)] = 1.0
+                    s2 = int(PlanBranchSlot.IF_OPP_PASS_2)
+                    wire_verbs[s2] = _VERB_STOP
+                    verbs[s2] = int(PlanVerb.END_PLAN)
+                    ptrs[s2] = -1
+                    step_mask[s2] = 1.0
+                    ptr_mask[s2] = 1.0 if supervise_followup_ptrs else 0.0
+                    audit["no_ptr_steps"] += 1
             elif saw_turn_end:
-                verbs[int(PlanBranchSlot.IF_OPP_PASS_1)] = int(PlanVerb.END_PLAN)
-                ptrs[int(PlanBranchSlot.IF_OPP_PASS_1)] = -1
-                mask[int(PlanBranchSlot.IF_OPP_PASS_1)] = 1.0
+                s1 = int(PlanBranchSlot.IF_OPP_PASS_1)
+                wire_verbs[s1] = _VERB_STOP
+                verbs[s1] = int(PlanVerb.END_PLAN)
+                ptrs[s1] = -1
+                step_mask[s1] = 1.0
+                ptr_mask[s1] = 1.0 if supervise_followup_ptrs else 0.0
+                audit["no_ptr_steps"] += 1
 
-    return verbs, ptrs, mask
+    if cur_frame.explicit_plan_ptr_mask is not None:
+        ptr_mask = np.asarray(cur_frame.explicit_plan_ptr_mask, dtype=np.float32).reshape(PLAN_SLOTS)
+
+    fp_cnt = count_false_pass_plan_labels(wire_verbs, verbs, step_mask)
+    audit["false_pass_label_count"] = fp_cnt
+    if fp_cnt != 0:
+        raise AssertionError(f"false PASS_BAIT plan label detected: count={fp_cnt}, wire_verbs={wire_verbs.tolist()}")
+
+    return verbs, ptrs, step_mask, ptr_mask, sec_ptrs, sec_ptr_mask, wire_verbs, audit
+
+
+def _resolve_frame_opp_read_mask(frame: CoTEpisodeFrame) -> np.ndarray:
+    """解析单帧 10 维读牌有效监督掩码（缺特权观测时自动屏蔽前 6 维即时威胁防假负例污染）"""
+    if frame.opp_read_mask is not None:
+        arr = np.asarray(frame.opp_read_mask, dtype=np.float32).reshape(NUM_OPP_THREAT_DIMS)
+        return np.where(np.isfinite(arr) & (arr > 0.5), 1.0, 0.0).astype(np.float32)
+    if frame.has_privileged_opp_obs is False:
+        return np.array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0], dtype=np.float32)
+    if frame.has_privileged_opp_obs is True:
+        return np.ones(NUM_OPP_THREAT_DIMS, dtype=np.float32)
+    has_priv = (
+        frame.priv_feat is not None
+        or frame.opp_hand_cards is not None
+        or frame.opp_concealed_cards is not None
+        or frame.explicit_opp_threats is not None
+    )
+    if has_priv:
+        return np.ones(NUM_OPP_THREAT_DIMS, dtype=np.float32)
+    return np.array([0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0], dtype=np.float32)
 
 
 def derive_episode_frame_labels(
     episode: CoTEpisode,
     *,
     label_smoothing: float = 0.05,
+    supervise_followup_ptrs: bool = True,
 ) -> list[DerivedFrameLabels]:
-    """为单局内全部帧推导完整的 V8.5 四段式监督目标
+    """为单局内全部帧推导完整的 V8.5 四段式监督目标与跨帧指针重映射掩码
 
     Args:
         episode: 完整单局决策轨迹。
         label_smoothing: 缺省软教师分布时对实际执行动作施加的平滑系数。
+        supervise_followup_ptrs: 是否对后续规划槽启用跨帧指针监督（设为 `False` 时仅监督根指针与动词）。
 
     Returns:
         与 `episode.frames` 等长、逐帧对齐的 `DerivedFrameLabels` 列表。
@@ -753,6 +1594,7 @@ def derive_episode_frame_labels(
     if not frames:
         return []
     summaries = [_summarize_public_frame(f) for f in frames]
+    identities = [extract_frame_entity_identities(f.obs) for f in frames]
     results: list[DerivedFrameLabels] = []
 
     for idx, (frame, summary) in enumerate(zip(frames, summaries, strict=True)):
@@ -762,7 +1604,10 @@ def derive_episode_frame_labels(
             imm = derive_immediate_opp_threats(
                 frame,
                 opp_avail_res=summary.opp_avail_res,
-                is_showdown=summary.is_showdown or summary.is_chain_window,
+                is_showdown=summary.is_showdown,
+                is_chain_window=summary.is_chain_window,
+                showdown_bf_slot=summary.showdown_bf_slot,
+                showdown_site_has_opp_concealed=summary.showdown_site_has_opp_concealed,
             )
             fut = _derive_future_opp_threats(idx, summaries, episode.winner)
             threats = np.concatenate((imm, fut), axis=0)
@@ -775,11 +1620,22 @@ def derive_episode_frame_labels(
             opp_threats=threats,
             winner=episode.winner,
         )
-        plan_verbs, plan_ptrs, plan_mask = _derive_branch_plan(
+        (
+            plan_verbs,
+            plan_ptrs,
+            plan_mask,
+            plan_ptr_mask,
+            sec_ptrs,
+            sec_ptr_mask,
+            plan_wire_verbs,
+            ptr_audit,
+        ) = _derive_branch_plan(
             idx,
             frames,
             summaries,
+            identities,
             reserve_bucket=reserve,
+            supervise_followup_ptrs=supervise_followup_ptrs,
         )
 
         # 动作监督分布。
@@ -797,13 +1653,20 @@ def derive_episode_frame_labels(
                 act_probs = np.full(k, label_smoothing / float(k - 1), dtype=np.float32)
                 act_probs[frame.chosen_cand_idx] = 1.0 - label_smoothing
 
-        # 公开胜率目标。
+        # 公开胜率目标与可选双分支价值目标。
         if frame.value_target is not None:
             val_target = float(min(1.0, max(0.0, float(frame.value_target))))
         elif episode.winner is None:
             val_target = 0.5
         else:
             val_target = 1.0 if int(episode.winner) == summary.actor else 0.0
+
+        v_pass = float(min(1.0, max(0.0, float(frame.v_pass_target)))) if frame.v_pass_target is not None else None
+        v_disrupt = (
+            float(min(1.0, max(0.0, float(frame.v_disrupt_target)))) if frame.v_disrupt_target is not None else None
+        )
+        v_branch_mask = np.array([float(v_pass is not None), float(v_disrupt is not None)], dtype=np.float32)
+        opp_read_mask = _resolve_frame_opp_read_mask(frame)
 
         results.append(
             DerivedFrameLabels(
@@ -816,9 +1679,146 @@ def derive_episode_frame_labels(
                 act_teacher_probs=act_probs,
                 value_target=val_target,
                 abstained=bool(frame.abstained),
+                plan_ptr_mask=plan_ptr_mask,
+                plan_secondary_ptrs=sec_ptrs,
+                plan_secondary_ptr_mask=sec_ptr_mask,
+                v_pass_target=v_pass,
+                v_disrupt_target=v_disrupt,
+                v_branch_mask=v_branch_mask,
+                plan_wire_verbs=plan_wire_verbs,
+                action_supervision_mask=frame.action_supervision_mask,
+                unique_root_plan_mask=frame.unique_root_plan_mask,
+                branch_supervision_mask=frame.branch_supervision_mask,
+                opp_read_mask=opp_read_mask,
+                ptr_audit=ptr_audit,
             )
         )
     return results
+
+
+def canonical_deck_signature(deck_or_path: Mapping[str, Any] | str | Path) -> str:
+    """计算与 `ood_deck_audit.deck_mainboard_sha256` 逐位一致的规范化牌表 SHA-256 签名
+
+    仅由规范化主牌核心区（`legend` + `chosen_champion` + `main`）决定，严格忽略文件名、
+    牌序、战场与备牌，用于按牌表内容彻底隔离 Batch 11 OOD 留出构筑及其重命名/重排变体。
+
+    Args:
+        deck_or_path: 构筑 JSON 字典、含 `main_counts` 的规范字典、或 `.json` 构筑文件路径。
+
+    Returns:
+        64 位小写十六进制 SHA-256 签名。
+
+    Raises:
+        ValueError: 构筑对象缺少全部主牌核心区或路径无法解析为合法 JSON 字典。
+    """
+    if isinstance(deck_or_path, str | Path):
+        raw_obj = json.loads(Path(deck_or_path).read_text(encoding="utf-8"))
+        if not isinstance(raw_obj, Mapping):
+            raise ValueError(f"expected JSON deck mapping in {deck_or_path}")
+        deck_obj: Mapping[str, Any] = raw_obj
+    else:
+        deck_obj = deck_or_path
+
+    if "main_counts" in deck_obj and "main" not in deck_obj and "sections" not in deck_obj:
+        leg = str(deck_obj.get("legend") or "").strip()
+        champ = str(deck_obj.get("chosen_champion") or "").strip()
+        mc = deck_obj.get("main_counts") or {}
+        normalized: dict[str, Any] = {
+            "legend": [{"card_id": leg, "count": 1}] if leg else [],
+            "chosen_champion": [{"card_id": champ, "count": 1}] if champ else [],
+            "main": [{"card_id": str(cid), "count": int(cnt)} for cid, cnt in sorted(mc.items()) if int(cnt) > 0],
+        }
+        return canonical_mainboard_signature(normalized)
+    return canonical_mainboard_signature(deck_obj)
+
+
+def collect_ood_deck_signatures(
+    source: Path | str | Sequence[Path | str | Mapping[str, Any]],
+) -> frozenset[str]:
+    """从 OOD 留出卡组目录或牌表集合收集规范化主牌 SHA-256 签名集合
+
+    Args:
+        source: 含 `.json` 构筑的目录路径、单个构筑路径，或构筑路径/字典序列。
+
+    Returns:
+        所有有效构筑的规范 SHA-256 签名不可变集合。
+    """
+    items: list[Path | str | Mapping[str, Any]]
+    if isinstance(source, str | Path):
+        p = Path(source)
+        if p.is_dir():
+            items = sorted(f for f in p.iterdir() if f.is_file() and f.suffix.lower() == ".json")
+        else:
+            items = [p]
+    else:
+        items = list(source)
+    return frozenset(canonical_deck_signature(item) for item in items)
+
+
+def _extract_episode_deck_signatures(episode: CoTEpisode) -> set[str]:
+    """从对局 `metadata` 提取双方牌表的规范 SHA-256 签名集合"""
+    sigs: set[str] = set()
+    meta = episode.metadata or {}
+    for key in ("deck0_signature", "deck1_signature", "deck0_sha256", "deck1_sha256"):
+        val = meta.get(key)
+        if isinstance(val, str) and val.strip():
+            sigs.add(val.strip().lower())
+    raw_list = meta.get("deck_signatures")
+    if isinstance(raw_list, Sequence) and not isinstance(raw_list, str | bytes):
+        for val in raw_list:
+            if isinstance(val, str) and val.strip():
+                sigs.add(val.strip().lower())
+    for key in ("deck0_spec", "deck1_spec", "deck0_path", "deck1_path"):
+        val = meta.get(key)
+        if isinstance(val, Mapping | str | Path):
+            sigs.add(canonical_deck_signature(val))
+    return sigs
+
+
+def filter_episodes_excluding_ood_decks(
+    episodes: Sequence[CoTEpisode],
+    ood_signatures: AbstractSet[str],
+) -> tuple[list[CoTEpisode], list[CoTEpisode]]:
+    """按规范牌表 SHA-256 签名过滤命中 OOD 留出池的对局（不依赖文件名）
+
+    Args:
+        episodes: 待筛查的对局轨迹序列。
+        ood_signatures: OOD 留出构筑的规范 SHA-256 签名黑名单。
+
+    Returns:
+        `(kept_episodes, excluded_ood_episodes)` 二元组。
+    """
+    norm_ood = {str(s).strip().lower() for s in ood_signatures if str(s).strip()}
+    if not norm_ood:
+        return list(episodes), []
+    kept: list[CoTEpisode] = []
+    excluded: list[CoTEpisode] = []
+    for ep in episodes:
+        ep_sigs = _extract_episode_deck_signatures(ep)
+        if ep_sigs and not ep_sigs.isdisjoint(norm_ood):
+            excluded.append(ep)
+        else:
+            kept.append(ep)
+    return kept, excluded
+
+
+def assert_zero_ood_deck_leakage(
+    episodes: Sequence[CoTEpisode],
+    ood_signatures: AbstractSet[str],
+) -> None:
+    """硬断言对局集中没有任何构筑命中 OOD 留出池规范主牌签名
+
+    Args:
+        episodes: 待检查的对局轨迹序列。
+        ood_signatures: OOD 留出构筑规范 SHA-256 签名集合。
+
+    Raises:
+        ValueError: 检出任意命中 OOD 签名的对局。
+    """
+    _, leaked = filter_episodes_excluding_ood_decks(episodes, ood_signatures)
+    if leaked:
+        ids = [ep.episode_id for ep in leaked[:5]]
+        raise ValueError(f"OOD deck canonical signature leakage detected in {len(leaked)} episode(s): {ids}")
 
 
 def split_cot_episodes_zero_leakage(
@@ -1007,14 +2007,38 @@ def _pack_chunk_to_cot_batch(
     trans_valid_list: list[bool] = []
 
     opp_list: list[np.ndarray] = []
+    opp_read_mask_list: list[np.ndarray] = []
     stance_list: list[int] = []
     reserve_list: list[int] = []
     verb_list: list[np.ndarray] = []
     ptr_list: list[np.ndarray] = []
     mask_list: list[np.ndarray] = []
+    ptr_mask_list: list[np.ndarray] = []
     act_parts: list[np.ndarray] = []
     val_list: list[float] = []
     abstained_list: list[bool] = []
+    action_mask_list: list[bool] = []
+    plan_mask_list: list[bool] = []
+    branch_mask_list: list[bool] = []
+    has_any_action_mask = any(lbl.action_supervision_mask is not None for _, lbl in items)
+    has_any_plan_mask = any(lbl.unique_root_plan_mask is not None for _, lbl in items)
+    has_any_branch_mask = any(lbl.branch_supervision_mask is not None for _, lbl in items)
+    v_pass_list: list[float] = []
+    v_disrupt_list: list[float] = []
+    v_branch_mask_list: list[np.ndarray] = []
+    has_any_branch_value = False
+
+    has_all_cand_branch = all(
+        f.cand_p_disrupt_targets is not None
+        and f.cand_v_pass_targets is not None
+        and f.cand_v_disrupt_targets is not None
+        and f.cand_branch_masks is not None
+        for f, _ in items
+    )
+    cand_p_disrupt_parts: list[np.ndarray] = []
+    cand_v_pass_parts: list[np.ndarray] = []
+    cand_v_disrupt_parts: list[np.ndarray] = []
+    cand_branch_mask_parts: list[np.ndarray] = []
 
     has_all_cf = all(f.explicit_counterfactual is not None for f, _ in items)
     cf_opp_list: list[np.ndarray] = []
@@ -1058,14 +2082,43 @@ def _pack_chunk_to_cot_batch(
             trans_valid_list.append(False)
 
         opp_list.append(lbl.opp_threats)
+        opp_read_mask_list.append(lbl.opp_read_mask)
         stance_list.append(lbl.stance)
         reserve_list.append(lbl.reserve)
         verb_list.append(lbl.plan_verbs)
         ptr_list.append(lbl.plan_ptrs)
         mask_list.append(lbl.plan_step_mask)
+        ptr_mask_list.append(lbl.plan_ptr_mask)
         act_parts.append(lbl.act_teacher_probs)
         val_list.append(lbl.value_target)
         abstained_list.append(lbl.abstained)
+        action_mask_list.append(
+            (not lbl.abstained) if lbl.action_supervision_mask is None else bool(lbl.action_supervision_mask)
+        )
+        plan_mask_list.append(
+            (not lbl.abstained) if lbl.unique_root_plan_mask is None else bool(lbl.unique_root_plan_mask)
+        )
+        branch_mask_list.append(
+            (not lbl.abstained) if lbl.branch_supervision_mask is None else bool(lbl.branch_supervision_mask)
+        )
+        if lbl.v_pass_target is not None or lbl.v_disrupt_target is not None:
+            has_any_branch_value = True
+        v_pass_list.append(0.5 if lbl.v_pass_target is None else float(lbl.v_pass_target))
+        v_disrupt_list.append(0.5 if lbl.v_disrupt_target is None else float(lbl.v_disrupt_target))
+        v_branch_mask_list.append(lbl.v_branch_mask)
+
+        if has_all_cand_branch:
+            assert frame.cand_p_disrupt_targets is not None
+            assert frame.cand_v_pass_targets is not None
+            assert frame.cand_v_disrupt_targets is not None
+            assert frame.cand_branch_masks is not None
+            cand_p_disrupt_parts.append(np.asarray(frame.cand_p_disrupt_targets, dtype=np.float32).reshape(k))
+            cand_v_pass_parts.append(np.asarray(frame.cand_v_pass_targets, dtype=np.float32).reshape(k))
+            cand_v_disrupt_parts.append(np.asarray(frame.cand_v_disrupt_targets, dtype=np.float32).reshape(k))
+            cbm = np.asarray(frame.cand_branch_masks, dtype=np.float32)
+            if cbm.shape[0] != k:
+                raise ValueError(f"cand_branch_masks first dim {cbm.shape[0]} != {k}")
+            cand_branch_mask_parts.append(cbm)
 
         if has_all_cf:
             cf = frame.explicit_counterfactual
@@ -1088,6 +2141,67 @@ def _pack_chunk_to_cot_batch(
         "offsets": np.asarray(mask_offs, dtype=np.uint64),
     }
     any_trans_valid = any(trans_valid_list)
+
+    cot_fields = CoTBatch.__dataclass_fields__
+    extra_batch_kwargs: dict[str, Any] = {}
+    if "plan_ptr_mask" in cot_fields:
+        extra_batch_kwargs["plan_ptr_mask"] = torch.tensor(
+            np.stack(ptr_mask_list, axis=0), dtype=torch.float32, device=device
+        )
+    if "v_pass_targets" in cot_fields:
+        extra_batch_kwargs["v_pass_targets"] = (
+            torch.tensor(v_pass_list, dtype=torch.float32, device=device) if has_any_branch_value else None
+        )
+    if "v_disrupt_targets" in cot_fields:
+        extra_batch_kwargs["v_disrupt_targets"] = (
+            torch.tensor(v_disrupt_list, dtype=torch.float32, device=device) if has_any_branch_value else None
+        )
+    if "v_branch_mask" in cot_fields:
+        extra_batch_kwargs["v_branch_mask"] = (
+            torch.tensor(np.stack(v_branch_mask_list, axis=0), dtype=torch.float32, device=device)
+            if has_any_branch_value
+            else None
+        )
+    if "cand_p_disrupt_targets" in cot_fields:
+        extra_batch_kwargs["cand_p_disrupt_targets"] = (
+            torch.tensor(np.concatenate(cand_p_disrupt_parts, axis=0), dtype=torch.float32, device=device)
+            if has_all_cand_branch
+            else None
+        )
+    if "cand_v_pass_targets" in cot_fields:
+        extra_batch_kwargs["cand_v_pass_targets"] = (
+            torch.tensor(np.concatenate(cand_v_pass_parts, axis=0), dtype=torch.float32, device=device)
+            if has_all_cand_branch
+            else None
+        )
+    if "cand_v_disrupt_targets" in cot_fields:
+        extra_batch_kwargs["cand_v_disrupt_targets"] = (
+            torch.tensor(np.concatenate(cand_v_disrupt_parts, axis=0), dtype=torch.float32, device=device)
+            if has_all_cand_branch
+            else None
+        )
+    if "cand_branch_masks" in cot_fields:
+        extra_batch_kwargs["cand_branch_masks"] = (
+            torch.tensor(np.concatenate(cand_branch_mask_parts, axis=0), dtype=torch.float32, device=device)
+            if has_all_cand_branch
+            else None
+        )
+    if "action_supervision_mask" in cot_fields:
+        extra_batch_kwargs["action_supervision_mask"] = (
+            torch.tensor(action_mask_list, dtype=torch.bool, device=device) if has_any_action_mask else None
+        )
+    if "unique_root_plan_mask" in cot_fields:
+        extra_batch_kwargs["unique_root_plan_mask"] = (
+            torch.tensor(plan_mask_list, dtype=torch.bool, device=device) if has_any_plan_mask else None
+        )
+    if "branch_supervision_mask" in cot_fields:
+        extra_batch_kwargs["branch_supervision_mask"] = (
+            torch.tensor(branch_mask_list, dtype=torch.bool, device=device) if has_any_branch_mask else None
+        )
+    if "opp_read_mask" in cot_fields:
+        extra_batch_kwargs["opp_read_mask"] = torch.tensor(
+            np.stack(opp_read_mask_list, axis=0), dtype=torch.float32, device=device
+        )
 
     return CoTBatch(
         world_batch=world_batch,
@@ -1128,7 +2242,85 @@ def _pack_chunk_to_cot_batch(
         counterfactual_value_targets=(
             torch.tensor(cf_val_list, dtype=torch.float32, device=device) if has_all_cf else None
         ),
+        **extra_batch_kwargs,
     )
+
+
+def _aggregate_ptr_remap_audit(labels: Sequence[DerivedFrameLabels]) -> dict[str, Any]:
+    """汇总全部入批帧的跨帧实体指针与双指针重映射审计计数，硬断言零定义错位"""
+    total_attempts = 0
+    remapped_ok = 0
+    masked_unmappable = 0
+    masked_disabled = 0
+    no_ptr_steps = 0
+    def_mismatches = 0
+    unmapped_wire_verb_masked = 0
+    false_pass_count = 0
+    reasons: dict[str, int] = {k: 0 for k in _UNMAPPABLE_REASON_KEYS}
+    sec_attempts = 0
+    sec_ok = 0
+    sec_unmappable = 0
+    sec_disabled = 0
+    sec_mismatches = 0
+
+    for lbl in labels:
+        false_pass_count += count_false_pass_plan_labels(lbl.plan_wire_verbs, lbl.plan_verbs, lbl.plan_step_mask)
+        a = lbl.ptr_audit
+        if not a:
+            continue
+        total_attempts += int(a.get("total_followup_ptr_attempts", 0))
+        remapped_ok += int(a.get("remapped_ok", 0))
+        masked_unmappable += int(a.get("masked_unmappable", 0))
+        masked_disabled += int(a.get("masked_disabled", 0))
+        no_ptr_steps += int(a.get("no_ptr_steps", 0))
+        def_mismatches += int(a.get("definition_mismatch_count", 0))
+        unmapped_wire_verb_masked += int(a.get("unmapped_wire_verb_masked", 0))
+        for k, v in (a.get("unmappable_reasons") or {}).items():
+            reasons[k] = reasons.get(k, 0) + int(v)
+        sec_attempts += int(a.get("secondary_ptr_attempts", 0))
+        sec_ok += int(a.get("secondary_remapped_ok", 0))
+        sec_unmappable += int(a.get("secondary_masked_unmappable", 0))
+        sec_disabled += int(a.get("secondary_masked_disabled", 0))
+        sec_mismatches += int(a.get("secondary_definition_mismatch_count", 0))
+
+    if def_mismatches != 0 or sec_mismatches != 0:
+        raise AssertionError(
+            f"cross-frame pointer definition mismatch detected: primary={def_mismatches}, secondary={sec_mismatches}"
+        )
+    if false_pass_count != 0:
+        raise AssertionError(f"false PASS_BAIT plan label detected in dataset: count={false_pass_count}")
+
+    all_ptr_masks = (
+        np.stack([lbl.plan_ptr_mask for lbl in labels], axis=0)
+        if labels
+        else np.zeros((0, PLAN_SLOTS), dtype=np.float32)
+    )
+    active_remap_denom = remapped_ok + masked_unmappable
+    ptr_valid_rate = float(remapped_ok / total_attempts) if total_attempts > 0 else 1.0
+    ptr_masked_rate = float((masked_unmappable + masked_disabled) / total_attempts) if total_attempts > 0 else 0.0
+    return {
+        "total_followup_ptr_attempts": total_attempts,
+        "remapped_ok": remapped_ok,
+        "masked_unmappable": masked_unmappable,
+        "masked_disabled": masked_disabled,
+        "no_ptr_steps": no_ptr_steps,
+        "definition_mismatch_count": def_mismatches,
+        "unmapped_wire_verb_masked": unmapped_wire_verb_masked,
+        "false_pass_label_count": false_pass_count,
+        "ptr_valid_rate": ptr_valid_rate,
+        "ptr_masked_rate": ptr_masked_rate,
+        "remap_success_rate": float(remapped_ok / active_remap_denom) if active_remap_denom > 0 else 1.0,
+        "unmappable_reasons": reasons,
+        "secondary_ptr_attempts": sec_attempts,
+        "secondary_remapped_ok": sec_ok,
+        "secondary_masked_unmappable": sec_unmappable,
+        "secondary_masked_disabled": sec_disabled,
+        "secondary_definition_mismatch_count": sec_mismatches,
+        "plan_ptr_slot_coverage": {
+            slot.name: (float(all_ptr_masks[:, int(slot)].mean()) if len(labels) > 0 else 0.0)
+            for slot in PlanBranchSlot
+        },
+    }
 
 
 def build_cot_batches_from_episodes(
@@ -1145,20 +2337,36 @@ def build_cot_batches_from_episodes(
         `(batches, stats)` 元组，含可直接训练的 `CoTBatch` 列表与覆盖率审计摘要。
     """
     cfg = config if config is not None else CoTDatasetConfig()
-    samples: list[tuple[CoTEpisodeFrame, DerivedFrameLabels]] = []
+    if cfg.exclude_ood_deck_signatures:
+        active_episodes, excluded_ood_episodes = filter_episodes_excluding_ood_decks(
+            episodes,
+            cfg.exclude_ood_deck_signatures,
+        )
+    else:
+        active_episodes = list(episodes)
+        excluded_ood_episodes = []
 
-    for ep in episodes:
-        labels = derive_episode_frame_labels(ep, label_smoothing=cfg.label_smoothing)
+    samples: list[tuple[CoTEpisodeFrame, DerivedFrameLabels]] = []
+    min_cand_filtered = 0
+
+    for ep in active_episodes:
+        labels = derive_episode_frame_labels(
+            ep,
+            label_smoothing=cfg.label_smoothing,
+            supervise_followup_ptrs=cfg.supervise_followup_ptrs,
+        )
         for frame, lbl in zip(ep.frames, labels, strict=True):
             num_cands = len(np.asarray(frame.sequences["offsets"])) - 1
             if num_cands < cfg.min_candidates:
+                min_cand_filtered += 1
                 continue
             samples.append((frame, lbl))
 
-    n_series = len({ep.effective_series_id for ep in episodes})
+    n_series = len({ep.effective_series_id for ep in active_episodes})
     if not samples:
+        empty_ptr_audit = _aggregate_ptr_remap_audit([])
         empty_stats = CoTDatasetStats(
-            num_episodes=len(episodes),
+            num_episodes=len(active_episodes),
             num_series=n_series,
             num_frames=0,
             num_batches=0,
@@ -1168,6 +2376,21 @@ def build_cot_batches_from_episodes(
             stance_counts={s.name: 0 for s in StanceKind},
             reserve_counts={r: 0 for r in RESERVE_BUCKETS},
             plan_slot_coverage={slot.name: 0.0 for slot in PlanBranchSlot},
+            ptr_remap_audit=empty_ptr_audit,
+            branch_coverage={"root": 0.0, "pass1": 0.0, "pass2": 0.0, "disrupt": 0.0},
+            ptr_valid_rate=1.0,
+            ptr_masked_rate=0.0,
+            legal_disruption_rate=0.0,
+            abstained_rate=0.0,
+            rejection_reasons={
+                "ood_deck_filtered_episodes": len(excluded_ood_episodes),
+                "min_candidates_filtered_frames": min_cand_filtered,
+                "abstained_frames": 0,
+                "unmapped_wire_verb_masked": 0,
+                "ptr_masked_disabled": 0,
+                **{f"ptr_unmappable_{k}": 0 for k in _UNMAPPABLE_REASON_KEYS},
+            },
+            false_pass_label_count=0,
         )
         return [], empty_stats
 
@@ -1184,22 +2407,54 @@ def build_cot_batches_from_episodes(
             continue
         batches.append(_pack_chunk_to_cot_batch(chunk, cfg))
 
-    all_threats = np.stack([lbl.opp_threats for _, lbl in ordered_samples], axis=0)
-    all_masks = np.stack([lbl.plan_step_mask for _, lbl in ordered_samples], axis=0)
-    stance_counter = Counter(lbl.stance for _, lbl in ordered_samples)
-    reserve_counter = Counter(lbl.reserve for _, lbl in ordered_samples)
+    ordered_labels = [lbl for _, lbl in ordered_samples]
+    all_threats = np.stack([lbl.opp_threats for lbl in ordered_labels], axis=0)
+    all_read_masks = np.stack([lbl.opp_read_mask for lbl in ordered_labels], axis=0)
+    all_masks = np.stack([lbl.plan_step_mask for lbl in ordered_labels], axis=0)
+    stance_counter = Counter(lbl.stance for lbl in ordered_labels)
+    reserve_counter = Counter(lbl.reserve for lbl in ordered_labels)
+    ptr_audit = _aggregate_ptr_remap_audit(ordered_labels)
+    threat_rates = {
+        name: (float(all_threats[all_read_masks[:, i] > 0.5, i].mean()) if np.any(all_read_masks[:, i] > 0.5) else 0.0)
+        for i, name in enumerate(OPP_THREAT_NAMES)
+    }
+    slot_cov = {slot.name: float(all_masks[:, int(slot)].mean()) for slot in PlanBranchSlot}
+    abstained_cnt = sum(1 for lbl in ordered_labels if lbl.abstained)
+    n_frames = len(ordered_samples)
+    branch_cov = {
+        "root": slot_cov["ROOT_STEP"],
+        "pass1": slot_cov["IF_OPP_PASS_1"],
+        "pass2": slot_cov["IF_OPP_PASS_2"],
+        "disrupt": slot_cov["IF_OPP_DISRUPTS"],
+    }
+    rejection_reasons = {
+        "ood_deck_filtered_episodes": len(excluded_ood_episodes),
+        "min_candidates_filtered_frames": min_cand_filtered,
+        "abstained_frames": abstained_cnt,
+        "unmapped_wire_verb_masked": int(ptr_audit["unmapped_wire_verb_masked"]),
+        "ptr_masked_disabled": int(ptr_audit["masked_disabled"]),
+        **{f"ptr_unmappable_{k}": int(ptr_audit["unmappable_reasons"].get(k, 0)) for k in _UNMAPPABLE_REASON_KEYS},
+    }
 
     stats = CoTDatasetStats(
-        num_episodes=len(episodes),
+        num_episodes=len(active_episodes),
         num_series=n_series,
-        num_frames=len(ordered_samples),
+        num_frames=n_frames,
         num_batches=len(batches),
-        abstained_frames=sum(1 for _, lbl in ordered_samples if lbl.abstained),
+        abstained_frames=abstained_cnt,
         counterfactual_frames=sum(1 for f, _ in ordered_samples if f.explicit_counterfactual is not None),
-        threat_pos_rates={name: float(all_threats[:, i].mean()) for i, name in enumerate(OPP_THREAT_NAMES)},
+        threat_pos_rates=threat_rates,
         stance_counts={s.name: int(stance_counter.get(int(s), 0)) for s in StanceKind},
         reserve_counts={r: int(reserve_counter.get(i, 0)) for i, r in enumerate(RESERVE_BUCKETS)},
-        plan_slot_coverage={slot.name: float(all_masks[:, int(slot)].mean()) for slot in PlanBranchSlot},
+        plan_slot_coverage=slot_cov,
+        ptr_remap_audit=ptr_audit,
+        branch_coverage=branch_cov,
+        ptr_valid_rate=float(ptr_audit["ptr_valid_rate"]),
+        ptr_masked_rate=float(ptr_audit["ptr_masked_rate"]),
+        legal_disruption_rate=float(threat_rates["OPP_WILL_RESPOND_WINDOW"]),
+        abstained_rate=float(abstained_cnt / max(1, n_frames)),
+        rejection_reasons=rejection_reasons,
+        false_pass_label_count=int(ptr_audit["false_pass_label_count"]),
     )
     return batches, stats
 
@@ -1218,7 +2473,15 @@ def build_train_val_cot_batches(
         `(train_batches, val_batches, audit_summary)`。
     """
     cfg = config if config is not None else CoTDatasetConfig()
-    train_eps, val_eps = split_cot_episodes_zero_leakage(episodes, val_ratio=cfg.val_ratio, seed=cfg.seed)
+    if cfg.exclude_ood_deck_signatures:
+        clean_episodes, excluded_ood = filter_episodes_excluding_ood_decks(
+            episodes,
+            cfg.exclude_ood_deck_signatures,
+        )
+    else:
+        clean_episodes = list(episodes)
+        excluded_ood = []
+    train_eps, val_eps = split_cot_episodes_zero_leakage(clean_episodes, val_ratio=cfg.val_ratio, seed=cfg.seed)
     val_cfg = CoTDatasetConfig(
         batch_size=cfg.batch_size,
         val_ratio=cfg.val_ratio,
@@ -1229,13 +2492,30 @@ def build_train_val_cot_batches(
         shuffle=False,
         drop_last=False,
         model_config=cfg.model_config,
+        supervise_followup_ptrs=cfg.supervise_followup_ptrs,
+        exclude_ood_deck_signatures=None,
     )
-    train_batches, train_stats = build_cot_batches_from_episodes(train_eps, cfg)
+    train_cfg = CoTDatasetConfig(
+        batch_size=cfg.batch_size,
+        val_ratio=cfg.val_ratio,
+        seed=cfg.seed,
+        device=cfg.device,
+        label_smoothing=cfg.label_smoothing,
+        min_candidates=cfg.min_candidates,
+        shuffle=cfg.shuffle,
+        drop_last=cfg.drop_last,
+        model_config=cfg.model_config,
+        supervise_followup_ptrs=cfg.supervise_followup_ptrs,
+        exclude_ood_deck_signatures=None,
+    )
+    train_batches, train_stats = build_cot_batches_from_episodes(train_eps, train_cfg)
     val_batches, val_stats = build_cot_batches_from_episodes(val_eps, val_cfg)
     train_series = {ep.effective_series_id for ep in train_eps}
     val_series = {ep.effective_series_id for ep in val_eps}
     audit = {
+        "snapshot_version": COT_DATASET_SNAPSHOT_VERSION,
         "zero_series_leakage": train_series.isdisjoint(val_series),
+        "ood_deck_filtered_episodes": len(excluded_ood),
         "train_series": len(train_series),
         "val_series": len(val_series),
         "train_stats": train_stats,
@@ -1347,6 +2627,18 @@ def _serialize_cot_batch(batch: CoTBatch) -> dict[str, Any]:
         "plan_verb_targets": _opt_t(batch.plan_verb_targets),
         "plan_ptr_targets": _opt_t(batch.plan_ptr_targets),
         "plan_step_mask": _opt_t(batch.plan_step_mask),
+        "plan_ptr_mask": _opt_t(getattr(batch, "plan_ptr_mask", None)),
+        "v_pass_targets": _opt_t(getattr(batch, "v_pass_targets", None)),
+        "v_disrupt_targets": _opt_t(getattr(batch, "v_disrupt_targets", None)),
+        "v_branch_mask": _opt_t(getattr(batch, "v_branch_mask", None)),
+        "cand_p_disrupt_targets": _opt_t(getattr(batch, "cand_p_disrupt_targets", None)),
+        "cand_v_pass_targets": _opt_t(getattr(batch, "cand_v_pass_targets", None)),
+        "cand_v_disrupt_targets": _opt_t(getattr(batch, "cand_v_disrupt_targets", None)),
+        "cand_branch_masks": _opt_t(getattr(batch, "cand_branch_masks", None)),
+        "action_supervision_mask": _opt_t(getattr(batch, "action_supervision_mask", None)),
+        "unique_root_plan_mask": _opt_t(getattr(batch, "unique_root_plan_mask", None)),
+        "branch_supervision_mask": _opt_t(getattr(batch, "branch_supervision_mask", None)),
+        "opp_read_mask": _opt_t(getattr(batch, "opp_read_mask", None)),
         "act_teacher_probs": _opt_t(batch.act_teacher_probs),
         "value_targets": _opt_t(batch.value_targets),
         "abstained": _opt_t(batch.abstained),
@@ -1400,6 +2692,24 @@ def _deserialize_cot_batch(data: Mapping[str, Any], device: torch.device) -> CoT
     }
     tf = data.get("transition_feat")
     tv = data.get("trans_valid")
+    cot_fields = CoTBatch.__dataclass_fields__
+    extra_deser_kwargs: dict[str, Any] = {}
+    for opt_name in (
+        "plan_ptr_mask",
+        "v_pass_targets",
+        "v_disrupt_targets",
+        "v_branch_mask",
+        "cand_p_disrupt_targets",
+        "cand_v_pass_targets",
+        "cand_v_disrupt_targets",
+        "cand_branch_masks",
+        "action_supervision_mask",
+        "unique_root_plan_mask",
+        "branch_supervision_mask",
+        "opp_read_mask",
+    ):
+        if opt_name in cot_fields:
+            extra_deser_kwargs[opt_name] = _mv_opt(data, opt_name)
     return CoTBatch(
         world_batch=wb,
         sequences=sequences,
@@ -1423,6 +2733,7 @@ def _deserialize_cot_batch(data: Mapping[str, Any], device: torch.device) -> CoT
         counterfactual_plan_ptrs=_mv_opt(data, "counterfactual_plan_ptrs"),
         counterfactual_act_probs=_mv_opt(data, "counterfactual_act_probs"),
         counterfactual_value_targets=_mv_opt(data, "counterfactual_value_targets"),
+        **extra_deser_kwargs,
     )
 
 
@@ -1468,23 +2779,41 @@ def load_cot_dataset_snapshot(
     path: str | Path,
     *,
     device: str | torch.device = "cpu",
+    allow_legacy_v1: bool = False,
 ) -> tuple[list[CoTBatch], list[CoTBatch], dict[str, Any]]:
     """安全加载 `.pt` 离线数据集快照并恢复为可直接训练的 `CoTBatch` 列表
+
+    默认严格要求 `cot_v8_dataset_snapshot.v2`（含跨帧指针重映射与 `InZone` 单位统计修复），
+    遇到旧版 `cot_v8_dataset_snapshot.v1` 脏快照时默认显式报错拒收，防止旧脏标签混入新版训练；
+    仅当诊断场景显式传入 `allow_legacy_v1=True` 时放行旧版快照。
 
     Args:
         path: `.pt` 快照文件路径。
         device: 恢复张量的目标设备。
+        allow_legacy_v1: 是否显式放行旧版 `v1` 快照仅作离线诊断（默认 `False` 严格拒收）。
 
     Returns:
         `(train_batches, val_batches, metadata)`。
 
     Raises:
-        ValueError: 快照格式版本号不匹配。
+        ValueError: 快照格式版本号不匹配，或遇旧版 `v1` 快照且未显式开启 `allow_legacy_v1=True`。
     """
     dev = torch.device(device)
     payload = torch.load(str(path), map_location="cpu", weights_only=True)
-    if not isinstance(payload, Mapping) or payload.get("format_version") != COT_DATASET_SNAPSHOT_VERSION:
-        raise ValueError(f"unsupported CoT dataset snapshot format_version: {payload.get('format_version')!r}")
+    if not isinstance(payload, Mapping):
+        raise ValueError("invalid CoT dataset snapshot payload: expected mapping")
+    fmt_ver = payload.get("format_version")
+    if fmt_ver == COT_DATASET_LEGACY_V1_VERSION:
+        if not allow_legacy_v1:
+            raise ValueError(
+                f"rejected legacy {COT_DATASET_LEGACY_V1_VERSION!r} snapshot at {path}: "
+                f"v1 snapshots lack cross-frame pointer remapping and InZone unit labels; "
+                f"regenerate as {COT_DATASET_SNAPSHOT_VERSION!r} or pass allow_legacy_v1=True for diagnostics only"
+            )
+    elif fmt_ver != COT_DATASET_SNAPSHOT_VERSION:
+        raise ValueError(
+            f"unsupported CoT dataset snapshot format_version: {fmt_ver!r} (expected {COT_DATASET_SNAPSHOT_VERSION!r})"
+        )
     train_batches = [_deserialize_cot_batch(b, dev) for b in payload["train_batches"]]
     val_batches = [_deserialize_cot_batch(b, dev) for b in payload["val_batches"]]
     metadata = dict(payload.get("metadata") or {})
