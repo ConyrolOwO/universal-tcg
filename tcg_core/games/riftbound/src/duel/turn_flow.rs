@@ -166,8 +166,11 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         } else {
             self.battlefield_sources()
                 .filter(|site| {
-                    self.view()
-                        .scoring_rule(self.turn.active(), site.card, "increased_victory_score")
+                    self.view().scoring_rule(
+                        self.turn.active(),
+                        site.card,
+                        "increased_victory_score",
+                    )
                 })
                 .count() as u32
         };
@@ -351,7 +354,10 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                 ));
         }
         if let Some(kind) = self.event_kind(unit_event) {
-            let unit = self.rules.symbols.card_type_unit
+            let unit = self
+                .rules
+                .symbols
+                .card_type_unit
                 .ok_or(MatchError::MissingSymbol("unit"))?;
             let objects = self.zone_members(score.site).unwrap_or_default();
             for object in objects {
@@ -503,8 +509,11 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         let Some(kind) = self.event_kind("conquer") else {
             return Ok(());
         };
-        let unit =
-            self.rules.symbols.card_type_unit.ok_or(MatchError::MissingSymbol("unit"))?;
+        let unit = self
+            .rules
+            .symbols
+            .card_type_unit
+            .ok_or(MatchError::MissingSymbol("unit"))?;
         let first = self.pending_triggers.len();
         for object in self.zone_members(site).unwrap_or_default() {
             let Some(actor) = self.controller(object) else {

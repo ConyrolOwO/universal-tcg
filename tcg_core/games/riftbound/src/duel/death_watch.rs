@@ -57,7 +57,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let [target] = *targets else {
             return Ok(HostStep::Complete(()));
         };
-        let unit = self.rules.symbols.card_type_unit.ok_or(VmError::InvalidChoice)?;
+        let unit = self
+            .rules
+            .symbols
+            .card_type_unit
+            .ok_or(VmError::InvalidChoice)?;
         if self.has_card_type(target, unit) != Some(true)
             || self
                 .controller(target)

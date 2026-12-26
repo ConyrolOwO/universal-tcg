@@ -83,7 +83,9 @@ impl DeflectFunds<'_> {
         if let Some(amount) = (self.effective_amount)(actor, target) {
             return Ok(amount);
         }
-        let deflect = rules.deflect_keyword.ok_or(ZoneDeflectError::UnknownDeflect)?;
+        let deflect = rules
+            .deflect_keyword
+            .ok_or(ZoneDeflectError::UnknownDeflect)?;
         if host.has_keyword(target, deflect) == Some(false) {
             return Ok(0);
         }

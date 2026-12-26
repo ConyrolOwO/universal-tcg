@@ -201,19 +201,19 @@ impl SeatJson {
 
     fn to_loaded_deck(&self, index: usize, pack: &LoadedPack) -> Result<LoadedDeck, String> {
         let spec = self.to_deck_spec(index);
-        let count_sections = |sections: &[&str]| -> Result<BTreeMap<tcg_core::CardDefId, u16>, String> {
-            let mut counts = BTreeMap::new();
-            for &section in sections {
-                for entry in spec.sections.get(section).into_iter().flatten() {
-                    let &def = pack
-                        .id_to_def
-                        .get(&entry.card_id)
-                        .ok_or_else(|| format!("unknown card {} in section {section}", entry.card_id))?;
-                    *counts.entry(def).or_insert(0) += u16::from(entry.count);
+        let count_sections =
+            |sections: &[&str]| -> Result<BTreeMap<tcg_core::CardDefId, u16>, String> {
+                let mut counts = BTreeMap::new();
+                for &section in sections {
+                    for entry in spec.sections.get(section).into_iter().flatten() {
+                        let &def = pack.id_to_def.get(&entry.card_id).ok_or_else(|| {
+                            format!("unknown card {} in section {section}", entry.card_id)
+                        })?;
+                        *counts.entry(def).or_insert(0) += u16::from(entry.count);
+                    }
                 }
-            }
-            Ok(counts)
-        };
+                Ok(counts)
+            };
         Ok(LoadedDeck {
             main_counts: count_sections(&["main", "chosen_champion"])?,
             rune_counts: count_sections(&["runes"])?,
@@ -288,13 +288,11 @@ fn decode_action(val: &Value) -> Result<BridgeAction, String> {
             Ok(BridgeAction::Amount(n))
         }
         "set" => {
-            let v: Vec<u16> =
-                serde_json::from_value(payload.clone()).map_err(|e| e.to_string())?;
+            let v: Vec<u16> = serde_json::from_value(payload.clone()).map_err(|e| e.to_string())?;
             Ok(BridgeAction::Set(v))
         }
         "ordered" => {
-            let v: Vec<u16> =
-                serde_json::from_value(payload.clone()).map_err(|e| e.to_string())?;
+            let v: Vec<u16> = serde_json::from_value(payload.clone()).map_err(|e| e.to_string())?;
             Ok(BridgeAction::Ordered(v))
         }
         other => Err(format!("unsupported action kind {other}")),
@@ -472,7 +470,9 @@ fn encode_one_replay(
     session
         .enable_explicit_deflect()
         .map_err(|e| format!("enable_explicit_deflect: {e}"))?;
-    let mut progress = session.advance().map_err(|e| format!("initial advance: {e}"))?;
+    let mut progress = session
+        .advance()
+        .map_err(|e| format!("initial advance: {e}"))?;
     let mut history = PublicHistory::from_opening();
     // Snapshot of the pre-tap Priority(Choice) state before a burst of manual basic-rune
     // actions (0x100/0x101) so the subsequent Play/Activate/etc. can be emitted directly in
@@ -563,7 +563,11 @@ fn encode_one_replay(
                 };
                 let chosen_id = session
                     .observe(req.actor)
-                    .and_then(|v| v.candidates().and_then(|cs| cs.get(usize::from(leg_idx))).copied())
+                    .and_then(|v| {
+                        v.candidates()
+                            .and_then(|cs| cs.get(usize::from(leg_idx)))
+                            .copied()
+                    })
                     .map(|c| candidate_identity(&session, req.actor, &c));
                 let reprojected = base_session
                     .reproject_priority_with_rules(Arc::clone(v2_rules))
@@ -903,7 +907,9 @@ pub fn extract_human_replay_v2_forks(
     session
         .enable_explicit_deflect()
         .map_err(|e| format!("enable_explicit_deflect: {e}"))?;
-    let mut progress = session.advance().map_err(|e| format!("initial advance: {e}"))?;
+    let mut progress = session
+        .advance()
+        .map_err(|e| format!("initial advance: {e}"))?;
     let mut history = PublicHistory::from_opening();
     let mut pending_v2: Option<(SeatId, RiftboundSession<'static, TapeRng>, PublicHistory)> = None;
 
@@ -973,9 +979,7 @@ pub fn extract_human_replay_v2_forks(
                 }
             } else if !is_deflect_rune {
                 let fork_seed = seed ^ ((step_offset as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15));
-                if is_priority_choice
-                    && let BridgeAction::Option(leg_idx) = action
-                {
+                if is_priority_choice && let BridgeAction::Option(leg_idx) = action {
                     let rewound = pending_v2
                         .take()
                         .filter(|(saved_actor, _, _)| *saved_actor == req.actor);
@@ -1016,7 +1020,8 @@ pub fn extract_human_replay_v2_forks(
                                 .all(|t| pol_codec.mask(&pol_path[..t]).len() <= 1);
                             if !forced {
                                 let turn = v2_session.duel().turn().turn();
-                                let rng = tcg_core::random::Xoshiro256PlusPlus::from_seed(fork_seed);
+                                let rng =
+                                    tcg_core::random::Xoshiro256PlusPlus::from_seed(fork_seed);
                                 forks.push(HumanReplayFork {
                                     session: v2_session.with_rng(rng),
                                     request: v2_req,
@@ -1073,12 +1078,14 @@ pub fn extract_human_replay_v2_forks(
                         None
                     });
                     if let Some(pol_path) = pol_path {
-                        let forced = (0..pol_path.len())
-                            .all(|t| pol_codec.mask(&pol_path[..t]).len() <= 1);
+                        let forced =
+                            (0..pol_path.len()).all(|t| pol_codec.mask(&pol_path[..t]).len() <= 1);
                         if !forced {
                             let turn = session.duel().turn().turn();
                             let rng = tcg_core::random::Xoshiro256PlusPlus::from_seed(fork_seed);
-                            let v2_sess = session.clone_with_rules(Arc::clone(auto_rules)).with_rng(rng);
+                            let v2_sess = session
+                                .clone_with_rules(Arc::clone(auto_rules))
+                                .with_rng(rng);
                             forks.push(HumanReplayFork {
                                 session: v2_sess,
                                 request: req,

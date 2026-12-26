@@ -612,8 +612,9 @@ impl<'p> Deployments<'p> {
                 let default_reaction = spec.as_ref().is_some_and(default_reaction);
                 let has_timed_dest = spec.as_ref().is_some_and(|s| s.timed_destination.is_some());
                 let has_extra_dest = spec.as_ref().is_some_and(|s| s.extra_destination.is_some());
-                let has_required_dest =
-                    spec.as_ref().is_some_and(|s| s.required_destination.is_some());
+                let has_required_dest = spec
+                    .as_ref()
+                    .is_some_and(|s| s.required_destination.is_some());
                 let has_alt_routes = spec.as_ref().is_some_and(|s| !s.alt_routes.is_empty());
                 let has_entry_after_cost =
                     spec.as_ref().is_some_and(|s| s.entry_after_cost.is_some());
@@ -839,7 +840,8 @@ impl<'p> Deployments<'p> {
                     continue;
                 };
                 for &entity in cards {
-                    let Some(definition) = context.world.entity(entity).map(|state| state.definition)
+                    let Some(definition) =
+                        context.world.entity(entity).map(|state| state.definition)
                     else {
                         continue;
                     };
@@ -874,13 +876,10 @@ impl<'p> Deployments<'p> {
         let has_local_play_costs = has_copy
             || (context.board.has_local_play_costs(context.world)
                 && self.local_play_costs.has_active_site_rules(context.world));
-        let dest_affects_price =
-            has_local_play_costs || context.board.destination_affects_price();
+        let dest_affects_price = has_local_play_costs || context.board.destination_affects_price();
         let has_legend_resources = context.board.has_legend_resources(context.world);
         let has_cost_modifiers = context.board.has_cost_modifiers(context.world, actor);
-        let has_restricted_credit = self
-            .legends
-            .has_any_restricted_credit(context.pools, actor);
+        let has_restricted_credit = self.legends.has_any_restricted_credit(context.pools, actor);
         let mut units = Vec::new();
         let mut gear = Vec::new();
         let mut equipment = Vec::new();
@@ -909,8 +908,8 @@ impl<'p> Deployments<'p> {
             if cards.is_empty() {
                 continue;
             }
-            let permits_trash = origin == SeatZone::Trash
-                && context.board.permits_trash(context.world, actor);
+            let permits_trash =
+                origin == SeatZone::Trash && context.board.permits_trash(context.world, actor);
             for &entity in cards {
                 let Some(definition) = context.world.entity(entity).map(|state| state.definition)
                 else {
@@ -932,9 +931,7 @@ impl<'p> Deployments<'p> {
                         {
                             continue;
                         }
-                        DeploymentKind::Gear
-                            if !has_play_keywords && !profile.default_reaction =>
-                        {
+                        DeploymentKind::Gear if !has_play_keywords && !profile.default_reaction => {
                             continue;
                         }
                         _ => {}
@@ -1036,7 +1033,11 @@ impl<'p> Deployments<'p> {
                             if profile.kind == DeploymentKind::Unit
                                 && destination != base
                                 && has_target_restrictions
-                                && !context.board.allows_unit_play(context.world, actor, destination)
+                                && !context.board.allows_unit_play(
+                                    context.world,
+                                    actor,
+                                    destination,
+                                )
                             {
                                 continue;
                             }
@@ -1063,9 +1064,9 @@ impl<'p> Deployments<'p> {
                 {
                     let mut extra_destinations = Vec::new();
                     let accelerations: &[DeploymentAcceleration] = if accelerate && !can_waive {
-                        let rebates = *listing
-                            .rebates
-                            .get_or_init(|| context.board.optional_cost_rebates(context.world, actor));
+                        let rebates = *listing.rebates.get_or_init(|| {
+                            context.board.optional_cost_rebates(context.world, actor)
+                        });
                         self.entry_choices(definition, rebates)
                     } else {
                         &[DeploymentAcceleration::Declined]
@@ -1126,11 +1127,16 @@ impl<'p> Deployments<'p> {
                                 }
                             }
                         }
-                        let quoted: &[(DeploymentAcceleration, DeploymentKind, Timing, u32, u32)] =
-                            match &overflow_options {
-                                Some(vec) => vec.as_slice(),
-                                None => &base_options[..base_len],
-                            };
+                        let quoted: &[(
+                            DeploymentAcceleration,
+                            DeploymentKind,
+                            Timing,
+                            u32,
+                            u32,
+                        )] = match &overflow_options {
+                            Some(vec) => vec.as_slice(),
+                            None => &base_options[..base_len],
+                        };
                         if !quoted.is_empty() {
                             for &dest in candidate_destinations {
                                 if dest != base_dest
@@ -2509,9 +2515,7 @@ impl<'p> Deployments<'p> {
                     )
                 }
             };
-            if is_listing
-                && let Some(paid) = ordinary(world, context.pools)
-            {
+            if is_listing && let Some(paid) = ordinary(world, context.pools) {
                 return Ok::<_, DeploymentError>(Some((price, paid, false)));
             }
             let scratch;

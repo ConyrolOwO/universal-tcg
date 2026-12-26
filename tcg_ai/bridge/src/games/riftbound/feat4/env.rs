@@ -2133,14 +2133,9 @@ impl EnvPool {
                     slot.custom_decks.as_deref(),
                     r.actor,
                 );
-                let (p, action) = slot.history.step_with_action(
-                    &mut s,
-                    r,
-                    pack,
-                    Some(slot.first),
-                    opp,
-                    path,
-                )?;
+                let (p, action) =
+                    slot.history
+                        .step_with_action(&mut s, r, pack, Some(slot.first), opp, path)?;
                 Self::record_slot_trace(slot, TraceEntry::Action(action));
                 State::advance(s, p)
             }

@@ -157,7 +157,9 @@ impl PySearch {
             return Err(bad("synergy_permute_seed requires synergy_sidecar"));
         }
         if hypotheses.is_some() && hypothesis_specs.is_some() {
-            return Err(bad("hypotheses and hypothesis_specs are mutually exclusive"));
+            return Err(bad(
+                "hypotheses and hypothesis_specs are mutually exclusive",
+            ));
         }
         if exact_world
             && (assignments.is_some()

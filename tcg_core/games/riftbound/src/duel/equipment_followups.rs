@@ -335,8 +335,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let Some(definition) = self.card_definition(gear) else {
             return Ok(HostStep::Complete(()));
         };
-        let gear_type =
-            self.rules.symbols.card_type_gear.ok_or(MatchError::MissingSymbol("gear"))?;
+        let gear_type = self
+            .rules
+            .symbols
+            .card_type_gear
+            .ok_or(MatchError::MissingSymbol("gear"))?;
         if self.has_card_type(gear, gear_type) != Some(true) {
             return Ok(HostStep::Complete(()));
         }
@@ -350,7 +353,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .is_some_and(|zone| self.is_board_zone(zone));
         let relation = self.rules.action_observers.attached;
         let equipment = self.rules.gear_activations.is_equipment(definition)
-            || self.rules.symbols.kw_equip
+            || self
+                .rules
+                .symbols
+                .kw_equip
                 .is_some_and(|keyword| self.has_keyword(gear, keyword) == Some(true));
         let world = &mut self.entry.world;
         let savepoint = world.begin()?;

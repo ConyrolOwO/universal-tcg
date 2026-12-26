@@ -1224,7 +1224,8 @@ impl<'p> LegendResources<'p> {
         for scope in SpendingScope::ENERGY {
             if remaining_energy != 0
                 && scope.permits(context)
-                && let Some((_, amount)) = self.restricted_spend(pools, actor, scope, remaining_energy)
+                && let Some((_, amount)) =
+                    self.restricted_spend(pools, actor, scope, remaining_energy)
             {
                 remaining_energy -= amount;
             }

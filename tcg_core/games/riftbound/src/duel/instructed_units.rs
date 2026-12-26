@@ -497,8 +497,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 let [field] = selection.objects.as_slice() else {
                     return Err(VmError::InvalidChoice.into());
                 };
-                let relation =
-                    self.rules.symbols.rel_site.ok_or(VmError::InvalidChoice)?;
+                let relation = self.rules.symbols.rel_site.ok_or(VmError::InvalidChoice)?;
                 let Some(site) = view.associated_zone(relation, *field) else {
                     return Ok(HostStep::Complete(applied(0, None)));
                 };
@@ -752,8 +751,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         actor: SeatId,
         gear: EntityRef,
     ) -> Result<()> {
-        let banish =
-            self.rules.symbols.zone_banish.ok_or(MatchError::MissingSymbol("banish"))?;
+        let banish = self
+            .rules
+            .symbols
+            .zone_banish
+            .ok_or(MatchError::MissingSymbol("banish"))?;
         if self.return_to_owners(actor, &[gear], banish)?.actual_count != 1 {
             return Err(BallotError::InvalidOption.into());
         }
@@ -920,7 +922,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             return Ok(HostStep::Complete(()));
         }
         if allow_spells
-            && self.rules.symbols.card_type_spell
+            && self
+                .rules
+                .symbols
+                .card_type_spell
                 .is_some_and(|kind| self.has_card_type(*source, kind) == Some(true))
         {
             if self.facts.instructed_spell.is_some() {

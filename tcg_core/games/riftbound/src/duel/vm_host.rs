@@ -1155,7 +1155,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 present,
                 duration,
             } => {
-                let layer = self.rules.symbols.layer_keywords
+                let layer = self
+                    .rules
+                    .symbols
+                    .layer_keywords
                     .ok_or(MatchError::MissingSymbol("keyword layer"))?;
                 let modifier = if present {
                     tcg_ir::vm::VmModifier::AddKeyword {

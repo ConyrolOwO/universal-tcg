@@ -5,7 +5,9 @@ use tcg_core::derived::{LayerOp, LayerPredicate};
 impl<'p, R: RngSource + Clone> Duel<'p, R> {
     /// Includes temporary type changes on an equipment object.
     pub fn is_unit(&self, object: EntityRef) -> bool {
-        self.rules.symbols.card_type_unit
+        self.rules
+            .symbols
+            .card_type_unit
             .is_some_and(|id| self.has_card_type(object, id) == Some(true))
     }
 

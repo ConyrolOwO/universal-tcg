@@ -408,7 +408,16 @@ impl Feat4EnvPool {
         })?;
         rows.into_iter()
             .map(
-                |(slot_id, decision_idx, total_decisions, actor, human_winner, turn, is_priority_choice, human_path)| {
+                |(
+                    slot_id,
+                    decision_idx,
+                    total_decisions,
+                    actor,
+                    human_winner,
+                    turn,
+                    is_priority_choice,
+                    human_path,
+                )| {
                     let d = PyDict::new(py);
                     d.set_item("slot_id", slot_id)?;
                     d.set_item("decision_idx", decision_idx)?;

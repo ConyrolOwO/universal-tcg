@@ -333,10 +333,9 @@ impl<'p> Spells<'p> {
                 let total = existing
                     .checked_add(extra)
                     .ok_or(SpellError::Unaffordable)?;
-                cost.power = cost.power.with_printed(
-                    total,
-                    crate::resources::DomainList::from_slice(domains),
-                );
+                cost.power = cost
+                    .power
+                    .with_printed(total, crate::resources::DomainList::from_slice(domains));
             } else if current == RuneDomain::ALL {
                 let rainbow = cost
                     .power

@@ -441,8 +441,7 @@ impl<'p> BoardView<'_, 'p> {
         let action = rules.assign_damage?;
         for &id in self.world.members(site)? {
             let provider = self.world.bind_entity(id)?;
-            let Some(declarations) = rules.restrictions.get(self.card_definition(provider)?)
-            else {
+            let Some(declarations) = rules.restrictions.get(self.card_definition(provider)?) else {
                 continue;
             };
             for declaration in declarations {

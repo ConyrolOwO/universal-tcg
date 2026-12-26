@@ -318,9 +318,7 @@ fn submit_bound<R: RngSource + Clone>(
     let board = cache.observe_view();
     if matches!(prompt, PriorityPrompt::Choice { .. }) {
         let has_ballot = duel.priority_ballot().is_some_and(|ballot| {
-            ballot.actor() == actor
-                && !board.cards.is_empty()
-                && cache.is_current(duel.world())
+            ballot.actor() == actor && !board.cards.is_empty() && cache.is_current(duel.world())
         });
         if !has_ballot || board.choice_schema != Some(ChoiceSchema::Option) {
             return Err(BallotError::StaleProjection.into());

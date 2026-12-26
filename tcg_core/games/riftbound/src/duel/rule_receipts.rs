@@ -200,8 +200,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .flatten()
             .map(|card| card.object)
             .collect();
-        let stat =
-            self.rules.symbols.stat_might.ok_or(MatchError::MissingSymbol("might"))?;
+        let stat = self
+            .rules
+            .symbols
+            .stat_might
+            .ok_or(MatchError::MissingSymbol("might"))?;
         for object in moved {
             let mut event =
                 self.caused_board_event(kind, player, Some(object), Some(origin.source));

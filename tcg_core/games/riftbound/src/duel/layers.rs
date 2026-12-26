@@ -648,8 +648,8 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         duration: Duration,
     ) -> Result<VmOutcome> {
         let symbols = &self.rules.symbols;
-        let linked = symbols.layer_linked_types == Some(layer)
-            || symbols.layer_linked_might == Some(layer);
+        let linked =
+            symbols.layer_linked_types == Some(layer) || symbols.layer_linked_might == Some(layer);
         if !linked {
             return self.add_board_modifiers(&[target], layer, modifier, duration);
         }
@@ -976,9 +976,12 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let has_copy = view.has_copy_layer();
         let board_flags = view.board_rule_flags();
         if (board_flags & crate::board_view::RULE_WITNESS_MIGHT) != 0 {
-            self.rules
-                .showdown_members
-                .append_witness_might_layers(self.world(), &view, has_copy, &mut rules)?;
+            self.rules.showdown_members.append_witness_might_layers(
+                self.world(),
+                &view,
+                has_copy,
+                &mut rules,
+            )?;
         }
         if (board_flags & crate::board_view::RULE_GEAR_AURA) != 0 {
             self.rules.gear_activations.append_aura_layers(
@@ -994,9 +997,12 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             self.append_exchange_might_layers(&view, has_copy, &mut rules)?;
         }
         if (board_flags & crate::board_view::RULE_DYNBF_AURA) != 0 {
-            self.rules
-                .dynamic_battlefield
-                .append_might_layers(self.world(), &view, has_copy, &mut rules)?;
+            self.rules.dynamic_battlefield.append_might_layers(
+                self.world(),
+                &view,
+                has_copy,
+                &mut rules,
+            )?;
         }
         if self.facts.buff_bonus != [0; 2] {
             let layer = u8::try_from(

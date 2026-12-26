@@ -501,12 +501,8 @@ impl RiftboundEnvPoolCore {
         let rules = if payment_version == pack.default_rules.payment_version() {
             Arc::clone(&pack.default_rules)
         } else {
-            DuelRules::prepare_with_payment(
-                &pack.view,
-                pack.default_rules.zones(),
-                payment_version,
-            )
-            .map_err(|e| e.to_string())?
+            DuelRules::prepare_with_payment(&pack.view, pack.default_rules.zones(), payment_version)
+                .map_err(|e| e.to_string())?
         };
         let slots = (0..num_envs).map(RiftboundEnvSlot::new_empty).collect();
         let personas = PersonaSuite::default_suite().personas;

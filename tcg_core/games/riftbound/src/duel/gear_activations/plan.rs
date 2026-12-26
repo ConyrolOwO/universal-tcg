@@ -426,14 +426,13 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             }
         }
         let owned_targets;
-        let targets: &TargetBindings = if let Some((target, host)) =
-            spec.targets.first().zip(election.host)
-        {
-            owned_targets = TargetBindings::from([(target.bind.index, vec![host])]);
-            &owned_targets
-        } else {
-            &EMPTY_TARGETS
-        };
+        let targets: &TargetBindings =
+            if let Some((target, host)) = spec.targets.first().zip(election.host) {
+                owned_targets = TargetBindings::from([(target.bind.index, vec![host])]);
+                &owned_targets
+            } else {
+                &EMPTY_TARGETS
+            };
         let mut registers = Bindings::new();
         let eval = EvalContext {
             pack: self.pack,
@@ -835,7 +834,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     .zone_battlefield
                     .filter(|&k| k < 128)
                     .map_or(0u128, |k| 1u128 << k);
-            let donor_mask = if board_mask != 0 { board_mask } else { u128::MAX };
+            let donor_mask = if board_mask != 0 {
+                board_mask
+            } else {
+                u128::MAX
+            };
             let mut candidates = Vec::new();
             let mut err: Option<VmError> = None;
             board.visit_entities(donor_mask, !discover_only, &mut |donor| {
@@ -969,7 +972,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 let mut legal_exhaust = false;
                 let mut err: Option<Box<dyn Error + Send + Sync>> = None;
                 board.visit_entities(profile.target_zone_mask, false, &mut |host| {
-                    match hosts.matches_announcement(&eval, host).map_err(VmError::from) {
+                    match hosts
+                        .matches_announcement(&eval, host)
+                        .map_err(VmError::from)
+                    {
                         Ok(true) => {}
                         Ok(false) => return true,
                         Err(e) => {
@@ -1400,11 +1406,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         &self,
         activation: &mut ActivatedGear,
     ) -> Result<bool> {
-        let Some(profile) = self
-            .rules
-            .gear_activations
-            .profile_by_slot(activation.slot)
-        else {
+        let Some(profile) = self.rules.gear_activations.profile_by_slot(activation.slot) else {
             return Ok(true);
         };
         match profile.caps.target_resolution {

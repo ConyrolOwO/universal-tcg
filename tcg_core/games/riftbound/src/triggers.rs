@@ -549,13 +549,14 @@ impl<'p> Triggers<'p> {
                     (true, false) => LKI,
                     (true, true) => LKI_LAST,
                 };
-                let entry = observers_map
-                    .entry(EventKind(event))
-                    .or_insert_with(|| EventObservers {
-                        flags: 0,
-                        active_zone_mask: 0,
-                        cards: vec![0; cards.len()].into_boxed_slice(),
-                    });
+                let entry =
+                    observers_map
+                        .entry(EventKind(event))
+                        .or_insert_with(|| EventObservers {
+                            flags: 0,
+                            active_zone_mask: 0,
+                            cards: vec![0; cards.len()].into_boxed_slice(),
+                        });
                 entry.flags |= flag;
                 if !spec.capture.uses_last_known() {
                     entry.active_zone_mask |= crate::symbols::zone_kind_mask(&spec.active_zones);
@@ -573,16 +574,14 @@ impl<'p> Triggers<'p> {
                 .and_then(|id| u16::try_from(id).ok())
                 .map(EventKind)
         });
-        let deathknell_rules = crate::symbols::CardRuleTable::from_grouped(
-            card_count,
-            deathknell_buckets,
-            |spec| crate::symbols::zone_kind_mask(&spec.active_zones),
-        );
-        let conquer_rules = crate::symbols::CardRuleTable::from_grouped(
-            card_count,
-            conquer_buckets,
-            |spec| crate::symbols::zone_kind_mask(&spec.active_zones),
-        );
+        let deathknell_rules =
+            crate::symbols::CardRuleTable::from_grouped(card_count, deathknell_buckets, |spec| {
+                crate::symbols::zone_kind_mask(&spec.active_zones)
+            });
+        let conquer_rules =
+            crate::symbols::CardRuleTable::from_grouped(card_count, conquer_buckets, |spec| {
+                crate::symbols::zone_kind_mask(&spec.active_zones)
+            });
         Ok(Self {
             pack,
             cards,
@@ -713,7 +712,17 @@ impl<'p> Triggers<'p> {
             subject_traits: None,
             subject_buff: None,
         };
-        self.capture_in_view_opts(world, &view, event, active, extra, observes, None, true, u128::MAX)
+        self.capture_in_view_opts(
+            world,
+            &view,
+            event,
+            active,
+            extra,
+            observes,
+            None,
+            true,
+            u128::MAX,
+        )
     }
 
     pub(crate) fn capture_board(

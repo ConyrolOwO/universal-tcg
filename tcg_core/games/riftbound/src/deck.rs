@@ -199,9 +199,7 @@ impl CardTypeIds {
 }
 
 fn has_any_type(card: &ArchivedCardDef, ids: &[Option<u32>]) -> bool {
-    ids.iter()
-        .flatten()
-        .any(|&id| super::has_type(card, id))
+    ids.iter().flatten().any(|&id| super::has_type(card, id))
 }
 
 #[derive(Clone, Copy)]

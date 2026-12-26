@@ -99,7 +99,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         else {
             return Ok(out);
         };
-        let spell_type = self.rules.symbols.card_type_spell
+        let spell_type = self
+            .rules
+            .symbols
+            .card_type_spell
             .ok_or(MatchError::MissingSymbol("spell"))?;
         let active = self.turn.active();
         let base = self

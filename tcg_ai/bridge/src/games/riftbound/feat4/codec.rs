@@ -60,9 +60,7 @@ pub fn classify(phase: Phase, c: &CandidateAction) -> Result<CandidateClass, Str
         )
         | (Q(P::CounterEnergy { .. }), 0x299)
         | (Q(P::EquipmentCost { .. } | P::Weaponmaster { .. }), 0x28f | 0x2d0 | 0x2d1)
-        | (Q(P::TriggerTarget(_) | P::TriggerZone(_)), 0x2d9) => {
-            ResourceTap
-        }
+        | (Q(P::TriggerTarget(_) | P::TriggerZone(_)), 0x2d9) => ResourceTap,
         (Q(P::Choice { .. } | P::DeploymentResources { .. } | P::SpellResources { .. }), 0x101)
         | (Q(P::RuneRecycle { .. }), 0x27d)
         | (Q(P::EquipmentCost { .. } | P::Weaponmaster { .. }), 0x28b)

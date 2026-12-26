@@ -418,7 +418,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         match selected {
             crate::deployment::SelectedDeployment::Resources(pending) => {
                 let request = self.next_priority_request()?;
-                self.project_deployment_resources(PendingPermanentResources::Deploy(pending), request)?;
+                self.project_deployment_resources(
+                    PendingPermanentResources::Deploy(pending),
+                    request,
+                )?;
                 Ok(PrioritySubmission::DeploymentResources(request))
             }
             crate::deployment::SelectedDeployment::ObjectCost => {

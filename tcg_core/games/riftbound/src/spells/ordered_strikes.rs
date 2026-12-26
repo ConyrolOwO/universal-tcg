@@ -1836,7 +1836,11 @@ impl OrderedCost<'_, '_> {
                 base,
                 self.spending,
             )
-        } else if !self.spells.legends.has_any_restricted_credit(pools, self.actor) {
+        } else if !self
+            .spells
+            .legends
+            .has_any_restricted_credit(pools, self.actor)
+        {
             crate::resources::RuneSummary::read(self.runes, self.world, pools, self.actor)
                 .can_afford_with_tax(base, tax)
         } else {

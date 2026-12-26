@@ -305,7 +305,10 @@ impl<'p, R: RngSource + Clone> RiftboundSession<'p, R> {
         let native = copy.duel.open_priority_standard()?;
         match copy.publish_native(native)? {
             Some(SessionProgress::Choice(req))
-                if matches!(req.phase, SessionPhase::Priority(PriorityPrompt::Choice { .. })) =>
+                if matches!(
+                    req.phase,
+                    SessionPhase::Priority(PriorityPrompt::Choice { .. })
+                ) =>
             {
                 Ok(Some((copy, req)))
             }

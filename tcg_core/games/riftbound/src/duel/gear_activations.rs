@@ -828,9 +828,11 @@ impl<'p> GearActivations<'p> {
         for profile in &profiles {
             if let Some(aura) = &profile.aura {
                 let idx = profile.spec.card.0 as usize;
-                if !aura_buckets[idx].iter().any(|(_, existing): &(AuraTargetScope, StaticSpecRef<'_>)| {
-                    existing.card == aura.card && existing.id.index == aura.id.index
-                }) {
+                if !aura_buckets[idx].iter().any(
+                    |(_, existing): &(AuraTargetScope, StaticSpecRef<'_>)| {
+                        existing.card == aura.card && existing.id.index == aura.id.index
+                    },
+                ) {
                     let scope = if aura.is_self_targeted() {
                         AuraTargetScope::SelfOnly
                     } else if profile.caps.is_equip {
@@ -1102,8 +1104,8 @@ impl<'p> GearActivations<'p> {
                             push_target(source, rules)?;
                         }
                         AuraTargetScope::AttachedHost => {
-                            if let Some(host) = attached_relation
-                                .and_then(|rel| facts.relation_target(rel, source))
+                            if let Some(host) =
+                                attached_relation.and_then(|rel| facts.relation_target(rel, source))
                             {
                                 push_target(host, rules)?;
                             }

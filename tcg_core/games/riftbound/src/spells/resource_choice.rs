@@ -452,7 +452,15 @@ impl Spells<'_> {
         power_decision: bool,
         can_quote: impl Fn(&ResourcePools) -> bool,
     ) -> Result<SpellPaymentPreview, SpellError> {
-        self.preview_payment_with(context, priority, actor, cost, power_decision, None, can_quote)
+        self.preview_payment_with(
+            context,
+            priority,
+            actor,
+            cost,
+            power_decision,
+            None,
+            can_quote,
+        )
     }
 
     #[allow(clippy::too_many_arguments)]

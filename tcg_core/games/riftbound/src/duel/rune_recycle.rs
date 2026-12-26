@@ -36,7 +36,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let ChoiceAnswer::Entities(cards) = answer else {
             return Err(VmError::InvalidChoice);
         };
-        let deck = self.rules.symbols.zone_rune_deck.ok_or(VmError::InvalidChoice)?;
+        let deck = self
+            .rules
+            .symbols
+            .zone_rune_deck
+            .ok_or(VmError::InvalidChoice)?;
         let result = self
             .return_to_owners(actor, cards, deck)
             .map_err(|err| VmError::HostFailure(err.to_string()))?;

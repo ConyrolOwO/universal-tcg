@@ -689,20 +689,20 @@ impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
                 let filter = node.child("filter")?;
                 let host = this.context.host;
                 let mut err = None;
-                host.visit_zone_members(zone, &mut |entity| {
-                    match this.filter_for_live(filter, entity) {
-                        Ok(true) => match visit(this, entity) {
-                            Ok(()) => true,
-                            Err(e) => {
-                                err = Some(e);
-                                false
-                            }
-                        },
-                        Ok(false) => true,
+                host.visit_zone_members(zone, &mut |entity| match this
+                    .filter_for_live(filter, entity)
+                {
+                    Ok(true) => match visit(this, entity) {
+                        Ok(()) => true,
                         Err(e) => {
                             err = Some(e);
                             false
                         }
+                    },
+                    Ok(false) => true,
+                    Err(e) => {
+                        err = Some(e);
+                        false
                     }
                 })
                 .ok_or(EvalError::Unavailable("ordered zone membership"))?;
@@ -825,8 +825,9 @@ impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
         if !ordered
             && let Some(zone) = exact_zone
             && host
-                .visit_zone_members(zone, &mut |entity| {
-                    match self.filter_for_live(filter, entity) {
+                .visit_zone_members(
+                    zone,
+                    &mut |entity| match self.filter_for_live(filter, entity) {
                         Ok(true) => match visit(self, entity) {
                             Ok(()) => true,
                             Err(e) => {
@@ -839,8 +840,8 @@ impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
                             err = Some(e);
                             false
                         }
-                    }
-                })
+                    },
+                )
                 .is_some()
         {
             if let Some(e) = err {
@@ -848,20 +849,20 @@ impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
             }
             return Ok(());
         }
-        host.visit_entities(zone_mask, ordered, &mut |entity| {
-            match self.filter_for_live(filter, entity) {
-                Ok(true) => match visit(self, entity) {
-                    Ok(()) => true,
-                    Err(e) => {
-                        err = Some(e);
-                        false
-                    }
-                },
-                Ok(false) => true,
+        host.visit_entities(zone_mask, ordered, &mut |entity| match self
+            .filter_for_live(filter, entity)
+        {
+            Ok(true) => match visit(self, entity) {
+                Ok(()) => true,
                 Err(e) => {
                     err = Some(e);
                     false
                 }
+            },
+            Ok(false) => true,
+            Err(e) => {
+                err = Some(e);
+                false
             }
         });
         if let Some(e) = err {
@@ -873,10 +874,12 @@ impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
     fn set_contains(&mut self, index: u32, target: EntityRef) -> Result<bool> {
         let tag = self.context.program.node(index)?.tag.to_native();
         match tag {
-            tag::REGISTER | tag::INPUT => self.node(index, |this, node| match this.bound(node)? {
-                (_, VmValue::EntitySet(values)) => Ok(values.contains(&target)),
-                (name, _) => Err(wrong_binding(name, "an entity set")),
-            }),
+            tag::REGISTER | tag::INPUT => {
+                self.node(index, |this, node| match this.bound(node)? {
+                    (_, VmValue::EntitySet(values)) => Ok(values.contains(&target)),
+                    (name, _) => Err(wrong_binding(name, "an entity set")),
+                })
+            }
             tag::TARGET => self.node(index, |this, node| {
                 Ok(this.target(node)?.1.contains(&target))
             }),
@@ -979,17 +982,17 @@ impl<'ctx, 'a, 'p, H: ExprHost + ?Sized> Evaluator<'ctx, 'a, 'p, H> {
                 let mut err = None;
                 this.context
                     .host
-                    .visit_zone_members(zone, &mut |entity| {
-                        match this.filter_for_live(filter, entity) {
-                            Ok(true) => {
-                                matches.push(entity);
-                                true
-                            }
-                            Ok(false) => true,
-                            Err(e) => {
-                                err = Some(e);
-                                false
-                            }
+                    .visit_zone_members(zone, &mut |entity| match this
+                        .filter_for_live(filter, entity)
+                    {
+                        Ok(true) => {
+                            matches.push(entity);
+                            true
+                        }
+                        Ok(false) => true,
+                        Err(e) => {
+                            err = Some(e);
+                            false
                         }
                     })
                     .ok_or(EvalError::Unavailable("ordered zone membership"))?;

@@ -60,8 +60,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             .world()
             .locate(object.entity)
             .ok_or(WorldError::NoEntity(object.entity))?;
-        let unit =
-            self.rules.symbols.card_type_unit.ok_or(MatchError::MissingSymbol("unit"))?;
+        let unit = self
+            .rules
+            .symbols
+            .card_type_unit
+            .ok_or(MatchError::MissingSymbol("unit"))?;
         if state.controller == actor
             || !self.zones().is_battlefield(self.world(), location.zone)
             || self.has_card_type(object, unit) != Some(true)
@@ -186,8 +189,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     }
 
     fn clear_abandoned_fields(&mut self, recalled: &[(EntityRef, ZoneId, ZoneId)]) -> Result<()> {
-        let unit =
-            self.rules.symbols.card_type_unit.ok_or(MatchError::MissingSymbol("unit"))?;
+        let unit = self
+            .rules
+            .symbols
+            .card_type_unit
+            .ok_or(MatchError::MissingSymbol("unit"))?;
         for (index, field) in self.fields.into_iter().enumerate() {
             if field.controller.is_some()
                 && recalled.iter().any(|&(_, from, _)| field.site == from)

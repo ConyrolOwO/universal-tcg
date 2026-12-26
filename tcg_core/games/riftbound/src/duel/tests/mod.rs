@@ -5,8 +5,6 @@ mod batch10_spells;
 
 #[path = "regression/audit_regression_tests.rs"]
 mod audit_regression_tests;
-#[path = "regression/core_bugfix_tests.rs"]
-mod core_bugfix_tests;
 #[path = "batches/batch10_auras.rs"]
 mod batch10_auras;
 #[path = "batches/batch10_movement.rs"]
@@ -113,6 +111,8 @@ mod cards_batch1_cost_recall_tests;
 mod combat_role_receipts_tests;
 #[path = "features/controlled_unit_tests.rs"]
 mod controlled_unit_tests;
+#[path = "regression/core_bugfix_tests.rs"]
+mod core_bugfix_tests;
 #[path = "features/death_from_below_tests.rs"]
 mod death_from_below_tests;
 #[path = "features/death_site_tests.rs"]

@@ -600,13 +600,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 let Some(specs) = self.rules.battlefield_might_auras.get(source.definition) else {
                     continue;
                 };
-                self.push_battlefield_might_specs(
-                    board,
-                    source.card,
-                    source.site,
-                    specs,
-                    rules,
-                )?;
+                self.push_battlefield_might_specs(board, source.card, source.site, specs, rules)?;
             }
             return Ok(());
         }
@@ -618,7 +612,12 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             let Some(state) = self.world().entity(id) else {
                 continue;
             };
-            if !has_copy_layer && self.rules.battlefield_might_auras.get(state.definition).is_none()
+            if !has_copy_layer
+                && self
+                    .rules
+                    .battlefield_might_auras
+                    .get(state.definition)
+                    .is_none()
             {
                 continue;
             }

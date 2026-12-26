@@ -32,7 +32,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         };
         let spell = *spell;
         let trash = self.zones().owned(origin.actor, SeatZone::Trash);
-        let spell_type = self.rules.symbols.card_type_spell
+        let spell_type = self
+            .rules
+            .symbols
+            .card_type_spell
             .ok_or(VmError::Malformed("temporary Flow card type"))?;
         if self.entity_zone(spell) == trash
             && self.view().has_card_type(spell, spell_type) == Some(true)

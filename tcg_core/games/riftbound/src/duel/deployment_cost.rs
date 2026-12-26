@@ -26,7 +26,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             return Vec::new();
         };
         let view = self.view();
-        if !self.rules.symbols.kw_accelerate
+        if !self
+            .rules
+            .symbols
+            .kw_accelerate
             .is_some_and(|id| view.grants_play_keyword(actor, source, id))
         {
             return Vec::new();
@@ -226,7 +229,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 None
             }
             Some(_) => {
-                let zone_kind = self.rules.symbols.zone_hand
+                let zone_kind = self
+                    .rules
+                    .symbols
+                    .zone_hand
                     .ok_or(MatchError::MissingSymbol("hand"))?;
                 Some(self.apply_board_intent(
                     Origin {

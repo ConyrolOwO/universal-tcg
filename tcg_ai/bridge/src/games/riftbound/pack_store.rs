@@ -226,12 +226,9 @@ pub fn load_pack_and_decks(
     }
     let first = &decks[0].spec;
     let second = &decks[decks.len().min(2) - 1].spec;
-    let prepared = PreparedOpening::new_with_policy(
-        &view,
-        [first, second],
-        LegalityPolicy::AllowBanned,
-    )
-    .map_err(|e| format!("failed to prepare reference opening: {e}"))?;
+    let prepared =
+        PreparedOpening::new_with_policy(&view, [first, second], LegalityPolicy::AllowBanned)
+            .map_err(|e| format!("failed to prepare reference opening: {e}"))?;
     let zones = prepared
         .start(None, Xoshiro256PlusPlus::from_seed(0))
         .map_err(|e| format!("failed to start reference opening: {e}"))?

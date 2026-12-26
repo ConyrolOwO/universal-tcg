@@ -639,8 +639,7 @@ impl ObservationCache {
         let mut visible = [VisibleEntities::default(); N];
         for zone_id in (0..world.zone_count()).map(ZoneId) {
             let zone = world.zone(zone_id).expect("zone is in the world");
-            let has_override =
-                visibility.is_some() && (override_zones & (1u128 << zone_id.0)) != 0;
+            let has_override = visibility.is_some() && (override_zones & (1u128 << zone_id.0)) != 0;
             if !has_override && !viewers.iter().any(|&seat| zone.visible_to.contains(seat)) {
                 continue;
             }
@@ -757,11 +756,8 @@ impl ObservationCache {
                             entity,
                             incarnation: state.incarnation,
                         };
-                        let handle = Self::track(
-                            &mut projection.tracked,
-                            &mut self.last_handle,
-                            reference,
-                        )?;
+                        let handle =
+                            Self::track(&mut projection.tracked, &mut self.last_handle, reference)?;
                         projection.cards[start + position] = ObservedCard {
                             handle,
                             definition: state.definition,
@@ -1049,7 +1045,9 @@ impl ObservationCache {
         if !self.is_current(world) {
             return None;
         }
-        let bound = world.entity_index_bound().min(self.projection.tracked.len());
+        let bound = world
+            .entity_index_bound()
+            .min(self.projection.tracked.len());
         self.projection.tracked[..bound]
             .iter()
             .flatten()

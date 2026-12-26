@@ -72,7 +72,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     }
 
     pub(super) fn revealed_spell(&self, card: EntityRef) -> bool {
-        self.rules.symbols.card_type_spell
+        self.rules
+            .symbols
+            .card_type_spell
             .is_some_and(|spell| self.has_card_type(card, spell) == Some(true))
     }
 

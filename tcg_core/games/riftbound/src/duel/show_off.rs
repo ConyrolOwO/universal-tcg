@@ -602,7 +602,10 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
                     }
                     // Snapshot the characteristic before the item enters the chain.
                     // A disclosed hand card has its printed value, not battlefield bonuses.
-                    let might = self.rules.symbols.stat_might
+                    let might = self
+                        .rules
+                        .symbols
+                        .stat_might
                         .and_then(|stat| {
                             if self.is_board_zone(zone) {
                                 self.derived_stat(donor, stat)

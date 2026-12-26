@@ -700,9 +700,7 @@ impl RuneSummary {
             }
         }
         if effective_tax != 0 {
-            let stored_sum = stored
-                .iter()
-                .fold(0u32, |acc, &x| acc.saturating_add(x));
+            let stored_sum = stored.iter().fold(0u32, |acc, &x| acc.saturating_add(x));
             let flex = stored_sum
                 .saturating_add(stored_wild)
                 .saturating_add(total_runes);

@@ -214,10 +214,7 @@ pub(crate) struct HiddenTemplate {
 }
 
 impl HiddenTemplate {
-    pub(crate) fn from_pack(
-        pack: &ArchivedGamePack,
-        runes: &RuneRules,
-    ) -> Result<Self, HideError> {
+    pub(crate) fn from_pack(pack: &ArchivedGamePack, runes: &RuneRules) -> Result<Self, HideError> {
         let timing = pack_symbol(pack, "timing", "own_main_priority")
             .and_then(|id| u16::try_from(id).ok())
             .ok_or(HideError::MissingSymbol("own_main_priority"))?;
@@ -476,10 +473,9 @@ impl<'p> HiddenCards<'p> {
                 {
                     continue;
                 }
-                let (Some(private_spec), Some(site_spec)) = (
-                    context.world.zone(private_zone),
-                    context.world.zone(site),
-                ) else {
+                let (Some(private_spec), Some(site_spec)) =
+                    (context.world.zone(private_zone), context.world.zone(site))
+                else {
                     continue;
                 };
                 let private_kind = private_spec.kind;
@@ -498,7 +494,11 @@ impl<'p> HiddenCards<'p> {
                         let Some(state) = context.world.entity(id) else {
                             continue;
                         };
-                        let Some(spec) = cover_specs.get(state.definition.0 as usize).copied().flatten() else {
+                        let Some(spec) = cover_specs
+                            .get(state.definition.0 as usize)
+                            .copied()
+                            .flatten()
+                        else {
                             continue;
                         };
                         if spec.private_kind == private_kind
@@ -733,9 +733,9 @@ impl<'p> HiddenCards<'p> {
     }
 
     pub(crate) fn override_zone_mask(&self) -> u128 {
-        self.entries
-            .iter()
-            .fold(0u128, |mask, entry| mask | (1u128 << entry.record.private_zone.0))
+        self.entries.iter().fold(0u128, |mask, entry| {
+            mask | (1u128 << entry.record.private_zone.0)
+        })
     }
 
     pub(crate) fn has_hideable_card(&self, world: &WorldState, actor: SeatId) -> bool {

@@ -165,9 +165,10 @@ fn run_fuzz_game(
     let mut session = RiftboundSession::new(Duel::from_prepared(pack, entry, rules)?);
     let mut last: Option<(SessionRequest, SessionInput)> = None;
     for step in 0..3000 {
-        let req = match session.advance().map_err(|err| {
-            format!("advance failed at step={step} after last={last:?}: {err}")
-        })? {
+        let req = match session
+            .advance()
+            .map_err(|err| format!("advance failed at step={step} after last={last:?}: {err}"))?
+        {
             SessionProgress::Finished { winner } => return Ok((Some(winner), step)),
             SessionProgress::Choice(req) => req,
         };
@@ -554,15 +555,18 @@ fn bug13_unpayable_fee_trigger_before_opponent_delayed_reflexive_trigger() {
                 banished_card = true;
             }
             ChoiceSchema::Option => {
-                if matches!(req.phase, SessionPhase::Priority(PriorityPrompt::Choice { .. }))
-                    && s.duel().turn().priority().chain().is_empty()
+                if matches!(
+                    req.phase,
+                    SessionPhase::Priority(PriorityPrompt::Choice { .. })
+                ) && s.duel().turn().priority().chain().is_empty()
                     && banished_card
                 {
                     // Pass turn to Seat B's Beginning Phase (hold + Deceiver + delayed Ashe trigger).
                     let pass_idx = cands
                         .iter()
                         .position(|c| c.kind == PriorityActionKind::EndTurn as u16)
-                        .expect("end-turn option must exist") as u16;
+                        .expect("end-turn option must exist")
+                        as u16;
                     s.submit(req.actor, req.request, &SessionInput::Option(pass_idx))
                         .unwrap();
                     break;
@@ -585,7 +589,10 @@ fn bug13_unpayable_fee_trigger_before_opponent_delayed_reflexive_trigger() {
             other => panic!("unexpected schema {other:?}"),
         }
     }
-    assert!(banished_card, "Ashe Focused must have banished B's hand card");
+    assert!(
+        banished_card,
+        "Ashe Focused must have banished B's hand card"
+    );
     let b_banish = s.duel().zones().owned(B, SeatZone::Banish).unwrap();
     assert_eq!(
         s.duel().zone_members(b_banish).unwrap().len(),
@@ -598,9 +605,9 @@ fn bug13_unpayable_fee_trigger_before_opponent_delayed_reflexive_trigger() {
     //    - Before our fix, dropping B's unpayable fee trigger fell straight into
     //      open_sole_opponent_trigger() on A's reflexive trigger and failed with InvalidCapture.
     for _ in 0..20 {
-        let req = s
-            .advance()
-            .expect("B's Beginning Phase with unpayable fee + opponent delayed trigger must not fail");
+        let req = s.advance().expect(
+            "B's Beginning Phase with unpayable fee + opponent delayed trigger must not fail",
+        );
         let SessionProgress::Choice(req) = req else {
             break;
         };
@@ -946,7 +953,11 @@ fn bug3b_beast_below_missing_enemy_drops_cleanly() {
             !s.duel()
                 .pending_triggers()
                 .iter()
-                .any(|t| t.donor.entity == beast.entity && matches!(req.phase, SessionPhase::Priority(PriorityPrompt::TriggerTarget(_)))),
+                .any(|t| t.donor.entity == beast.entity
+                    && matches!(
+                        req.phase,
+                        SessionPhase::Priority(PriorityPrompt::TriggerTarget(_))
+                    )),
             "Beast Below trigger with no legal second target must never open TriggerTarget"
         );
         let view = s.observe(req.actor).unwrap();
@@ -991,7 +1002,11 @@ fn bug3c_beast_below_deflect_on_second_target_charges_deflect() {
     let base_a = zone(&game, SeatZone::Base);
     let power_before: u32 = crate::resources::RuneDomain::ALL
         .iter()
-        .map(|&d| game.resources.amount(A, game.rules.runes.power(d)).unwrap_or(0))
+        .map(|&d| {
+            game.resources
+                .amount(A, game.rules.runes.power(d))
+                .unwrap_or(0)
+        })
         .sum();
     let mut s = Session::new(game);
     act(&mut s, beast, PriorityActionKind::PlayUnit, Some(base_a));
@@ -1184,9 +1199,7 @@ fn bug6_spell_resources_accepts_inherited_activation_with_target() {
         return;
     }
     let mut game = funded(&pack);
-    game.resources
-        .set(A, game.rules.runes.energy(), 1)
-        .unwrap();
+    game.resources.set(A, game.rules.runes.energy(), 1).unwrap();
     let heimer = put(&mut game, "heimerdinger-inventor", A, SeatZone::Base);
     let egg = put(&mut game, "platewyrm-egg", A, SeatZone::Base);
     game.entry
@@ -1272,7 +1285,9 @@ fn bug8_starry_eyed_songstress_exhaust_three_units_for_fanfare() {
         .unwrap();
     let req2 = next(&mut s);
     s.submit(A, req2.request, &SessionInput::Set(vec![0, 1, 2]))
-        .expect("selecting 3 ready units for starry-eyed-songstress discount on fanfare must succeed");
+        .expect(
+            "selecting 3 ready units for starry-eyed-songstress discount on fanfare must succeed",
+        );
     let _ = next(&mut s);
 }
 
@@ -1344,7 +1359,10 @@ fn bug9_altar_of_blood_decline_paid_recall_does_not_fail_stale() {
             other => panic!("unexpected schema {other:?}"),
         }
     }
-    assert!(declined, "test must reach Altar of Blood DeclinePaidRecall choice");
+    assert!(
+        declined,
+        "test must reach Altar of Blood DeclinePaidRecall choice"
+    );
 }
 
 #[test]
@@ -1441,7 +1459,10 @@ fn bug9b_altar_of_blood_two_dying_units_four_runes_limits_to_one_paid_recall() {
         }
     }
     assert_eq!(paid_recalls_chosen, 1);
-    assert!(finished_combat, "combat must settle cleanly after 1 paid recall + 1 death");
+    assert!(
+        finished_combat,
+        "combat must settle cleanly after 1 paid recall + 1 death"
+    );
 }
 
 #[test]
@@ -1531,10 +1552,7 @@ fn bug10b_temporal_breach_repeat_twice_two_distinct_units_replays_both() {
                 let want = if target_step == 0 { u1 } else { u2 };
                 target_step += 1;
                 let h = public_projection_tests::handle(s.duel(), req.actor, want);
-                let opt = cands
-                    .iter()
-                    .position(|c| c.subject == Some(h))
-                    .unwrap_or(0) as u16;
+                let opt = cands.iter().position(|c| c.subject == Some(h)).unwrap_or(0) as u16;
                 s.submit(req.actor, req.request, &SessionInput::Set(vec![opt]))
                     .unwrap();
             }
@@ -1565,8 +1583,13 @@ fn bug11_parallel_convergence_bounces_own_target() {
     let mut game = funded(&pack);
     let site = game.zones().fields[0];
     let unit = put(&mut game, "lecturing-yordle", A, SeatZone::Base);
-    crate::combat_apply::move_to(&mut game.entry.world, unit, site, IncarnationChange::Preserve)
-        .unwrap();
+    crate::combat_apply::move_to(
+        &mut game.entry.world,
+        unit,
+        site,
+        IncarnationChange::Preserve,
+    )
+    .unwrap();
     let hand_a = game.zones().owned(A, SeatZone::Hand).unwrap();
     let spell = put(&mut game, "parallel-convergence", A, SeatZone::Hand);
     let mut s = Session::new(game);
@@ -1798,7 +1821,9 @@ fn bug11d_armored_tusker_self_departed_does_not_fail() {
                     .candidates()
                     .unwrap()
                     .iter()
-                    .position(|c| c.kind == crate::triggers::target_ballot::TriggerActionKind::Accept as u16)
+                    .position(|c| {
+                        c.kind == crate::triggers::target_ballot::TriggerActionKind::Accept as u16
+                    })
                     .unwrap_or(0) as u16;
                 s.submit(req.actor, req.request, &SessionInput::Option(acc))
                     .unwrap();
@@ -1917,7 +1942,10 @@ fn bug11e_yone_blademaster_self_departed_does_not_fail() {
         s.submit(req.actor, req.request, &SessionInput::Option(opt))
             .unwrap();
     }
-    assert!(targeted, "Yone uncontrolled conquer trigger must open TriggerTarget");
+    assert!(
+        targeted,
+        "Yone uncontrolled conquer trigger must open TriggerTarget"
+    );
     // A reacts immediately with Retreat bouncing Yone (self!) before Yone's trigger resolves.
     let retreat_h = public_projection_tests::handle(s.duel(), A, retreat);
     choose(&mut s, |c| {
@@ -2046,26 +2074,26 @@ fn fuzz_wave6_human_decks_zero_errors() {
     // 1. Exact previously failing matchups from Round 1 & Round 2 Wave 6 scans.
     let targeted = [
         ("ab_1f280f8711ee", "ab_7c542116ff96", 20268846u64), // Bug #2 defender-of-tomorrow
-        ("ab_d4d9f3f31213", "ab_d1da0916a4f6", 20276085),    // Bug #1 / Residual A1 (ashe-focused + deceiver)
-        ("ab_ff0a47c3d0de", "ab_fd0ed45f2559", 20300850),    // Bug #3 beast-below
-        ("ab_4f45e2776ca6", "ab_b49c1f4371d0", 20421373),    // Bug #4 rhasa-the-sunderer
-        ("ab_9ef6fbd2cc01", "ab_1d5a23956270", 20275704),    // Bug #5 lady-of-clockwork
-        ("ab_7ed6e30cd12c", "ab_4326ecf18b3f", 20272021),    // Bug #6 dredge-up + heimerdinger
-        ("ab_cc0b4e83df2b", "ab_b2d18233c8ae", 20364731),    // Bug #7 token destination
-        ("ab_c99221449e17", "ab_ef683fd35ddc", 20439407),    // Bug #8 starry-eyed-songstress
-        ("ab_1f198a4f8647", "ab_f8b1e5ed04af", 20461124),    // Bug #9 altar-of-blood
-        ("ab_634ad412b3f1", "ab_e3f3ccf7c3c9", 20466331),    // Bug #10 temporal-breach
-        ("ab_6bcc4fd830d2", "ab_011a2a5b75d3", 20292341),    // Bug #11 parallel-convergence
-        ("ab_4d2db4819949", "ab_45afd8234681", 20320027),    // Bug #12 modal lock
-        ("ab_38a8f2a5cdf1", "ab_60cb845a6e7c", 40000534),    // Residual A2 (ashe-focused + deceiver)
-        ("ab_1f6f3bb70302", "ab_2ecd3d0af553", 40000990),    // Bug C (hextech-formula empowered counter)
-        ("ab_6bb3e316ca42", "ab_5c009bbc6ff3", 30000090),    // Residual B1 non-exhaustive stress pair
-        ("ab_f6c56e05d42b", "ab_638f468d78e2", 30000070),    // Residual B2 non-exhaustive stress pair
-        ("ab_5b8f904ef6ba", "ab_27fd6a02e78e", 2026125234),  // OOD #220 Miss Fortune vs Kennen (orientation)
-        ("ab_5b8f904ef6ba", "ab_a4aefb66b115", 2026125996),  // OOD #220 Miss Fortune vs Seraphine (orientation)
-        ("ab_146983916db5", "ab_5b8f904ef6ba", 2026124627),  // OOD #220 Ornn vs Miss Fortune (orientation)
-        ("ab_5b8f904ef6ba", "ab_4d7091fe2939", 2026125997),  // OOD #220 Miss Fortune vs Orianna (orientation)
-        ("ab_5b8f904ef6ba", "ab_2aae94b2727a", 2026125997),  // OOD MF2 3rd-battlefield exchange (baron-pit + brush)
+        ("ab_d4d9f3f31213", "ab_d1da0916a4f6", 20276085), // Bug #1 / Residual A1 (ashe-focused + deceiver)
+        ("ab_ff0a47c3d0de", "ab_fd0ed45f2559", 20300850), // Bug #3 beast-below
+        ("ab_4f45e2776ca6", "ab_b49c1f4371d0", 20421373), // Bug #4 rhasa-the-sunderer
+        ("ab_9ef6fbd2cc01", "ab_1d5a23956270", 20275704), // Bug #5 lady-of-clockwork
+        ("ab_7ed6e30cd12c", "ab_4326ecf18b3f", 20272021), // Bug #6 dredge-up + heimerdinger
+        ("ab_cc0b4e83df2b", "ab_b2d18233c8ae", 20364731), // Bug #7 token destination
+        ("ab_c99221449e17", "ab_ef683fd35ddc", 20439407), // Bug #8 starry-eyed-songstress
+        ("ab_1f198a4f8647", "ab_f8b1e5ed04af", 20461124), // Bug #9 altar-of-blood
+        ("ab_634ad412b3f1", "ab_e3f3ccf7c3c9", 20466331), // Bug #10 temporal-breach
+        ("ab_6bcc4fd830d2", "ab_011a2a5b75d3", 20292341), // Bug #11 parallel-convergence
+        ("ab_4d2db4819949", "ab_45afd8234681", 20320027), // Bug #12 modal lock
+        ("ab_38a8f2a5cdf1", "ab_60cb845a6e7c", 40000534), // Residual A2 (ashe-focused + deceiver)
+        ("ab_1f6f3bb70302", "ab_2ecd3d0af553", 40000990), // Bug C (hextech-formula empowered counter)
+        ("ab_6bb3e316ca42", "ab_5c009bbc6ff3", 30000090), // Residual B1 non-exhaustive stress pair
+        ("ab_f6c56e05d42b", "ab_638f468d78e2", 30000070), // Residual B2 non-exhaustive stress pair
+        ("ab_5b8f904ef6ba", "ab_27fd6a02e78e", 2026125234), // OOD #220 Miss Fortune vs Kennen (orientation)
+        ("ab_5b8f904ef6ba", "ab_a4aefb66b115", 2026125996), // OOD #220 Miss Fortune vs Seraphine (orientation)
+        ("ab_146983916db5", "ab_5b8f904ef6ba", 2026124627), // OOD #220 Ornn vs Miss Fortune (orientation)
+        ("ab_5b8f904ef6ba", "ab_4d7091fe2939", 2026125997), // OOD #220 Miss Fortune vs Orianna (orientation)
+        ("ab_5b8f904ef6ba", "ab_2aae94b2727a", 2026125997), // OOD MF2 3rd-battlefield exchange (baron-pit + brush)
     ];
     let mut failures = Vec::new();
     let mut games_run = 0usize;

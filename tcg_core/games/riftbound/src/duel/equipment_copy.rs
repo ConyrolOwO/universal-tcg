@@ -284,7 +284,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         if !self.equipment_copies.has_copies() {
             return Ok(Vec::new());
         }
-        let layer = self.rules.symbols.layer_set_might
+        let layer = self
+            .rules
+            .symbols
+            .layer_set_might
             .ok_or(MatchError::MissingSymbol("set_might"))?;
         let layer = u8::try_from(layer)?;
         let mut layers = Vec::new();

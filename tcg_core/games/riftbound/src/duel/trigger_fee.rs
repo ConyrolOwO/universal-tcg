@@ -1373,8 +1373,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     && eval.int(amount.index)? == 1 =>
                 {
                     let actor = capture.origin.actor;
-                    let is_empower =
-                        Some(counter.id) == self.rules.symbols.ctr_empowered;
+                    let is_empower = Some(counter.id) == self.rules.symbols.ctr_empowered;
                     let legend_zone = self.zones().owned(actor, SeatZone::Legend);
                     let mut legal = Vec::new();
                     for object in eval.host.entities() {

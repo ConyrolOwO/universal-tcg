@@ -266,7 +266,10 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             return Ok(applied(1, None));
         }
         let view = self.view();
-        let stack_limit = self.rules.symbols.stat_empower_limit
+        let stack_limit = self
+            .rules
+            .symbols
+            .stat_empower_limit
             .and_then(|stat| view.derived_stat(target, stat))
             .filter(|limit| *limit > 1 && matches!(amount, 0 | 1));
         let stack = stack_limit.map(|limit| {
@@ -359,8 +362,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         routes: impl IntoIterator<Item = VmMoveRoute>,
     ) -> Result<(Vec<UnitMove>, layers::MoveCharge)> {
         let zones = self.zones();
-        let unit_type =
-            self.rules.symbols.card_type_unit.ok_or(MatchError::MissingSymbol("unit"))?;
+        let unit_type = self
+            .rules
+            .symbols
+            .card_type_unit
+            .ok_or(MatchError::MissingSymbol("unit"))?;
         let mut moves = Vec::<UnitMove>::new();
         for VmMoveRoute {
             entity: unit,
@@ -377,9 +383,15 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 .ok_or(WorldError::NoEntity(unit.entity))?;
             // CR 830.1.b.2. Deploy gear may be moved by an effect. It
             // does not gain the unit's standard move or contest permission.
-            let deployed = self.rules.symbols.card_type_gear
+            let deployed = self
+                .rules
+                .symbols
+                .card_type_gear
                 .is_some_and(|gear| self.has_card_type(unit, gear) == Some(true))
-                && self.rules.symbols.kw_deploy
+                && self
+                    .rules
+                    .symbols
+                    .kw_deploy
                     .is_some_and(|deploy| self.has_keyword(unit, deploy) == Some(true));
             if (!deployed && self.has_card_type(unit, unit_type) != Some(true))
                 || location.zone == destination
@@ -447,8 +459,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         if moves.is_empty() {
             return Ok(applied(0, None));
         }
-        let unit_type =
-            self.rules.symbols.card_type_unit.ok_or(MatchError::MissingSymbol("unit"))?;
+        let unit_type = self
+            .rules
+            .symbols
+            .card_type_unit
+            .ok_or(MatchError::MissingSymbol("unit"))?;
         let price = if charge.free() {
             None
         } else {

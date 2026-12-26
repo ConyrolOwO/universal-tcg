@@ -324,7 +324,11 @@ impl<'p> Duel<'p, Xoshiro256PlusPlus> {
         if zones.len() != assignment.len() {
             return Err(SamplingError::ViolatesKnownConstraints);
         }
-        let hidden = self.rules.symbols.kw_hidden.and_then(|k| u8::try_from(k).ok());
+        let hidden = self
+            .rules
+            .symbols
+            .kw_hidden
+            .and_then(|k| u8::try_from(k).ok());
         let mut cards = BTreeMap::new();
         for zone in zones {
             let supplied = assignment
@@ -420,7 +424,10 @@ impl<'p> Duel<'p, Xoshiro256PlusPlus> {
         // Sampling and game-play randomness are separately seeded, including after a retry.
         let mut rng = Xoshiro256PlusPlus::from_seed(world_seed ^ 0x9e37_79b9_7f4a_7c15);
         let mut assignments: BTreeMap<ZoneId, Vec<HiddenCard>> = BTreeMap::new();
-        let hidden_keyword = self.rules.symbols.kw_hidden
+        let hidden_keyword = self
+            .rules
+            .symbols
+            .kw_hidden
             .and_then(|keyword| u8::try_from(keyword).ok());
         for (index, partitions) in remaining.into_iter().enumerate() {
             let seat = self.entry.observers[index].observe_view().viewer;

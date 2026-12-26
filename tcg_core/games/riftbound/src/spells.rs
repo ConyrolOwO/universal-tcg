@@ -947,13 +947,11 @@ impl<'p> Spells<'p> {
     }
 
     pub(crate) fn unhandled_payment_source_cards(&self) -> impl Iterator<Item = CardDefId> + '_ {
-        self.payment_sources
-            .iter()
-            .filter_map(|(&card, rows)| {
-                rows.iter()
-                    .any(|activation| !self.legends.handles_activation(card, activation.slot_index))
-                    .then_some(card)
-            })
+        self.payment_sources.iter().filter_map(|(&card, rows)| {
+            rows.iter()
+                .any(|activation| !self.legends.handles_activation(card, activation.slot_index))
+                .then_some(card)
+        })
     }
 
     fn cached_card(&self, card: CardDefId) -> Result<&SpellCardCache<'p>, PlaySpecError> {
@@ -1381,7 +1379,9 @@ impl<'p> Spells<'p> {
                             Timing::Main
                         }
                     });
-                    if !allows_main && (timing == Timing::Main || (timing == Timing::Action && !allows_action)) {
+                    if !allows_main
+                        && (timing == Timing::Main || (timing == Timing::Action && !allows_action))
+                    {
                         continue;
                     }
                     Some(timing)
@@ -1430,7 +1430,10 @@ impl<'p> Spells<'p> {
                                     priority,
                                     actor,
                                     &resource_choice::ScopedSpellBoardRef(context.board),
-                                    Some(SpendContext::from_priority(SpendPurpose::Spell, priority)),
+                                    Some(SpendContext::from_priority(
+                                        SpendPurpose::Spell,
+                                        priority,
+                                    )),
                                 )
                                 .unwrap_or_default()
                         });
@@ -1744,15 +1747,8 @@ impl<'p> Spells<'p> {
                 .buff_donors(context, actor, source, &selected.spec)?
                 .is_empty()
         {
-            return self.preview_selected_cost(
-                context,
-                priority,
-                actor,
-                source,
-                selected,
-                true,
-                discover,
-            );
+            return self
+                .preview_selected_cost(context, priority, actor, source, selected, true, discover);
         }
         preview
     }

@@ -66,9 +66,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 return self.waive_placement_cost(player, zone_kind);
             }
             VmPlayModifier::GrantKeyword { keyword }
-                if is_unit
-                    && next_only
-                    && self.rules.symbols.kw_accelerate == Some(keyword) =>
+                if is_unit && next_only && self.rules.symbols.kw_accelerate == Some(keyword) =>
             {
                 self.facts.next_unit_accelerate[seat] = true;
             }
@@ -79,16 +77,12 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                     .ok_or(MatchError::OrdinalOverflow)?;
             }
             VmPlayModifier::WaiveResource { resource, maximum }
-                if is_gear
-                    && next_only
-                    && self.rules.symbols.res_energy == Some(resource) =>
+                if is_gear && next_only && self.rules.symbols.res_energy == Some(resource) =>
             {
                 self.facts.gear_waivers[seat].push(maximum);
             }
             VmPlayModifier::WaiveResource { resource, maximum }
-                if is_spell
-                    && next_only
-                    && self.rules.symbols.res_energy == Some(resource) =>
+                if is_spell && next_only && self.rules.symbols.res_energy == Some(resource) =>
             {
                 self.facts.spell_waivers[seat].push(maximum);
             }

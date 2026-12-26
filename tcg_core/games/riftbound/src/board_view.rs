@@ -15,8 +15,8 @@ use std::{
 use tcg_core::{
     CardDefId, EntityId, EntityRef, KeywordBitset, SeatId, WorldState, ZoneId,
     derived::{
-        BaseProperties, DerivedCache, DerivedEntity, DerivedError, LayerOrder, LayerRule, OP_COPY,
-        OP_CONTROL, OP_KEYWORDS, OP_RESTRICTIONS, OP_STATS, OP_TYPES, STAT_CAPACITY,
+        BaseProperties, DerivedCache, DerivedEntity, DerivedError, LayerOrder, LayerRule,
+        OP_CONTROL, OP_COPY, OP_KEYWORDS, OP_RESTRICTIONS, OP_STATS, OP_TYPES, STAT_CAPACITY,
     },
     play::{ResourceId, ResourcePools},
 };
@@ -912,9 +912,7 @@ impl<'p> BoardCatalog<'p> {
         let types = symbols("card_type")
             .map(|(id, _)| id)
             .collect::<SmallIdSet>();
-        let keywords = symbols("keyword")
-            .map(|(id, _)| id)
-            .collect::<SmallIdSet>();
+        let keywords = symbols("keyword").map(|(id, _)| id).collect::<SmallIdSet>();
         let trait_ids = traits.iter().map(|&(id, _)| id).collect::<SmallIdSet>();
         for (namespace, ids, limit) in [
             ("stat", &stats, STAT_CAPACITY as u32),
@@ -932,7 +930,14 @@ impl<'p> BoardCatalog<'p> {
             .iter()
             .enumerate()
             .map(|(index, card)| {
-                Printed::read(pack, card, CardDefId(index as u32), &stats, &traits, &resolved)
+                Printed::read(
+                    pack,
+                    card,
+                    CardDefId(index as u32),
+                    &stats,
+                    &traits,
+                    &resolved,
+                )
             })
             .collect::<Result<Vec<_>, _>>()?;
 
@@ -966,12 +971,13 @@ impl<'p> BoardCatalog<'p> {
         let mut combat = combat::CombatLayers::new(pack, card_count);
         let mut extra_card_flags = vec![0u64; card_count];
         let mut extra_zone_masks = [0u128; 4]; // 0=play_cost, 1=chosen_spell_cost, 2=grant_donor, 3=inherit_exhaust_trait
-        let inherit_exhaust_sym_idx = pack.schema.symbols.iter().enumerate().find_map(|(i, sym)| {
-            let kind = pack.strings.get(sym.kind.to_native() as usize)?;
-            let name = pack.strings.get(sym.name.to_native() as usize)?;
-            (kind.as_str() == "trait" && name.as_str() == "inherit_exhaust_abilities")
-                .then_some(i as u32)
-        });
+        let inherit_exhaust_sym_idx =
+            pack.schema.symbols.iter().enumerate().find_map(|(i, sym)| {
+                let kind = pack.strings.get(sym.kind.to_native() as usize)?;
+                let name = pack.strings.get(sym.name.to_native() as usize)?;
+                (kind.as_str() == "trait" && name.as_str() == "inherit_exhaust_abilities")
+                    .then_some(i as u32)
+            });
         for (index, card) in pack.cards.iter().enumerate() {
             let definition = CardDefId(index as u32);
             let start = card.slots.start.to_native();
@@ -991,19 +997,18 @@ impl<'p> BoardCatalog<'p> {
                             if let Some(sym_idx) = inherit_exhaust_sym_idx {
                                 let op_start = entry.operands.start.to_native() as usize;
                                 let op_end = op_start + entry.operands.len.to_native() as usize;
-                                let references_inherit = pack
-                                    .expressions
-                                    .operands
-                                    .get(op_start..op_end)
-                                    .is_some_and(|ops| {
-                                        ops.iter().any(|cell| {
-                                            matches!(
-                                                cell.value,
-                                                tcg_pack::ArchivedCellValue::Symbol(idx)
-                                                    if idx.to_native() == sym_idx
-                                            )
-                                        })
-                                    });
+                                let references_inherit =
+                                    pack.expressions.operands.get(op_start..op_end).is_some_and(
+                                        |ops| {
+                                            ops.iter().any(|cell| {
+                                                matches!(
+                                                    cell.value,
+                                                    tcg_pack::ArchivedCellValue::Symbol(idx)
+                                                        if idx.to_native() == sym_idx
+                                                )
+                                            })
+                                        },
+                                    );
                                 if references_inherit {
                                     extra_card_flags[index] |= RULE_INHERIT_EXHAUST_TRAIT;
                                     extra_zone_masks[3] |= zone_kind_mask(&spec.active_zones);
@@ -1172,7 +1177,11 @@ impl<'p> BoardCatalog<'p> {
                 }
             }
         }
-        combat.record_flags(&mut card_rule_flags, &mut non_public_table_flags, public_zone_mask);
+        combat.record_flags(
+            &mut card_rule_flags,
+            &mut non_public_table_flags,
+            public_zone_mask,
+        );
         for (slot, &extra) in card_rule_flags.iter_mut().zip(&extra_card_flags) {
             *slot |= extra;
         }
@@ -1304,7 +1313,9 @@ impl<'p> BoardCatalog<'p> {
             own_beginning,
             attached_this_turn: resolved.ctr_attached_this_turn,
             equipped: resolved.ctr_equipped,
-            stunned: resolved.ctr_stunned.zip(resolved.action_assign_combat_damage_bit),
+            stunned: resolved
+                .ctr_stunned
+                .zip(resolved.action_assign_combat_damage_bit),
         }))
     }
 
@@ -2603,7 +2614,8 @@ impl<'p> BoardView<'_, 'p> {
             }
         }
         if self.self_layers
-            && (board_flags & (RULE_LOCAL_KEYWORDS | RULE_SITE_KEYWORDS | RULE_LEGEND_KEYWORDS)) != 0
+            && (board_flags & (RULE_LOCAL_KEYWORDS | RULE_SITE_KEYWORDS | RULE_LEGEND_KEYWORDS))
+                != 0
             && !catalog.local_keyword_zones.is_empty()
         {
             self.add_local_keywords(entity, entry.controller, &mut result)?;
@@ -2681,7 +2693,11 @@ impl<'p> BoardView<'_, 'p> {
         target_keyword: u32,
     ) -> Option<bool> {
         let catalog = &self.model.catalog;
-        if self.services.facts.assault_from_shield.contains_key(&entity)
+        if self
+            .services
+            .facts
+            .assault_from_shield
+            .contains_key(&entity)
             && catalog.symbols.kw_assault == Some(target_keyword)
         {
             let entry = self.model.derived(self.world, entity)?;
@@ -2748,12 +2764,13 @@ impl<'p> BoardView<'_, 'p> {
                     .iter()
                     .filter_map(|&id| self.world.bind_entity(id))
                     .map(|source| (source, &catalog.local_keywords));
-                let battlefield =
-                    if (board_flags & RULE_SITE_KEYWORDS) != 0 && catalog.battlefield_kind == Some(kind) {
-                        self.site_card(zone)
-                    } else {
-                        None
-                    };
+                let battlefield = if (board_flags & RULE_SITE_KEYWORDS) != 0
+                    && catalog.battlefield_kind == Some(kind)
+                {
+                    self.site_card(zone)
+                } else {
+                    None
+                };
                 let legend = catalog
                     .legend_kind
                     .filter(|_| (board_flags & RULE_LEGEND_KEYWORDS) != 0)
@@ -3008,14 +3025,10 @@ impl ExprHost for BoardView<'_, '_> {
             let mut num_zones = 0usize;
             for raw in 0..zone_count {
                 let zone = ZoneId(raw);
-                if self
-                    .world
-                    .zone(zone)
-                    .is_some_and(|spec| {
-                        let k = u32::from(spec.kind);
-                        k < 128 && (zone_kind_mask & (1u128 << k)) != 0
-                    })
-                    && let Some(members) = self.world.members(zone)
+                if self.world.zone(zone).is_some_and(|spec| {
+                    let k = u32::from(spec.kind);
+                    k < 128 && (zone_kind_mask & (1u128 << k)) != 0
+                }) && let Some(members) = self.world.members(zone)
                     && !members.is_empty()
                 {
                     if num_zones < matching_zones.len() {
@@ -3719,7 +3732,13 @@ impl ExprHost for BoardView<'_, '_> {
         if entry.keywords.contains(keyword as u8) {
             return Some(true);
         }
-        self.has_live_keyword(entity, entry.definition, entry.controller, entry.types, keyword)
+        self.has_live_keyword(
+            entity,
+            entry.definition,
+            entry.controller,
+            entry.types,
+            keyword,
+        )
     }
 
     fn related(&self, relation: u32, from: EntityRef, to: EntityRef) -> Option<bool> {

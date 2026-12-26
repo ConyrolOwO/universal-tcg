@@ -778,9 +778,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
             && self.instructed_spells.prompt().is_none()
             && self.shown_prediction_prompt().is_none()
         {
-            let ballot = self.priority_ballot().filter(|ballot| {
-                ballot.actor() == seat && !board.cards.is_empty() && is_current
-            });
+            let ballot = self
+                .priority_ballot()
+                .filter(|ballot| ballot.actor() == seat && !board.cards.is_empty() && is_current);
             let candidates = ballot.is_some().then_some(board.candidates).flatten();
             return Some(DuelObservation {
                 token_producer_request: None,
@@ -883,9 +883,9 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
         let chain_spell = self
             .chain_spell_choice()
             .filter(|ballot| ballot.option().actor == seat && is_current);
-        let ballot = self.priority_ballot().filter(|ballot| {
-            ballot.actor() == seat && !board.cards.is_empty() && is_current
-        });
+        let ballot = self
+            .priority_ballot()
+            .filter(|ballot| ballot.actor() == seat && !board.cards.is_empty() && is_current);
         let spell_modal = self.spell_modal().filter(|ballot| ballot.actor() == seat);
         let target_ballot = self
             .spell_target()

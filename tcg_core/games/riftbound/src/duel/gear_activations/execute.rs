@@ -297,8 +297,13 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             usage.record(
                 self.world(),
                 limit,
-                self.available_activation_attempt(&self.view(), choice.source, choice.actor, profile)?
-                    .ok_or(BallotError::StaleRequest)?,
+                self.available_activation_attempt(
+                    &self.view(),
+                    choice.source,
+                    choice.actor,
+                    profile,
+                )?
+                .ok_or(BallotError::StaleRequest)?,
             )?;
             Some(usage)
         } else {

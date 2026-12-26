@@ -169,9 +169,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         }: CompletedDetails,
     ) -> Result<Vec<CapturedTrigger>> {
         let actor = play.actor;
-        if self.world().zone(origin).is_some_and(|zone| {
-            Some(u32::from(zone.kind)) != self.rules.symbols.zone_hand
-        }) && let Some(symbol) = self.rules.symbols.play_fact_played_outside_hand
+        if self
+            .world()
+            .zone(origin)
+            .is_some_and(|zone| Some(u32::from(zone.kind)) != self.rules.symbols.zone_hand)
+            && let Some(symbol) = self.rules.symbols.play_fact_played_outside_hand
             && let Some(known) = facts.with(symbol)
         {
             facts = known;

@@ -190,20 +190,16 @@ pub struct TriggerTargetBallot {
 
 impl TriggerTargetBallot {
     pub(crate) fn selected_targets(&self) -> impl Iterator<Item = EntityRef> + '_ {
-        self.bound
-            .values()
-            .flatten()
-            .copied()
-            .chain(
-                self.deflect
-                    .iter()
-                    .chain(
-                        self.destinations
-                            .iter()
-                            .map(|(announcement, _)| announcement),
-                    )
-                    .flat_map(|declaration| declaration.targets.values().flatten().copied()),
-            )
+        self.bound.values().flatten().copied().chain(
+            self.deflect
+                .iter()
+                .chain(
+                    self.destinations
+                        .iter()
+                        .map(|(announcement, _)| announcement),
+                )
+                .flat_map(|declaration| declaration.targets.values().flatten().copied()),
+        )
     }
 
     pub(crate) fn offer_paid(
@@ -440,7 +436,10 @@ impl TriggerTargetBallot {
                 if cache.projected_handle(context.world, target) == Some(handle) =>
             {
                 if let Some((announcement, _)) = &self.destinations {
-                    return Ok((TriggerTargetChoice::Announce((**announcement).clone()), None));
+                    return Ok((
+                        TriggerTargetChoice::Announce((**announcement).clone()),
+                        None,
+                    ));
                 }
                 let spec = triggers.declaration(&self.capture)?;
                 let role = spec

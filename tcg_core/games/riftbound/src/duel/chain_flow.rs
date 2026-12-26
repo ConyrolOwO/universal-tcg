@@ -455,8 +455,11 @@ impl<'p, R: RngSource + Clone> Duel<'p, R> {
     }
 
     pub(super) fn clear_field_control_after_chain(&mut self) -> Result<()> {
-        let unit =
-            self.rules.symbols.card_type_unit.ok_or(MatchError::MissingSymbol("unit"))?;
+        let unit = self
+            .rules
+            .symbols
+            .card_type_unit
+            .ok_or(MatchError::MissingSymbol("unit"))?;
         let showdown = self.turn.priority().showdown().map(|open| open.battlefield);
         let mut changed = false;
         for (index, field) in self.fields.into_iter().take(self.field_count()).enumerate() {

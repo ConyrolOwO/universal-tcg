@@ -97,8 +97,8 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let mut values = Vec::with_capacity(tracker.previous.len());
         let mut crossings = Vec::new();
         let mut penalties: Vec<((EntityRef, EntityRef), i32)> = Vec::new();
-        let check_reduction = tracker.reduction.is_some()
-            && (board_flags & crate::board_view::RULE_UNIT_STATS) != 0;
+        let check_reduction =
+            tracker.reduction.is_some() && (board_flags & crate::board_view::RULE_UNIT_STATS) != 0;
         let check_thresholds = !tracker.thresholds.is_empty();
         for &field in &board_zones[..zone_count] {
             for &id in world.members(field).unwrap_or_default() {

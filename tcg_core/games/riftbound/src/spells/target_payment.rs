@@ -213,9 +213,11 @@ impl<'p> Spells<'p> {
             let copy = context.board.has_copy_layer();
             (
                 copy || self.local_costs.has_active_site_rules(context.world),
-                copy || self
-                    .local_costs
-                    .has_active_chosen_sources(context.world, self.zones, actor),
+                copy || self.local_costs.has_active_chosen_sources(
+                    context.world,
+                    self.zones,
+                    actor,
+                ),
             )
         });
         if !has_chosen_discounts && !has_local_rules {
@@ -366,7 +368,8 @@ impl<'p> Spells<'p> {
                     Some(discover.funding),
                     |pools| quote.can_pay(pools, 0),
                 )?;
-            } else if !needs_group && rule.count != [2, 2] && remaining == 0 && declared.is_empty() {
+            } else if !needs_group && rule.count != [2, 2] && remaining == 0 && declared.is_empty()
+            {
                 let count_power_idx = match meta {
                     Some(m) => m.count_power_index,
                     None => {
@@ -440,7 +443,8 @@ impl<'p> Spells<'p> {
                             return Ok(SpellPreview {
                                 option,
                                 step: PreviewStep::Ready,
-                                payment: super::resource_choice::SpellPaymentPreview::payable_fast(),
+                                payment: super::resource_choice::SpellPaymentPreview::payable_fast(
+                                ),
                             });
                         }
                         if !saw_any_target {
@@ -455,13 +459,8 @@ impl<'p> Spells<'p> {
         } else {
             self.fixed_trash(eval, rule)
         };
-        let targets = self.taxed_targets_known_trash(
-            context,
-            eval,
-            rule,
-            locked.or(trash),
-            trash.is_some(),
-        )?;
+        let targets =
+            self.taxed_targets_known_trash(context, eval, rule, locked.or(trash), trash.is_some())?;
         let card = eval
             .host
             .card_definition(option.source)
@@ -690,16 +689,15 @@ impl<'p> Spells<'p> {
                 payment,
             });
         }
-        let payment =
-            self.preview_payment_with(
-                context,
-                priority,
-                option.actor,
-                cost,
-                true,
-                discover.map(|d| d.funding),
-                |pools| quote.can_pay(pools, minimum),
-            )?;
+        let payment = self.preview_payment_with(
+            context,
+            priority,
+            option.actor,
+            cost,
+            true,
+            discover.map(|d| d.funding),
+            |pools| quote.can_pay(pools, minimum),
+        )?;
         let group = payable_group_with_waivers(targets, rule.count, waivers, |tax| {
             payment.can_continue() && quote.can_pay(context.pools, tax)
         });

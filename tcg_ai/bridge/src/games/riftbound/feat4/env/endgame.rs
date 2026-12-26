@@ -2256,13 +2256,8 @@ mod tests {
         // Use two non-zero catalog decks so a bug reading catalog[0] is immediately exposed.
         let d0_idx = usize::from(pool.catalog.len() > 1);
         let d1_idx = if pool.catalog.len() > 2 { 2 } else { d0_idx };
-        pool.reset(&[
-            (d0_idx, d1_idx, 20261225),
-            (0, 0, 1),
-            (0, 0, 2),
-            (0, 0, 3),
-        ])
-        .unwrap();
+        pool.reset(&[(d0_idx, d1_idx, 20261225), (0, 0, 1), (0, 0, 2), (0, 0, 3)])
+            .unwrap();
         advance_n_tactical(&mut pool, 0, 22);
         assert!(pool.winner(0).unwrap().is_none());
 

@@ -279,8 +279,7 @@ pub struct DuelRules<'p> {
     // 历史归档回放兼容开关位集合；新建对局恒为 CURRENT（全零）。
     pub(crate) compat: crate::compat::ReplayCompatEra,
     pub(super) symbols: crate::symbols::ResolvedSymbols,
-    battlefield_might_auras:
-        crate::symbols::CardRuleTable<tcg_ir::static_spec::StaticSpecRef<'p>>,
+    battlefield_might_auras: crate::symbols::CardRuleTable<tcg_ir::static_spec::StaticSpecRef<'p>>,
     pack_sha256: [u8; 32],
     zones: Zones,
     events: std::collections::BTreeMap<&'p str, EventKind>,
@@ -395,8 +394,7 @@ impl<'p> DuelRules<'p> {
             {
                 disclosure_cards[index] = play.object_disclosure;
             }
-            let is_battlefield =
-                battlefield_type.is_some_and(|kind| crate::has_type(card, kind));
+            let is_battlefield = battlefield_type.is_some_and(|kind| crate::has_type(card, kind));
             let start = card.slots.start.to_native();
             for slot in start..start + card.slots.len.to_native() {
                 let entry = &pack.body.bytecode.slots[slot as usize];

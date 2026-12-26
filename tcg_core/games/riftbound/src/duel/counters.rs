@@ -82,12 +82,16 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             return Ok(applied(0, None));
         }
         let symbols = &self.rules.symbols;
-        let unit = symbols.card_type_unit.ok_or(MatchError::MissingSymbol("unit"))?;
+        let unit = symbols
+            .card_type_unit
+            .ok_or(MatchError::MissingSymbol("unit"))?;
         let base = symbols.zone_base.ok_or(MatchError::MissingSymbol("base"))?;
         let battlefield = symbols
             .zone_battlefield
             .ok_or(MatchError::MissingSymbol("battlefield"))?;
-        let might = symbols.stat_might.ok_or(MatchError::MissingSymbol("might"))?;
+        let might = symbols
+            .stat_might
+            .ok_or(MatchError::MissingSymbol("might"))?;
         let layer = symbols
             .layer_add_might
             .ok_or(MatchError::MissingSymbol("add_might"))?;
@@ -157,8 +161,11 @@ impl<R: RngSource + Clone> Duel<'_, R> {
     }
 
     pub(super) fn spend_unit_buff(&mut self, target: EntityRef) -> Result<()> {
-        let buff =
-            self.rules.symbols.ctr_buff.ok_or(MatchError::MissingSymbol("buff"))?;
+        let buff = self
+            .rules
+            .symbols
+            .ctr_buff
+            .ok_or(MatchError::MissingSymbol("buff"))?;
         let remaining = self
             .view()
             .counter(target, buff)
