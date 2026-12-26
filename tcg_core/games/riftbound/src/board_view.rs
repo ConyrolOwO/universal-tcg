@@ -3192,6 +3192,8 @@ impl ExprHost for BoardView<'_, '_> {
         match self.world.resolve_entity(entity)?.orientation {
             READY => Some(Orientation::Ready),
             EXHAUSTED => Some(Orientation::Exhausted),
+            crate::hidden::FACE_DOWN => Some(Orientation::FaceDown),
+            crate::hidden::FACE_UP => Some(Orientation::FaceUp),
             _ => None,
         }
     }

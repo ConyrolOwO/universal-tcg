@@ -115,7 +115,7 @@ pub(super) type ExchangeStep = HostStep<Option<PerformedExchange>>;
 /// until the linked object leaves Banish or is restored.
 #[derive(Clone, Default)]
 pub(super) struct BattlefieldExchange {
-    previous: [Vec<EntityRef>; 2],
+    previous: [Vec<EntityRef>; 3],
     events: Vec<BattlefieldExchangeEvent>,
 }
 
@@ -124,6 +124,7 @@ pub(super) struct ExchangeContext<'a, 'p> {
     pub world: &'a mut WorldState,
     pub zones: Zones,
     pub sources: &'a mut [SelectedBattlefield; 2],
+    pub additional: &'a mut Option<SelectedBattlefield>,
 }
 
 impl BattlefieldExchange {
@@ -141,7 +142,7 @@ impl BattlefieldExchange {
     }
 
     pub(super) fn has_live_history(&self, world: &WorldState, zones: Zones, site: ZoneId) -> bool {
-        site_index(zones, site).ok().is_some_and(|index| {
+        site_index(world, zones, site).ok().is_some_and(|index| {
             self.previous[index].iter().any(|&linked| {
                 world
                     .bind_entity(linked.entity)
@@ -158,7 +159,7 @@ impl BattlefieldExchange {
         operation: Operation,
     ) -> std::result::Result<ExchangeStep, VmError> {
         let chain = origin.chain_item.ok_or(VmError::InvalidChoice)?;
-        let index = site_index(context.zones, site)?;
+        let index = site_index(context.world, context.zones, site)?;
         let previous = context.active(index)?;
         if !context.is_token_battlefield(operation.template)? {
             return Err(VmError::Malformed(
@@ -216,7 +217,7 @@ impl BattlefieldExchange {
         {
             return Err(VmError::InvalidChoice);
         }
-        let index = site_index(context.zones, site)?;
+        let index = site_index(context.world, context.zones, site)?;
         let previous = context.active(index)?;
         if previous.card != origin.source
             || previous.definition != request.template
@@ -356,7 +357,11 @@ impl BattlefieldExchange {
             self.previous[index].retain(|&card| !context.world.same_object(current.card, card));
         }
         self.previous[index].extend(banished);
-        context.sources[index] = current;
+        if index < context.sources.len() {
+            context.sources[index] = current;
+        } else {
+            *context.additional = Some(current);
+        }
         let event = BattlefieldExchangeEvent {
             kind: operation.kind,
             actor,
@@ -374,12 +379,19 @@ impl BattlefieldExchange {
 
 impl ExchangeContext<'_, '_> {
     fn active(&self, index: usize) -> std::result::Result<SelectedBattlefield, VmError> {
-        let source = self.sources[index];
+        let (source, expected_site) = if let Some(&source) = self.sources.get(index) {
+            (source, Some(self.zones.fields[index]))
+        } else if index == 2 {
+            let source = (*self.additional).ok_or(VmError::InvalidChoice)?;
+            (source, self.zones.additional_battlefield(self.world))
+        } else {
+            return Err(VmError::InvalidChoice);
+        };
         let located = self
             .world
             .locate(source.card.entity)
             .map(|location| location.zone);
-        if source.site != self.zones.fields[index]
+        if Some(source.site) != expected_site
             || located != Some(self.zones.battlefield_cards)
             || self
                 .world
@@ -409,12 +421,18 @@ impl ExchangeContext<'_, '_> {
     }
 }
 
-fn site_index(zones: Zones, site: ZoneId) -> std::result::Result<usize, VmError> {
-    zones
-        .fields
-        .iter()
-        .position(|&field| field == site)
-        .ok_or(VmError::InvalidChoice)
+fn site_index(
+    world: &WorldState,
+    zones: Zones,
+    site: ZoneId,
+) -> std::result::Result<usize, VmError> {
+    if let Some(index) = zones.fields.iter().position(|&field| field == site) {
+        return Ok(index);
+    }
+    if zones.additional_battlefield(world) == Some(site) {
+        return Ok(2);
+    }
+    Err(VmError::InvalidChoice)
 }
 
 fn end_slot(world: &WorldState, zone: ZoneId) -> std::result::Result<u16, VmError> {
@@ -510,6 +528,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let relation = self.rules.site_relation;
         let mut world = self.entry.world.clone();
         let mut sources = self.entry.battlefields;
+        let mut additional = self.additional_battlefield;
         let mut state = self.battlefield_exchange.clone();
         let exchanged = execute(
             &mut state,
@@ -518,6 +537,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 world: &mut world,
                 zones: self.zones(),
                 sources: &mut sources,
+                additional: &mut additional,
             },
         )?;
         match exchanged {
@@ -529,6 +549,8 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 let event = performed.event;
                 let before_world = std::mem::replace(&mut self.entry.world, world);
                 let before_sources = std::mem::replace(&mut self.entry.battlefields, sources);
+                let before_additional =
+                    std::mem::replace(&mut self.additional_battlefield, additional);
                 let before_state = std::mem::replace(&mut self.battlefield_exchange, state);
                 let before_facts = self.facts.clone();
                 self.facts.retain_live(&self.entry.world);
@@ -538,6 +560,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 if let Err(error) = self.refresh_witness_layers() {
                     self.entry.world = before_world;
                     self.entry.battlefields = before_sources;
+                    self.additional_battlefield = before_additional;
                     self.battlefield_exchange = before_state;
                     self.facts = before_facts;
                     return Err(VmError::HostFailure(error.to_string()));
@@ -547,6 +570,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
                 {
                     self.entry.world = before_world;
                     self.entry.battlefields = before_sources;
+                    self.additional_battlefield = before_additional;
                     self.battlefield_exchange = before_state;
                     self.facts = before_facts;
                     return Err(VmError::HostFailure(error.to_string()));
@@ -572,7 +596,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
             return Ok(());
         }
         if self.rules.compat.prior_wave_five() {
-            for source in self.entry.battlefields {
+            for source in self.battlefield_sources() {
                 let Some(specs) = self.rules.battlefield_might_auras.get(source.definition) else {
                     continue;
                 };

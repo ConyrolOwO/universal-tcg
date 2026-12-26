@@ -192,6 +192,288 @@ fn has_card(pack: &PackView<'_>, card_id: &str) -> bool {
 
 #[test]
 #[ignore = "requires TCG_RIFTBOUND_V136_PACK"]
+fn bug16_miss_fortune_move_with_face_down_and_face_up_cards_does_not_fail_orientation_unavailable()
+{
+    let bytes = candidate_archive();
+    let pack = read_pack(&bytes).unwrap();
+    if is_pre_wave6_pack(&pack) || !has_card(&pack, "riftbound:miss-fortune-captain") {
+        return;
+    }
+    let mut game = funded(&pack);
+    let mf = put(&mut game, "miss-fortune-captain", A, SeatZone::Base);
+    let exhausted_ally = put(&mut game, "recruit", A, SeatZone::Base);
+    game.entry
+        .world
+        .set_orientation(exhausted_ally.entity, crate::turn::EXHAUSTED)
+        .unwrap();
+    // Place one concealed card with FACE_DOWN (2) and one trashed card with FACE_UP (3)
+    // (as left behind after revealing a Hidden spell/permanent).
+    let face_down_card = put(&mut game, "recruit", B, SeatZone::Trash);
+    game.entry
+        .world
+        .set_orientation(face_down_card.entity, crate::hidden::FACE_DOWN)
+        .unwrap();
+    let face_up_card = put(&mut game, "gust", B, SeatZone::Trash);
+    game.entry
+        .world
+        .set_orientation(face_up_card.entity, crate::hidden::FACE_UP)
+        .unwrap();
+
+    let mut s = Session::new(game);
+    // Seat A moves Miss Fortune Captain from Base to Battlefield 0.
+    // Before our fix, `rules-first-move`'s target filter evaluated `{kind: orientation}`
+    // on FACE_DOWN/FACE_UP cards and failed with `orientation is unavailable`.
+    let req = next(&mut s);
+    assert_eq!(req.actor, A);
+    let move_idx = s
+        .observe(A)
+        .unwrap()
+        .candidates()
+        .unwrap()
+        .iter()
+        .position(|c| c.kind == PriorityActionKind::Move as u16)
+        .expect("move action must be offered") as u16;
+    s.submit(A, req.request, &SessionInput::Option(move_idx))
+        .unwrap();
+    // Select Miss Fortune Captain in the Move unit-selection set prompt.
+    let req = next(&mut s);
+    let mf_h = public_projection_tests::handle(s.duel(), A, mf);
+    let mf_idx = s
+        .observe(A)
+        .unwrap()
+        .candidates()
+        .unwrap()
+        .iter()
+        .position(|c| c.subject == Some(mf_h))
+        .expect("Miss Fortune must be a legal mover") as u16;
+    s.submit(A, req.request, &SessionInput::Set(vec![mf_idx]))
+        .unwrap();
+    // Accept Miss Fortune's optional move trigger and choose `exhausted_ally` to ready.
+    let mut readied_trigger_offered = false;
+    for _ in 0..16 {
+        let req = s
+            .advance()
+            .expect("Miss Fortune move trigger with FACE_DOWN/FACE_UP cards must not fail");
+        let SessionProgress::Choice(req) = req else {
+            break;
+        };
+        if matches!(req.phase, SessionPhase::Priority(PriorityPrompt::Choice { .. }))
+            && s.duel().turn().priority().chain().is_empty()
+            && readied_trigger_offered
+        {
+            break;
+        }
+        let view = s.observe(req.actor).unwrap();
+        let cands = view.candidates().unwrap();
+        let schema = view.choice_schema().unwrap();
+        match req.phase {
+            SessionPhase::Priority(PriorityPrompt::TriggerTarget(_)) => {
+                readied_trigger_offered = true;
+                let ally_h = public_projection_tests::handle(s.duel(), A, exhausted_ally);
+                let pick = cands
+                    .iter()
+                    .position(|c| c.subject == Some(ally_h))
+                    .unwrap_or(0) as u16;
+                let input = match schema {
+                    ChoiceSchema::Option => SessionInput::Option(pick),
+                    ChoiceSchema::Set { .. } | ChoiceSchema::Ordered { .. } => {
+                        SessionInput::Set(vec![pick])
+                    }
+                    other => panic!("unexpected TriggerTarget schema {other:?}"),
+                };
+                s.submit(req.actor, req.request, &input).unwrap();
+            }
+            SessionPhase::Priority(PriorityPrompt::Choice { .. }) => {
+                let pass_idx = cands
+                    .iter()
+                    .position(|c| {
+                        c.kind == PriorityActionKind::Pass as u16
+                            || c.kind == PriorityActionKind::EndTurn as u16
+                    })
+                    .unwrap_or(0) as u16;
+                s.submit(req.actor, req.request, &SessionInput::Option(pass_idx))
+                    .unwrap();
+            }
+            _ => {
+                s.submit(req.actor, req.request, &SessionInput::Option(0))
+                    .unwrap();
+            }
+        }
+    }
+    assert!(
+        readied_trigger_offered,
+        "Miss Fortune's rules-first-move trigger must open cleanly"
+    );
+    assert_eq!(
+        s.duel().world().resolve_entity(exhausted_ally).unwrap().orientation,
+        crate::setup::READY,
+        "Miss Fortune's trigger must ready the exhausted ally"
+    );
+}
+
+#[test]
+#[ignore = "requires TCG_RIFTBOUND_V136_PACK"]
+fn bug16b_orientation_maps_face_down_and_face_up_in_board_and_snapshot_views() {
+    use tcg_ir::{eval::ExprHost, vm::Orientation};
+
+    let bytes = candidate_archive();
+    let pack = read_pack(&bytes).unwrap();
+    let mut game = funded(&pack);
+    let r = put(&mut game, "recruit", A, SeatZone::Base);
+    let e = put(&mut game, "recruit", A, SeatZone::Base);
+    let d = put(&mut game, "recruit", A, SeatZone::Trash);
+    let u = put(&mut game, "recruit", A, SeatZone::Trash);
+    game.entry
+        .world
+        .set_orientation(e.entity, crate::turn::EXHAUSTED)
+        .unwrap();
+    game.entry
+        .world
+        .set_orientation(d.entity, crate::hidden::FACE_DOWN)
+        .unwrap();
+    game.entry
+        .world
+        .set_orientation(u.entity, crate::hidden::FACE_UP)
+        .unwrap();
+
+    let view = game.view();
+    assert_eq!(view.orientation(r), Some(Orientation::Ready));
+    assert_eq!(view.orientation(e), Some(Orientation::Exhausted));
+    assert_eq!(view.orientation(d), Some(Orientation::FaceDown));
+    assert_eq!(view.orientation(u), Some(Orientation::FaceUp));
+}
+
+#[test]
+#[ignore = "requires TCG_RIFTBOUND_V136_PACK"]
+fn bug17_battlefield_exchange_on_additional_third_battlefield_succeeds() {
+    let bytes = candidate_archive();
+    let pack = read_pack(&bytes).unwrap();
+    if is_pre_wave6_pack(&pack)
+        || !has_card(&pack, "riftbound:baron-nashor")
+        || !has_card(&pack, "riftbound:green-father")
+        || !has_card(&pack, "riftbound:brush")
+    {
+        return;
+    }
+    let mut game = funded(&pack);
+    for domain in crate::resources::RuneDomain::ALL {
+        let power = game.rules.runes.power(domain);
+        game.resources.set(A, power, 6).unwrap();
+    }
+    game.resources
+        .set(A, game.rules.runes.energy(), 20)
+        .unwrap();
+    let _legend = put(&mut game, "green-father", A, SeatZone::Legend);
+    let baron = put(&mut game, "baron-nashor", A, SeatZone::Hand);
+    let mut s = Session::new(game);
+    // 1. Play Baron Nashor -> creates the 3rd dynamic battlefield (`baron-pit`) and enters it.
+    let req = next(&mut s);
+    assert_eq!(req.actor, A);
+    let baron_h = public_projection_tests::handle(s.duel(), A, baron);
+    let play_idx = s
+        .observe(A)
+        .unwrap()
+        .candidates()
+        .unwrap()
+        .iter()
+        .position(|c| {
+            c.kind == PriorityActionKind::PlayUnit as u16 && c.subject == Some(baron_h)
+        })
+        .expect("Baron Nashor deploy must be offered") as u16;
+    s.submit(A, req.request, &SessionInput::Option(play_idx))
+        .unwrap();
+    // Baron Nashor creates & enters Baron Pit (3rd battlefield), opening a Showdown whose
+    // conquest triggers Green Father's `battlefield_source_exchange` capturing the 3rd site.
+    let mut saw_exchange = false;
+    for _ in 0..32 {
+        let req = s
+            .advance()
+            .expect("3rd-battlefield exchange trigger must not fail with InvalidTriggerChoice");
+        let SessionProgress::Choice(req) = req else {
+            break;
+        };
+        let view = s.observe(req.actor).unwrap();
+        let cands = view.candidates().unwrap();
+        let schema = view.choice_schema().unwrap();
+        if matches!(
+            req.phase,
+            SessionPhase::Priority(PriorityPrompt::BattlefieldExchangeElection { .. })
+        ) {
+            saw_exchange = true;
+            let accept_idx = cands
+                .iter()
+                .position(|c| c.kind == crate::duel::ACCEPT_BATTLEFIELD_EXCHANGE)
+                .expect("accept exchange option must exist") as u16;
+            s.submit(req.actor, req.request, &SessionInput::Option(accept_idx))
+                .unwrap();
+            continue;
+        }
+        if matches!(req.phase, SessionPhase::Priority(PriorityPrompt::Choice { .. }))
+            && s.duel().turn().priority().chain().is_empty()
+            && s.duel().turn().priority().showdown().is_none()
+            && saw_exchange
+        {
+            break;
+        }
+        match schema {
+            ChoiceSchema::Option => {
+                let pick =
+                    if matches!(req.phase, SessionPhase::Priority(PriorityPrompt::Choice { .. })) {
+                        cands
+                            .iter()
+                            .position(|c| {
+                                c.kind == PriorityActionKind::Pass as u16
+                                    || c.kind == PriorityActionKind::EndTurn as u16
+                            })
+                            .unwrap_or(0) as u16
+                    } else {
+                        0
+                    };
+                s.submit(req.actor, req.request, &SessionInput::Option(pick))
+                    .unwrap();
+            }
+            ChoiceSchema::Set { .. } | ChoiceSchema::Ordered { .. } => {
+                let mut selected = Vec::new();
+                loop {
+                    let (mask, stop) = s.set_prefix_legality(req, &selected, cands.len());
+                    if stop {
+                        break;
+                    }
+                    let next_idx = mask
+                        .iter()
+                        .position(|&ok| ok)
+                        .expect("at least one legal set element")
+                        as u16;
+                    selected.push(next_idx);
+                }
+                s.submit(req.actor, req.request, &SessionInput::Set(selected))
+                    .unwrap();
+            }
+            other => panic!("unexpected schema {other:?}"),
+        }
+    }
+    assert!(
+        saw_exchange,
+        "Green Father must offer BattlefieldExchangeElection on the 3rd battlefield (Baron Pit)"
+    );
+    assert_eq!(
+        s.duel().battlefield_exchange_events().len(),
+        1,
+        "3rd battlefield exchange must resolve and record one exchange event"
+    );
+    let pit = s.duel().battlefield_sources().nth(2).unwrap();
+    assert_eq!(
+        s.duel().pack.strings[s.duel().pack.cards[pit.definition.0 as usize]
+            .card_id
+            .to_native() as usize]
+            .as_str(),
+        "riftbound:brush",
+        "3rd battlefield must now be exchanged into Brush"
+    );
+}
+
+#[test]
+#[ignore = "requires TCG_RIFTBOUND_V136_PACK"]
 fn bug13_unpayable_fee_trigger_before_opponent_delayed_reflexive_trigger() {
     let bytes = candidate_archive();
     let pack = read_pack(&bytes).unwrap();
@@ -1738,17 +2020,16 @@ fn fuzz_v136_tournament_36_zero_errors() {
 }
 
 #[test]
-#[ignore = "requires TCG_RIFTBOUND_V136_PACK and E:\\TCG-DATA\\decks\\riftbound\\arenabar_human_all"]
+#[ignore = "requires TCG_RIFTBOUND_V136_PACK and the ArenaBar human deck pool under TCG_DATA_DIR"]
 fn fuzz_wave6_human_decks_zero_errors() {
     let bytes = candidate_archive();
     let pack = read_pack(&bytes).unwrap();
     if !has_guarded_parallel_convergence(&pack) {
         return;
     }
-    let dir = Path::new(r"E:\TCG-DATA\decks\riftbound\arenabar_human_all");
-    if !dir.is_dir() {
-        return;
-    }
+    let data_root = std::env::var_os("TCG_DATA_DIR").expect("set TCG_DATA_DIR for the ArenaBar deck pool");
+    let dir = Path::new(&data_root).join("decks/riftbound/arenabar_human_all");
+    assert!(dir.is_dir(), "missing ArenaBar deck pool: {}", dir.display());
     // 1. Exact previously failing matchups from Round 1 & Round 2 Wave 6 scans.
     let targeted = [
         ("ab_1f280f8711ee", "ab_7c542116ff96", 20268846u64), // Bug #2 defender-of-tomorrow
@@ -1767,6 +2048,11 @@ fn fuzz_wave6_human_decks_zero_errors() {
         ("ab_1f6f3bb70302", "ab_2ecd3d0af553", 40000990),    // Bug C (hextech-formula empowered counter)
         ("ab_6bb3e316ca42", "ab_5c009bbc6ff3", 30000090),    // Residual B1 non-exhaustive stress pair
         ("ab_f6c56e05d42b", "ab_638f468d78e2", 30000070),    // Residual B2 non-exhaustive stress pair
+        ("ab_5b8f904ef6ba", "ab_27fd6a02e78e", 2026125234),  // OOD #220 Miss Fortune vs Kennen (orientation)
+        ("ab_5b8f904ef6ba", "ab_a4aefb66b115", 2026125996),  // OOD #220 Miss Fortune vs Seraphine (orientation)
+        ("ab_146983916db5", "ab_5b8f904ef6ba", 2026124627),  // OOD #220 Ornn vs Miss Fortune (orientation)
+        ("ab_5b8f904ef6ba", "ab_4d7091fe2939", 2026125997),  // OOD #220 Miss Fortune vs Orianna (orientation)
+        ("ab_5b8f904ef6ba", "ab_2aae94b2727a", 2026125997),  // OOD MF2 3rd-battlefield exchange (baron-pit + brush)
     ];
     let mut failures = Vec::new();
     let mut games_run = 0usize;

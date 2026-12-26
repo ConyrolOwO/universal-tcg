@@ -2087,6 +2087,8 @@ impl<H: ExprHost> ExprHost for SnapshotView<'_, H> {
             |prior| match prior.state.orientation {
                 crate::setup::READY => Some(Orientation::Ready),
                 crate::turn::EXHAUSTED => Some(Orientation::Exhausted),
+                crate::hidden::FACE_DOWN => Some(Orientation::FaceDown),
+                crate::hidden::FACE_UP => Some(Orientation::FaceUp),
                 _ => None,
             },
         )

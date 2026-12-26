@@ -132,6 +132,9 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let Some(op) = self.rules.battlefield_exchange_op else {
             return Ok(None);
         };
+        if !capture.has_declaration() {
+            return Ok(None);
+        }
         let spec = self.rules.triggers.declaration(&capture)?;
         if !is_exchange_trigger(op, spec)? {
             return Ok(None);
@@ -256,7 +259,7 @@ impl<R: RngSource + Clone> Duel<'_, R> {
         let [VmValue::Zone(site)] = capture.captures.as_slice() else {
             return Err(MatchError::InvalidTriggerChoice.into());
         };
-        if !self.zones().fields.contains(site) {
+        if !self.zones().is_battlefield(&self.entry.world, *site) {
             return Err(MatchError::InvalidTriggerChoice.into());
         }
         let Some(cost) = &spec.finalization_cost else {
