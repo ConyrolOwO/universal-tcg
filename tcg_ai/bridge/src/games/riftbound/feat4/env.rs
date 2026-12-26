@@ -180,6 +180,7 @@ struct Slot {
 pub type RestrictedForks<T> = (T, Vec<usize>, Vec<String>, Vec<Option<String>>);
 pub type ResilientStepOutput = (Vec<Option<u8>>, Vec<Option<String>>);
 pub type FoldedStepOutput = (Vec<Option<u8>>, Vec<Option<String>>, Vec<u32>);
+pub type HumanReplaySlotMeta = (usize, usize, usize, u8, u8, u32, bool, WirePath);
 
 pub struct PrivilegedBatch {
     pub slot_ids: Vec<u64>,
@@ -2014,7 +2015,7 @@ impl EnvPool {
         replay_path: &Path,
         seed: u64,
         max_slots: Option<usize>,
-    ) -> Result<Vec<(usize, usize, usize, u8, u8, u32, bool, WirePath)>, String> {
+    ) -> Result<Vec<HumanReplaySlotMeta>, String> {
         let auto_rules = if self.rules.payment_version() == PaymentVersion::Auto {
             Arc::clone(&self.rules)
         } else {

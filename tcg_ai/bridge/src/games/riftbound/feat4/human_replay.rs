@@ -224,8 +224,10 @@ impl SeatJson {
     }
 }
 
+type OpeningTape = (SeatId, Vec<u64>, [Vec<u16>; 2]);
+
 impl PlanJson {
-    fn build_tape(&self) -> Result<(SeatId, Vec<u64>, [Vec<u16>; 2]), String> {
+    fn build_tape(&self) -> Result<OpeningTape, String> {
         let first = usize::from(self.first);
         let first_seat = SeatId::new(self.first).ok_or("invalid first seat")?;
         let mut words = vec![u64::MAX; 2 * ((MAIN - 1) + (RUNES - 1))];
@@ -746,11 +748,9 @@ pub fn encode_human_replays(
     let mut stats = HumanReplayStats::default();
     let mut total_frames = 0usize;
     let mut total_masks = 0usize;
-    for res in &results {
-        if let Ok(g) = res {
-            total_frames += g.worlds.len();
-            total_masks += g.masks.len();
-        }
+    for g in results.iter().flatten() {
+        total_frames += g.worlds.len();
+        total_masks += g.masks.len();
     }
 
     let mut worlds = Vec::with_capacity(total_frames);
